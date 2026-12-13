@@ -4,7 +4,7 @@
 #
 #-------------------------------------------------
 
-QT       += core gui
+QT       += core gui network opengl
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
@@ -12,8 +12,11 @@ TARGET = PCB_lightgraph
 TEMPLATE = app
 # 渐进渲染调度器使用 lambda 和成员默认值，统一启用 C++11。
 # Qt 6 要求 C++17；Qt 5 维持 C++11 即可，按主版本自动切换。
-greaterThan(QT_MAJOR_VERSION, 5): CONFIG += c++17
-else: CONFIG += c++11
+greaterThan(QT_MAJOR_VERSION, 5) {
+    CONFIG += c++17
+} else {
+    CONFIG += c++11
+}
 
 # FluentUI3Style（WinUI3/Fluent 风格）：仅 Qt 6 下启用。
 # 该库需要 C++17（Qt 5.9 的 MinGW 5.3 工具链不支持），且其代码按 Qt5/Qt6 双兼容编写。
@@ -36,7 +39,7 @@ win32-msvc {
 # The following define makes your compiler emit warnings if you use
 # any feature of Qt which as been marked as deprecated (the exact warnings
 # depend on your compiler). Please consult the documentation of the
-# deprecated API in order to know how to port your code away from it.
+# deprecated APIs in order to know how to port your code away from them.
 DEFINES += QT_DEPRECATED_WARNINGS
 
 # You can also make your code fail to compile if you use deprecated APIs.
@@ -49,7 +52,9 @@ SOURCES += \
         main.cpp \
         mainwindow.cpp \
         imageprocessor.cpp \
+        gpurenderbackend.cpp \
         edgesharpener.cpp \
+        edgesmoother.cpp \
         gaussian_blur.cpp \
         dp_simplify.cpp \
         ledlayoutengine.cpp \
@@ -59,22 +64,31 @@ SOURCES += \
         regionmodel.cpp \
         regionselection.cpp \
         regionslider.cpp \
-        mainwindowregions.cpp
+        mainwindowregions.cpp \
+        mainwindowautomation.cpp \
+        automationui.cpp \
+        speckfilter.cpp \
+        mcpserver.cpp
 
 HEADERS += \
+        applang.h \
         mainwindow.h \
+        automationui.h \
         imageprocessor.h \
+        gpurenderbackend.h \
         edgesharpener.h \
+        edgesmoother.h \
         gaussian_blur.h \
         dp_simplify.h \
         ledlayoutengine.h \
-        layergenerator.h \
         ledstrip.h \
         progressiverendercontroller.h \
         progressiverenderutils.h \
         regionmodel.h \
         regionselection.h \
-        regionslider.h
+        regionslider.h \
+        speckfilter.h \
+        mcpserver.h
 
 FORMS += \
         mainwindow.ui

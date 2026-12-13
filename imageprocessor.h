@@ -43,8 +43,26 @@ public:
         QImage& outComposite,
         const QVector<LEDStrip>& ledStrips,
         bool renderLEDs = true,
-        const Regions::RenderContext* regions = nullptr
+        const Regions::RenderContext* regions = nullptr,
+        const Regions::Mesh* globalMesh = nullptr,
+        bool applyMesh = true
     );
+
+    /**
+     * @brief 在边缘操作、曲线平滑与细碎小点清理之后统一叠加网点（自适应/网格/交错/散乱）。
+     *        严格跳过所有裸露金属（含基础沉金与金属勾线）与裸露基材像素，绝不产生金属色网点。
+     */
+    void applyHalftone(
+        const QImage& srcImage,
+        const QString& maskColorName,
+        bool isWhiteMask,
+        int silkThresh,
+        const Regions::RenderContext* regions,
+        const Regions::Mesh* globalMesh,
+        QImage& outCopper,
+        QImage& outMask,
+        QImage& outSilk,
+        QImage& outComposite) const;
 
     /**
      * @brief 获取阻焊颜色
@@ -71,6 +89,16 @@ public:
      * @brief 计算铜铁颜色 (用于金属渲染)
      */
     static QColor getMetalRenderColor(const QString& finishType);
+
+    // 渲染后端：自动（有可用 GPU 就用）/ CPU / GPU。GPU 走 OpenGL 4.3 计算着色器，
+    // NVIDIA / AMD / Intel 通用；初始化或计算失败时自动回退 CPU，输出保持一致。
+    enum class RenderBackend { Auto, Cpu, Gpu };
+    static void setRenderBackend(RenderBackend backend);
+    static RenderBackend renderBackend();
+    // 最近一次基础层计算实际使用的后端："gpu" 或 "cpu"。
+    static QString activeRenderBackend();
+    // GPU 设备名（不可用时为空）。
+    static QString gpuDeviceName();
 
     /**
      * @brief 获取裸露基材的默认显示色
@@ -140,7 +168,8 @@ private:
         QImage& outSilk,
         QImage& outBottom,
         QImage& outCompositeBase,
-        const Regions::RenderContext* regions = nullptr) const;
+        const Regions::RenderContext* regions = nullptr,
+        const Regions::Mesh* globalMesh = nullptr) const;
 
     bool isBaseCacheValid(
         const QImage& srcImage,
@@ -180,6 +209,8 @@ private:
     // 基础层缓存：只要源图和参数不变，就不重复计算像素分类
     qint64 m_cachedSourceKey = 0;
     quint64 m_cachedRegionRevision = 0;
+    // 网点参数签名：网点设置变化必须让基础层缓存失效，否则形状/极性等改动会被旧图层吃掉。
+    quint64 m_cachedMeshSignature = 0;
     QColor m_cachedMaskColor, m_cachedMetalColor, m_cachedBareColor;
     int m_cachedGoldThresh = -1;
     int m_cachedSilkThresh = -1;

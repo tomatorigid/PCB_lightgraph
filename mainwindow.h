@@ -2,6 +2,8 @@
 #define MAINWINDOW_H
 
 #include <QMainWindow>
+
+class QSplitter;
 #include <QImage>
 #include <QLabel>
 #include <QSlider>
@@ -25,12 +27,17 @@ class QMenu;
 #include "progressiverendercontroller.h"
 #include "regionmodel.h"
 #include "regionselection.h"
+#include "applang.h"
 #include <QPointer>
 #include <memory>
 class QListWidget;
 class RegionSlider;
 class QVBoxLayout;
 class QScrollArea;
+class QSpinBox;
+class McpServer;
+class AutomationUi;
+class QVariantAnimation;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -59,15 +66,39 @@ private slots:
     void autoSuggestLEDs();
     void openFilterPreprocessDialog();
     void openDouglasPeuckerDialog();
+    void openStrokeAdvancedDialog();
     void openColorSettingsDialog();
     void resetAllSettings();
+    void automationSetExpanded(QObject* object, bool expanded);
 
 private:
     void setupUI();
+    void setupAutomation();
+    QJsonObject automationCall(const QString& name, const QJsonObject& args);
+    QJsonObject automationPreviewState(const QString& view) const;
+    QLabel* automationPreviewLabel(const QString& view) const;
+    QMap<QLabel*, QPointer<QVariantAnimation>> m_previewAnimations;
+    QMap<QLabel*, Qt::MouseButtons> m_remotePointerButtons;
+    McpServer* m_mcpServer = nullptr;
+    void showMcpSettings();
+    void configureMcp();
+    void applyMcpState();
+    QString mcpStatusText() const;
+    AutomationUi* m_automationUi = nullptr;
+    QLabel* m_enigRatioLabel = nullptr;
+    quint64 m_enigPixels = 0;
+    quint64 m_enigTotalPixels = 0;
+    bool m_enigAuthoritative = false;
     void updateControlWidth();
+    // 自动化：把控件所在的可折叠分组展开（展开=启用），供 ui_act 前置调用。
+    void expandCollapsibleGroupFor(QWidget *control);
     void setupRegionUI(QVBoxLayout* layout);
     void refreshRegionUI();
+    void meshUIChanged(bool dragging);
+    void startAutoSegment();
+    void toggleAutoMesh();
     Regions::Parameters globalRegionParameters() const;
+    Regions::Edge globalEdgeSettings() const;
     void setGlobalRegionParameters(const Regions::Parameters& values);
     void trackGlobalRegionSlider(QSlider* slider);
     void beginRegionSlider(QSlider* slider);
@@ -101,6 +132,14 @@ private:
     // 内容容器展开/收起动画（maximumHeight/Width 动画，180ms InOutCubic；horizontal=true 时横向）
     void toggleContent(QWidget *content, bool expand, bool horizontal = false);
     QSlider* createSlider(QString title, int min, int max, int def, class QVBoxLayout* layout);
+    void bindSliderLabelEdit(QLabel* label, QSlider* slider);
+    void openInlineSliderEditor(QLabel* label, QSlider* slider);
+    QString sliderTitle(const QSlider* slider) const;
+    void updateSliderLabelText(QSlider* slider);
+    QString currentSurfaceFinishKey() const;
+    QString currentMaskColorKey() const;
+    void applyLanguage(AppLang::Language lang, bool persist = true);
+    void retranslateUi();
     float distanceToSegment(QPoint p, QPoint v, QPoint w);
     void updateCompositePreview(const QImage& img);
     void updateLayerPreview(QLabel* label, const QImage& img, PreviewState& state);
@@ -158,6 +197,11 @@ private:
     QVector<QPointF> m_gesturePoints;
     QPainterPath m_gesturePath;
     QPointer<Regions::SelectionJob> m_regionJob;
+    QPointer<Regions::AutoSegmentJob> m_autoSegmentJob;
+    QPushButton* m_autoSegment = nullptr;
+    QPushButton* m_autoMeshToggle = nullptr;
+    QSlider *m_autoMinArea = nullptr, *m_autoHole = nullptr;
+    QLabel *m_autoMinAreaLabel = nullptr, *m_autoHoleLabel = nullptr;
     std::unique_ptr<Regions::Snapshot> m_sliderBefore;
     QPointer<QSlider> m_historySlider;
     Regions::Parameters m_knownGlobals;
@@ -173,6 +217,16 @@ private:
     QLabel* m_regionBusy = nullptr;
     QComboBox* m_regionToolCombo = nullptr;
     QPushButton *m_regionRename = nullptr, *m_regionDelete = nullptr, *m_regionReset = nullptr;
+    QCheckBox *m_localEdgeOverride = nullptr, *m_localEdgeEnabled = nullptr, *m_localEdgeExcludeStroke = nullptr;
+    QCheckBox *m_localEdgeUseMetal = nullptr, *m_localEdgeExposeMetal = nullptr;
+    QComboBox* m_localEdgeMode = nullptr;
+    QSpinBox *m_localEdgeWidth = nullptr, *m_localEdgeSmoothRadius = nullptr;
+    QWidget *m_localEdgeDetail = nullptr, *m_localEdgeStrokeDetail = nullptr, *m_localEdgeWidthRow = nullptr;
+    QCheckBox* m_meshExclude = nullptr;
+    QCheckBox* m_meshEnabled = nullptr;
+    QWidget* m_meshDetail = nullptr;
+    QComboBox *m_meshShape = nullptr, *m_meshArrangement = nullptr, *m_meshPolarity = nullptr;
+    QSlider *m_meshPitch = nullptr, *m_meshAngle = nullptr, *m_meshJitter = nullptr, *m_meshGrayMin = nullptr, *m_meshGrayMax = nullptr, *m_meshVariation = nullptr;
     QPushButton *m_regionCopy = nullptr, *m_regionUndo = nullptr, *m_regionRedo = nullptr;
 
     // UI 组件
@@ -189,8 +243,28 @@ private:
     QRadioButton *radio_edgeStroke;
     QRadioButton *radio_edgeEnhance;
     QSlider *s_edgeThresh, *s_autoInvert, *s_edgeThreshMax;
+    QSlider *s_edgeWidth = nullptr; // 金属描边线宽（像素）
     QSlider *s_autoSense;
     QSlider *s_copperDepth; // 敷铜层较深阈值
+    QCheckBox *check_speckEnable = nullptr; // 清除细碎小点（按连通面积）
+    QSlider *s_speckArea = nullptr; // 细碎小点面积阈值（像素）
+    QSlider *s_edgeSmooth = nullptr; // 曲线边缘：交界平滑强度（像素半径）
+    QCheckBox *check_globalMesh = nullptr; // 全局网点开关
+    QComboBox *combo_globalMeshShape = nullptr;
+    QComboBox *combo_globalMeshArrangement = nullptr;
+    QComboBox *combo_globalMeshPolarity = nullptr;
+    QSlider *s_globalMeshPitch = nullptr;
+    QSlider *s_globalMeshAngle = nullptr;
+    QSlider *s_globalMeshJitter = nullptr;
+    QSlider *s_globalMeshVariation = nullptr;
+    QSlider *s_globalMeshGrayMin = nullptr;
+    QSlider *s_globalMeshGrayMax = nullptr;
+    Regions::Mesh globalMesh() const;
+    QAction *action_mcpSettings = nullptr; // Option -> MCP 服务设置
+    QAction *action_antialias = nullptr; // Option -> 抗锯齿显示（持久化，默认关）
+    bool m_previewSmooth = false;
+    bool m_mcpEnabled = true;
+    int m_mcpPort = 18765;
     QSlider *s_ledIntensity; // 灯光中心不透明度控制 (0-255)
     QCheckBox *check_showLEDOverlay; // 在主预览上叠加显示灯光与范围
     QCheckBox *check_bareSubstrateEnable;
@@ -211,6 +285,7 @@ private:
     bool m_dpEnabled = false;
     double m_dpTolerance = 1.0;
     int m_dpLineWidth = 2;
+    int m_edgeCorner = 100; // 金属描边圆角百分比：100=圆角，0=直角
 
     // 工程临时工作区
     QString m_tempDirPath;
@@ -223,9 +298,66 @@ private:
 
     // 可折叠分组框：标题点击展开/收起（带动画）
     QMap<QGroupBox*, QWidget*> m_collapsibleGroups;       // 组框 -> 内容容器
+    qint64 m_lastRenderMs = 0;                            // 最近一帧（全分辨率或预览）的渲染耗时
+    QSplitter *m_mainSplitter = nullptr;                   // 预览区 / 参数区之间的可拖动分隔条
+    QCheckBox *check_edgeSmooth = nullptr;                 // 曲线边缘分组开关（隐藏，展开=启用）
+    int m_renderBackendIndex = 0;                          // 渲染后端：0=自动 1=仅CPU 2=GPU
+    QVector<QAction *> m_renderBackendActions;             // 顶部「性能 → 渲染后端」菜单项
+    void applyRenderBackend(int index);
     QMap<QGroupBox*, QCheckBox*> m_groupToggleCheckbox;   // 组框 -> 主开关（标题点击等价于点开关）
     QMap<QWidget*, QPropertyAnimation*> m_collapseAnims;  // 进行中的折叠动画
     QMenu *m_scaleMenu = nullptr;                         // 界面缩放菜单（重置设置后同步勾选态）
+    QMenu *m_languageMenu = nullptr;                      // Option -> 语言切换菜单
+    QAction *m_langZhAction = nullptr;
+    QAction *m_langEnAction = nullptr;
+
+    // 需要实时随语言切换更新文案的界面控件指针
+    QLabel *m_previewHintLabel = nullptr;
+    QLabel *m_ctrlTitleLabel = nullptr;
+    QLabel *m_surfaceFinishLabel = nullptr;
+    QLabel *m_maskColorLabel = nullptr;
+    QLabel *m_globalMeshShapeLabel = nullptr;
+    QLabel *m_globalMeshArrangementLabel = nullptr;
+    QLabel *m_globalMeshPolarityLabel = nullptr;
+    QLabel *m_layerTitleLabels[4] = {nullptr, nullptr, nullptr, nullptr};
+    QGroupBox *m_groupBasic = nullptr;
+    QGroupBox *m_groupSpeck = nullptr;
+    QGroupBox *m_groupGlobalMesh = nullptr;
+    QGroupBox *m_groupLight = nullptr;
+    QGroupBox *m_groupBareSubstrate = nullptr;
+    QGroupBox *m_groupEdgeSmooth = nullptr;
+    QGroupBox *m_groupActions = nullptr;
+    QGroupBox *m_regionGroup = nullptr;
+    QPushButton *m_btnAutoLed = nullptr;
+    QPushButton *m_btnImport = nullptr;
+    QLabel *m_autoLabel = nullptr;
+    QLabel *m_brushSizeLabel = nullptr;
+    QLabel *m_wandToleranceLabel = nullptr;
+    QLabel *m_localEdgeModeLabel = nullptr;
+    QLabel *m_localEdgeWidthLabel = nullptr;
+    QLabel *m_localEdgeSmoothLabel = nullptr;
+    QLabel *m_meshHintLabel = nullptr;
+    QLabel *m_meshShapeLabel = nullptr;
+    QLabel *m_meshArrangementLabel = nullptr;
+    QLabel *m_meshPolarityLabel = nullptr;
+    QMenu *m_fileMenu = nullptr;
+    QMenu *m_optionMenu = nullptr;
+    QMenu *m_edgeMenu = nullptr;
+    QMenu *m_experimentalMenu = nullptr;
+    QMenu *m_perfMenu = nullptr;
+    QMenu *m_backendMenu = nullptr;
+    QAction *m_importImageAction = nullptr;
+    QAction *m_saveProjectAction = nullptr;
+    QAction *m_importProjectAction = nullptr;
+    QAction *m_paintLiveAction = nullptr;
+    QAction *m_strokeAdvancedAction = nullptr;
+    QAction *m_filterPreprocessAction = nullptr;
+    QAction *m_dpAction = nullptr;
+    QAction *m_gpuInfoAction = nullptr;
+    QAction *m_threadInfoAction = nullptr;
+    QAction *m_colorAction = nullptr;
+    QAction *m_resetAction = nullptr;
+    QVector<QSlider*> m_registeredSliders;
 
     // 子模块实例
     ImageProcessor m_imageProcessor;

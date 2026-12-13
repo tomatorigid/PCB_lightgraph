@@ -1,4 +1,5 @@
 #include "regionmodel.h"
+#include "applang.h"
 #include <QJsonArray>
 #include <QSet>
 #include <algorithm>
@@ -6,18 +7,49 @@
 #include <limits>
 
 namespace Regions {
-int maximum(int p) { return p == Gold ? 359 : (p >= BareMin && p <= BareSimilarity ? 100 : 255); }
+int minimum(int p) { return (p == Gold || p == Silk || p == Copper) ? -1 : 0; }
+int maximum(int p) {
+    if (p == Speck) return 200;
+    if (p == Gold) return NoMetalThreshold;
+    if (p == Silk) return SilkDisableThreshold;
+    if (p == Copper) return CopperDisableThreshold;
+    if (p >= BareMin && p <= BareSimilarity) return 100;
+    return 255;
+}
 QString key(int p) {
-    static const char* keys[] = {"goldThresh", "silkThresh", "transThresh", "copperDepth", "bareGrayMin", "bareGrayMax", "bareSim", "edgeMin", "edgeMax"};
+    static const char* keys[] = {"goldThresh", "silkThresh", "transThresh", "copperDepth", "bareGrayMin", "bareGrayMax", "bareSim", "edgeMin", "edgeMax", "speckArea"};
     return QString::fromLatin1(keys[p]);
 }
 QString title(int p) {
-    static const char* names[] = {"金色/银色判定", "丝印阈值", "基材透光阈值", "敷铜层较深阈值", "灰度下限A (%)", "灰度上限B (%)", "颜色相似度C (%)", "强边缘阈值/边缘下限阈值", "弱边缘阈值/边缘上限阈值"};
-    return QString::fromUtf8(names[p]);
+    struct Pair { const char* zh; const char* en; };
+    static const Pair names[] = {
+        {"金色/银色判定", "Gold / Silver Threshold"},
+        {"丝印阈值", "Silkscreen Threshold"},
+        {"基材透光阈值", "Bottom Light Threshold"},
+        {"敷铜层较深阈值", "Copper Depth Threshold"},
+        {"灰度下限A (%)", "Gray Min A (%)"},
+        {"灰度上限B (%)", "Gray Max B (%)"},
+        {"颜色相似度C (%)", "Color Similarity C (%)"},
+        {"强边缘阈值/边缘下限阈值", "Strong Edge / Min Threshold"},
+        {"弱边缘阈值/边缘上限阈值", "Weak Edge / Max Threshold"},
+        {"细碎小点面积 (像素)", "Speck Min Area (px)"}
+    };
+    return AppLang::tr(names[p].zh, names[p].en);
 }
 Parameters effective(const Parameters& globals, const Region& r) {
     Parameters result;
-    for (int p = 0; p < ParameterCount; ++p) result[p] = qBound(0, globals[p] + r.offsets[p], maximum(p));
+    for (int p = 0; p < ParameterCount; ++p) {
+        // 金属/丝印/敷铜阈值显式拖到 -1（全部触发）或最右端（全部不触发）用专用偏移记录，
+        // 普通偏移钳制在正常区间内，避免全局阈值变化把已有偏移的区域误推入特殊模式。
+        const bool hasForceModes = (p == Gold || p == Silk || p == Copper);
+        const int disableVal = maximum(p);
+        const bool forceAll = hasForceModes && (r.offsets[p] == ForceAllOffset
+            || (r.offsets[p] == 0 && globals[p] < 0));
+        const bool forceNone = hasForceModes && !forceAll && (r.offsets[p] == ForceNoneOffset
+            || (r.offsets[p] == 0 && globals[p] >= disableVal));
+        const int upper = hasForceModes ? (disableVal - 1) : maximum(p);
+        result[p] = forceAll ? -1 : (forceNone ? disableVal : qBound(0, globals[p] + r.offsets[p], upper));
+    }
     return result;
 }
 static bool spanLess(const Span& a, const Span& b) { return a.y != b.y ? a.y < b.y : a.begin < b.begin; }
@@ -111,13 +143,41 @@ bool Model::hasOffsets() const {
     for (const Region& r : items) for (int p : r.offsets.values) if (p != 0) return true;
     return false;
 }
+bool Model::hasMesh() const {
+    for (const Region& r : items) if (r.mesh.enabled || r.mesh.excludeMesh) return true;
+    return false;
+}
 QJsonObject Model::toJson() const {
     QJsonArray array;
     for (const Region& r : items) {
         QJsonArray spans; QJsonObject offsets;
         for (const Span& s : r.spans) spans.append(QJsonArray{s.y, s.begin, s.end});
         for (int p = 0; p < ParameterCount; ++p) if (r.offsets[p]) offsets[key(p)] = r.offsets[p];
-        QJsonObject item; item["id"] = double(r.id); item["name"] = r.name; item["spans"] = spans; item["offsets"] = offsets;
+        QJsonObject meshItem;
+        meshItem["enabled"] = r.mesh.enabled;
+        if (r.mesh.excludeMesh) meshItem["excludeMesh"] = true;
+        meshItem["shape"] = r.mesh.shape;
+        meshItem["arrangement"] = r.mesh.arrangement;
+        meshItem["pitch"] = r.mesh.pitch;
+        meshItem["angle"] = r.mesh.angle;
+        meshItem["jitter"] = r.mesh.jitter;
+        meshItem["grayMin"] = r.mesh.grayMin;
+        meshItem["grayMax"] = r.mesh.grayMax;
+        meshItem["polarity"] = r.mesh.polarity;
+        meshItem["variation"] = r.mesh.variation;
+        QJsonObject item; item["id"] = double(r.id); item["name"] = r.name; item["spans"] = spans; item["offsets"] = offsets; item["mesh"] = meshItem; item["auto"] = r.autoCreated;
+        if (!(r.edge == Edge{})) {
+            QJsonObject edgeItem;
+            edgeItem["overrideGlobal"] = r.edge.overrideGlobal;
+            edgeItem["enabled"] = r.edge.enabled;
+            if (r.edge.excludeStroke) edgeItem["excludeStroke"] = true;
+            edgeItem["mode"] = r.edge.mode;
+            edgeItem["useMetal"] = r.edge.useMetal;
+            edgeItem["width"] = r.edge.width;
+            edgeItem["exposeMetal"] = r.edge.exposeMetal;
+            edgeItem["smoothRadius"] = r.edge.smoothRadius;
+            item["edge"] = edgeItem;
+        }
         array.append(item);
     }
     QJsonObject root; root["schemaVersion"] = 1; root["width"] = size.width(); root["height"] = size.height(); root["items"] = array;
@@ -128,7 +188,7 @@ static bool integer(const QJsonValue& value, double lo, double hi) {
     return value.isDouble() && std::isfinite(number) && number >= lo && number <= hi && std::floor(number) == number;
 }
 bool Model::fromJson(const QJsonValue& value, const QSize& size, QVector<Region>& result, QString* error) {
-    auto fail = [error]() { if (error) *error = QStringLiteral("工程区域数据损坏或与图片尺寸不符。"); return false; };
+    auto fail = [error]() { if (error) *error = AppLang::tr("工程区域数据损坏或与图片尺寸不符。", "Region data is corrupted or does not match image dimensions."); return false; };
     QVector<Region> parsed;
     if (value.isUndefined()) { result.clear(); return true; }
     if (!value.isObject() || size.isEmpty() || qint64(size.width()) * size.height() >= 16000000) return fail();
@@ -148,8 +208,62 @@ bool Model::fromJson(const QJsonValue& value, const QSize& size, QVector<Region>
         const QJsonObject offsets = item["offsets"].toObject();
         for (auto it = offsets.begin(); it != offsets.end(); ++it) {
             int p = 0; while (p < ParameterCount && key(p) != it.key()) ++p;
-            if (p == ParameterCount || !integer(it.value(), -maximum(p), maximum(p))) return fail();
+            if (p == ParameterCount) return fail();
+            const bool hasForceModes = (p == Gold || p == Silk || p == Copper);
+            if (hasForceModes && integer(it.value(), ForceAllOffset, ForceAllOffset)) { r.offsets[p] = ForceAllOffset; continue; }
+            if (hasForceModes && integer(it.value(), ForceNoneOffset, ForceNoneOffset)) { r.offsets[p] = ForceNoneOffset; continue; }
+            if (!integer(it.value(), minimum(p) - maximum(p), maximum(p) - minimum(p))) return fail();
             r.offsets[p] = it.value().toInt();
+        }
+        Mesh mesh;
+        if (item.contains("mesh")) {
+            if (!item["mesh"].isObject()) return fail();
+            const QJsonObject mo = item["mesh"].toObject();
+            if (mo.contains("enabled") && !mo["enabled"].isBool()) return fail();
+            if (mo.contains("excludeMesh") && !mo["excludeMesh"].isBool()) return fail();
+            const struct { const char* key; int lo, hi; } fields[] = {
+                {"shape", 0, 3}, {"arrangement", 0, 3}, {"pitch", 1, 128}, {"angle", 0, 359},
+                {"jitter", -100, 100}, {"grayMin", 0, 100}, {"grayMax", 0, 100}, {"polarity", 0, 1}, {"variation", 0, 100}};
+            for (const auto& f : fields) if (mo.contains(f.key) && !integer(mo[f.key], f.lo, f.hi)) return fail();
+            mesh.enabled = mo.value("enabled").toBool(false);
+            mesh.excludeMesh = mo.value("excludeMesh").toBool(false);
+            mesh.shape = mo.value("shape").toInt(0);
+            mesh.arrangement = mo.value("arrangement").toInt(0);
+            mesh.pitch = mo.value("pitch").toInt(8);
+            mesh.angle = mo.value("angle").toInt(0);
+            mesh.jitter = mo.value("jitter").toInt(0);
+            mesh.grayMin = mo.value("grayMin").toInt(0);
+            mesh.grayMax = mo.value("grayMax").toInt(100);
+            mesh.polarity = mo.value("polarity").toInt(0);
+            mesh.variation = mo.value("variation").toInt(0);
+        }
+        r.mesh = mesh;
+        if (item.contains("auto")) {
+            if (!item["auto"].isBool()) return fail();
+            r.autoCreated = item["auto"].toBool();
+        }
+        if (item.contains("edge")) {
+            if (!item["edge"].isObject()) return fail();
+            const QJsonObject eo = item["edge"].toObject();
+            Edge edge;
+            if (eo.contains("overrideGlobal") && !eo["overrideGlobal"].isBool()) return fail();
+            edge.overrideGlobal = eo.value("overrideGlobal").toBool(true);
+            if (eo.contains("enabled") && !eo["enabled"].isBool()) return fail();
+            if (eo.contains("useMetal") && !eo["useMetal"].isBool()) return fail();
+            if (eo.contains("exposeMetal") && !eo["exposeMetal"].isBool()) return fail();
+            const struct { const char* key; int lo, hi; } edgeFields[] = {
+                {"mode", 0, 1}, {"width", 1, 20}, {"smoothRadius", 0, 12}};
+            for (const auto& f : edgeFields)
+                if (eo.contains(f.key) && !integer(eo[f.key], f.lo, f.hi)) return fail();
+            if (eo.contains("excludeStroke") && !eo["excludeStroke"].isBool()) return fail();
+            edge.excludeStroke = eo.value("excludeStroke").toBool(false);
+            edge.enabled = eo.value("enabled").toBool(false);
+            edge.mode = eo.value("mode").toInt(0);
+            edge.useMetal = eo.value("useMetal").toBool(false);
+            edge.width = eo.value("width").toInt(1);
+            edge.exposeMetal = eo.value("exposeMetal").toBool(true);
+            edge.smoothRadius = eo.value("smoothRadius").toInt(0);
+            r.edge = edge;
         }
         Span previous(-1, 0, 0);
         for (const QJsonValue& spanValue : item["spans"].toArray()) {

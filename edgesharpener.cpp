@@ -342,6 +342,36 @@ QImage EdgeSharpener::processEdgeOperation(const QImage& srcImage,
     }
 }
 
+QImage EdgeSharpener::thickenMask(const QImage& mask, int width, int cornerPercent) {
+    if (mask.isNull() || width <= 1) return mask;
+    const int w = mask.width(), h = mask.height();
+    const double radius = width / 2.0;
+    // 圆角 100% → 圆形核；0% → 接近方形核（拐角为直角/倒角）。
+    const double shapeP = 2.0 + (100 - qBound(0, cornerPercent, 100)) * 0.08;
+    QVector<QPoint> offsets;
+    const int ri = int(std::ceil(radius));
+    for (int dy = -ri; dy <= ri; ++dy) {
+        for (int dx = -ri; dx <= ri; ++dx) {
+            const double norm = std::pow(std::pow(std::abs(double(dx)), shapeP) + std::pow(std::abs(double(dy)), shapeP), 1.0 / shapeP);
+            if (norm <= radius + 1e-9) offsets.append(QPoint(dx, dy));
+        }
+    }
+    QImage out(w, h, QImage::Format_Grayscale8);
+    out.fill(0);
+    for (int y = 0; y < h; ++y) {
+        const uchar* src = mask.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            if (!src[x]) continue;
+            for (const QPoint& off : offsets) {
+                const int nx = x + off.x(), ny = y + off.y();
+                if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                out.scanLine(ny)[nx] = 255;
+            }
+        }
+    }
+    return out;
+}
+
 QImage EdgeSharpener::buildEdgeMaskForImage(const QImage& srcImage, OperationMode mode, int edgeThreshMin, int edgeThreshMax, bool enablePreFilter, int gaussianKernelSize, double gaussianSigma) {
     if (srcImage.isNull()) return QImage();
     // 通过工作图缓存获取稳定的预处理输入，避免拖动时每帧重建缓存。

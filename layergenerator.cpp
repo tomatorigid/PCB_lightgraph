@@ -3,6 +3,14 @@
 #include <QDebug>
 #include "ledstrip.h"
 
+static QString exportLayerLabel(const QString& key) {
+    if (key == QStringLiteral("Top_Copper")) return QStringLiteral("顶层(Top_Copper)");
+    if (key == QStringLiteral("Top_Mask")) return QStringLiteral("顶层阻焊层(Top_Mask)");
+    if (key == QStringLiteral("Top_Silk")) return QStringLiteral("顶层丝印层(Top_Silk)");
+    if (key == QStringLiteral("Bottom_Mask")) return QStringLiteral("底层阻焊层(Bottom_Mask)");
+    return key;
+}
+
 LayerGenerator::LayerGenerator() {
 }
 
@@ -88,7 +96,7 @@ bool LayerGenerator::exportLayersToFiles(
 
         QString path = QString("%1/%2_%3_Inverted.png")
             .arg(directory)
-            .arg(i.key())
+            .arg(exportLayerLabel(i.key()))
             .arg(finishName);
 
         if (!exp.save(path)) {

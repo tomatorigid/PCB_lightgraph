@@ -43,6 +43,8 @@ public:
 
     // Public wrapper: 生成二值边缘掩码（255 表示边缘）供外部覆盖层使用
     QImage buildEdgeMaskForImage(const QImage& srcImage, OperationMode mode, int edgeThreshMin, int edgeThreshMax, bool enablePreFilter = true, int gaussianKernelSize = 5, double gaussianSigma = 1.1);
+    // 把 1px 边缘掩码加粗；cornerPercent=100 圆角、0 接近直角。
+    static QImage thickenMask(const QImage& mask, int width, int cornerPercent);
 
     QImage processEdgeOperation(
         const QImage& srcImage,
