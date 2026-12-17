@@ -1,4 +1,5 @@
 #include "mcpserver.h"
+#include "appinfo.h"
 
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -131,7 +132,7 @@ QJsonArray McpServer::tools()
     }
     {
         QJsonObject p;
-        p.insert(QStringLiteral("view"), enumProperty(QStringLiteral("预览视图"), QJsonArray{QStringLiteral("composite"), QStringLiteral("Top_Copper"), QStringLiteral("Top_Mask"), QStringLiteral("Top_Silk"), QStringLiteral("Bottom_Mask")}));
+        p.insert(QStringLiteral("view"), enumProperty(QStringLiteral("预览视图"), QJsonArray{QStringLiteral("composite"), QStringLiteral("3d"), QStringLiteral("Top_Copper"), QStringLiteral("Top_Mask"), QStringLiteral("Top_Silk"), QStringLiteral("Bottom_Copper"), QStringLiteral("Bottom_Mask"), QStringLiteral("Bottom_Silk")}));
         result.append(tool(QStringLiteral("preview_state"), QStringLiteral("读取预览状态"), p, QJsonArray{QStringLiteral("view")}));
     }
     {
@@ -147,11 +148,14 @@ QJsonArray McpServer::tools()
     }
     {
         QJsonObject p;
-        p.insert(QStringLiteral("view"), schemaProperty(QStringLiteral("string"), QStringLiteral("预览视图")));
+        p.insert(QStringLiteral("view"), schemaProperty(QStringLiteral("string"), QStringLiteral("预览视图（composite/3d/Top_Copper/...）")));
         QJsonObject maxWidth = schemaProperty(QStringLiteral("integer"), QStringLiteral("最大宽度"));
         maxWidth.insert(QStringLiteral("default"), 1600);
         p.insert(QStringLiteral("maxWidth"), maxWidth);
         p.insert(QStringLiteral("path"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选输出路径")));
+        p.insert(QStringLiteral("yaw"), schemaProperty(QStringLiteral("number"), QStringLiteral("3D 视角偏航角（度）")));
+        p.insert(QStringLiteral("pitch"), schemaProperty(QStringLiteral("number"), QStringLiteral("3D 视角俯仰角（度）")));
+        p.insert(QStringLiteral("distance"), schemaProperty(QStringLiteral("number"), QStringLiteral("3D 相机距离")));
         result.append(tool(QStringLiteral("preview_screenshot"), QStringLiteral("保存预览截图"), p, QJsonArray{QStringLiteral("view")}));
     }
     {
@@ -164,15 +168,32 @@ QJsonArray McpServer::tools()
         p.insert(QStringLiteral("modifiers"), schemaProperty(QStringLiteral("array"), QStringLiteral("shift/ctrl/alt 修饰键")));
         result.append(tool(QStringLiteral("preview_pointer"), QStringLiteral("发送预览指针事件"), p, QJsonArray{QStringLiteral("view"), QStringLiteral("phase"), QStringLiteral("x"), QStringLiteral("y")}));
     }
-    for (const QString &name : {QStringLiteral("project_open"), QStringLiteral("project_save")}) {
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("path"), schemaProperty(QStringLiteral("string"), QStringLiteral("正面图片或 .pcblg 工程路径")));
+        p.insert(QStringLiteral("backPath"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：双面艺术画背面图片路径")));
+        p.insert(QStringLiteral("artMode"), enumProperty(QStringLiteral("可选：艺术画类型"), QJsonArray{QStringLiteral("backlit"), QStringLiteral("double_sided")}));
+        p.insert(QStringLiteral("silkMode"), enumProperty(QStringLiteral("可选：丝印类型"), QJsonArray{QStringLiteral("normal"), QStringLiteral("color")}));
+        result.append(tool(QStringLiteral("project_open"), QStringLiteral("打开图片或工程"), p, QJsonArray{QStringLiteral("path")}));
+    }
+    {
         QJsonObject p;
         p.insert(QStringLiteral("path"), schemaProperty(QStringLiteral("string"), QStringLiteral("工程路径")));
-        result.append(tool(name, name == QStringLiteral("project_open") ? QStringLiteral("打开工程") : QStringLiteral("保存工程"), p, QJsonArray{QStringLiteral("path")}));
+        result.append(tool(QStringLiteral("project_save"), QStringLiteral("保存工程"), p, QJsonArray{QStringLiteral("path")}));
     }
     {
         QJsonObject p;
         p.insert(QStringLiteral("directory"), schemaProperty(QStringLiteral("string"), QStringLiteral("导出目录")));
         result.append(tool(QStringLiteral("layers_export"), QStringLiteral("导出图层"), p, QJsonArray{QStringLiteral("directory")}));
+    }
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("directory"), schemaProperty(QStringLiteral("string"), QStringLiteral("导出工程父目录（实际生成在 directory/projectName/ 下）")));
+        p.insert(QStringLiteral("projectName"), schemaProperty(QStringLiteral("string"), QStringLiteral("工程名称（决定文件夹与 .eprj3 文件名）")));
+        p.insert(QStringLiteral("widthMm"), schemaProperty(QStringLiteral("number"), QStringLiteral("可选：PCB 物理宽度（mm），省略时默认按长边 100mm 等比计算")));
+        p.insert(QStringLiteral("heightMm"), schemaProperty(QStringLiteral("number"), QStringLiteral("可选：PCB 物理高度（mm），省略时按原图纵横比计算")));
+        p.insert(QStringLiteral("simplifyContours"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否轻度简化像素轮廓以减小文件体积（默认 false）")));
+        result.append(tool(QStringLiteral("eprj3_export"), QStringLiteral("导出嘉立创 EDA 专业版 .eprj3 文件夹工程"), p, QJsonArray{QStringLiteral("directory")}));
     }
     result.append(tool(QStringLiteral("app_state"), QStringLiteral("读取应用状态"), QJsonObject()));
     return result;
@@ -374,8 +395,8 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
         capabilities.insert(QStringLiteral("tools"), toolCapability);
         result.insert(QStringLiteral("capabilities"), capabilities);
         QJsonObject serverInfo;
-        serverInfo.insert(QStringLiteral("name"), QStringLiteral("PCB_lightgraph"));
-        serverInfo.insert(QStringLiteral("version"), QStringLiteral("1.0"));
+        serverInfo.insert(QStringLiteral("name"), AppInfo::name());
+        serverInfo.insert(QStringLiteral("version"), AppInfo::versionString());
         result.insert(QStringLiteral("serverInfo"), serverInfo);
         response = resultObject(id, result);
     } else if (rpcMethod == QStringLiteral("ping")) {

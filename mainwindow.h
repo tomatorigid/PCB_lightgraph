@@ -17,9 +17,13 @@ class QSplitter;
 #include <QRadioButton>
 #include <QGroupBox>
 class QAction;
+class QDialog;
 class QTimer;
 class QPropertyAnimation;
 class QMenu;
+class QStackedWidget;
+class QButtonGroup;
+class Pcb3DPreviewWidget;
 #include "imageprocessor.h"
 #include "edgesharpener.h"
 #include "ledlayoutengine.h"
@@ -28,6 +32,9 @@ class QMenu;
 #include "regionmodel.h"
 #include "regionselection.h"
 #include "applang.h"
+#include "boardshape.h"
+#include "eprj3exporter.h"
+#include "tutorialguide.h"
 #include <QPointer>
 #include <memory>
 class QListWidget;
@@ -38,6 +45,8 @@ class QSpinBox;
 class McpServer;
 class AutomationUi;
 class QVariantAnimation;
+class QShowEvent;
+class TutorialGuideController;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -50,16 +59,86 @@ class MainWindow : public QMainWindow {
     };
 
 public:
+    enum class ArtMode { Backlit = 0, DoubleSided = 1 };
+    enum class SilkMode { Normal = 0, Color = 1 };
+    enum class PreviewMode { Mode2D = 0, Mode3D = 1 };
+    enum class BoardSide { Front = 0, Back = 1 };
+    enum class TutorialTrack { BasicBacklit = 0, ColorDoubleSided = 1 };
+
+private:
+    struct SideControlState {
+        int goldThresh = 45;
+        int silkThresh = 180;
+        int transThresh = 120;
+        int copperDepth = 150;
+        bool speckEnable = false;
+        int speckMinArea = 0;
+        bool edgeSmoothEnable = false;
+        int edgeSmoothRadius = 8;
+        bool globalMeshEnable = false;
+        int globalMeshShape = 0;
+        int globalMeshArrangement = 0;
+        int globalMeshPitch = 8;
+        int globalMeshAngle = 0;
+        int globalMeshJitter = 0;
+        int globalMeshPolarity = 0;
+        int globalMeshVariation = 0;
+        int globalMeshGrayMin = 0;
+        int globalMeshGrayMax = 100;
+        bool bareSubstrateEnable = false;
+        bool bareSubstrateGrayMode = true;
+        int bareSubstrateGrayA = 20;
+        int bareSubstrateGrayB = 65;
+        int bareSubstrateColorSimilarity = 80;
+        bool edgeEnable = false;
+        bool edgeStroke = true;
+        int edgeThreshMin = 50;
+        int edgeThreshMax = 200;
+        int autoInvert = 10;
+        bool useMetalEdge = false;
+        bool exposeMetalEdge = true;
+        int edgeWidth = 1;
+    };
+
+    struct SideDocument {
+        QImage origin;
+        QString tempImagePath;
+        qint64 tempImageMTimeMs = -1;
+        qint64 tempImageSize = -1;
+        SideControlState controls;
+        Regions::Model regions;
+
+        QImage previewComposite;
+        QImage previewComposite3D;
+        QImage rawCopper;
+        QImage rawMask;
+        QImage rawSilk;
+        QImage rawBottom;
+        QImage ledGlowMap;
+        QMap<QString, QImage> previewLayers;
+        QMap<QString, QImage> exportLayers;
+        quint64 fullResolutionGeneration = 0;
+        quint64 enigPixels = 0;
+        quint64 enigTotalPixels = 0;
+        bool enigAuthoritative = false;
+
+        double previewZoom = 1.0;
+        QPointF previewPan = QPointF(0, 0);
+    };
+
+public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
     bool eventFilter(QObject *obj, QEvent *event) override;
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private slots:
     void loadAndProcess();
     void updateProcess();
     void exportLayers();
+    void exportEprj3Project();
     void saveProject();
     void importProject();
     void openPaintEditor();
@@ -68,12 +147,21 @@ private slots:
     void openDouglasPeuckerDialog();
     void openStrokeAdvancedDialog();
     void openColorSettingsDialog();
+    void open3DLightingSettingsDialog();
+    void saveCurrent3DLightingSettings() const;
+    void showWelcomeDialog(bool forceShow = false);
     void resetAllSettings();
     void automationSetExpanded(QObject* object, bool expanded);
 
 private:
     void setupUI();
     void setupAutomation();
+    void setupTutorial();
+    QVector<TutorialStep> buildBasicTutorialSteps();
+    QVector<TutorialStep> buildColorDoubleSidedTutorialSteps();
+    void startTutorial(bool markCompletedOnDismiss = true, int stepIndex = 0, bool lockBasicMode = false);
+    void startColorDoubleSidedTutorial(int stepIndex = 0);
+    bool isTutorialBasicModeLocked() const;
     QJsonObject automationCall(const QString& name, const QJsonObject& args);
     QJsonObject automationPreviewState(const QString& view) const;
     QLabel* automationPreviewLabel(const QString& view) const;
@@ -140,6 +228,53 @@ private:
     QString currentMaskColorKey() const;
     void applyLanguage(AppLang::Language lang, bool persist = true);
     void retranslateUi();
+    int activeSideIndex() const;
+    bool isColorSilkMode() const;
+    bool isDoubleSidedMode() const;
+    bool isViewing2DBacklitBack() const;
+    void setArtMode(ArtMode mode, bool interactivePrompt = true);
+    void setSilkMode(SilkMode mode);
+    void setPreviewMode(PreviewMode mode);
+    void updatePreviewEmptyState();
+    void setPreviewSide(BoardSide side);
+    void updateModeUIState();
+    void updatePreviewHeaderUi();
+    void updateLayerPanelTitles();
+    void saveActiveSideFromUI();
+    void loadActiveSideToUI();
+    SideControlState readSideControlsFromUI() const;
+    void applySideControlsToUI(const SideControlState& state);
+    QJsonObject sideControlsToJson(const SideControlState& state) const;
+    SideControlState sideControlsFromJson(const QJsonObject& controls, const SideControlState& fallback) const;
+    void renderInactiveSideIfNeeded();
+    void renderBothSidesIfSharedChanged();
+    void buildBacklitBackPreview(
+        const QImage& rawBottom,
+        const QImage& rawCopper,
+        const QVector<LEDStrip>& strips,
+        int ledRadVal,
+        bool lightsEnabled,
+        bool show2DOverlay,
+        int ledIntensity,
+        const QString& maskColorName,
+        QImage& outBackComposite2D,
+        QImage& outBackComposite3D,
+        QImage& outFrontEmissive,
+        QImage& outBackEmissive) const;
+    void sync3DPreview(bool force = false);
+    BoardShapeConfig currentBoardShape() const;
+    void applyBoardShapeToUI(const BoardShapeConfig& cfg);
+    void updateBoardShapePresetCoords();
+    void updateBoardShapeControlState();
+    bool loadBackImageFromPath(const QString& filePath, bool alreadyInTemp = false, bool triggerRender = true);
+    bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath);
+    bool exportAllLayersToDirectory(const QString& directory);
+    Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
+    void showEprj3ExportResultDialog(const Eprj3ExportResult& res,
+                                     bool hasPreDetectedJlc = false,
+                                     const QString& preDetectedExe = QString(),
+                                     const QString& preDetectedMode = QString());
+    QImage current2DDisplayComposite() const;
     float distanceToSegment(QPoint p, QPoint v, QPoint w);
     void updateCompositePreview(const QImage& img);
     void updateLayerPreview(QLabel* label, const QImage& img, PreviewState& state);
@@ -165,6 +300,18 @@ private:
     QVector<LEDStrip> m_ledStrips;
     QImage processedOrigin;
     QImage m_previewComposite;
+    QImage m_backlitBackPreview;
+    QImage m_backlitBackPreview3D;
+    QImage m_backlitBackEmissive;
+    // 双面艺术画 / 透光艺术画、普通丝印 / 彩色丝印、2D/3D、正/背面状态
+    ArtMode m_artMode = ArtMode::Backlit;
+    SilkMode m_silkMode = SilkMode::Normal;
+    PreviewMode m_previewMode = PreviewMode::Mode2D;
+    BoardSide m_previewSide = BoardSide::Front;
+    SideDocument m_sides[2]; // 0=Front(Top), 1=Back(Bottom)
+    bool m_suppressPreviewUpdate = false;
+    bool m_3dDirty = true;
+    int m_savedNormalFinishIndex = 0;
     // 记录生产层对应的渲染代次，导出前据此判断是否需要补做完整渲染。
     quint64 m_fullResolutionGeneration = 0;
 
@@ -231,10 +378,30 @@ private:
 
     // UI 组件
     QLabel *l_copper, *l_mask, *l_silk, *l_bottom, *l_composite;
+    QStackedWidget *m_previewStack = nullptr;
+    Pcb3DPreviewWidget *m_pcb3dWidget = nullptr;
+    QFrame *m_emptyPreviewPage = nullptr;
+    QPushButton *m_btnEmptyImport = nullptr;
+    QLabel *m_emptyImportHintLabel = nullptr;
+    QPushButton *m_btnPreview2D = nullptr;
+    QPushButton *m_btnPreview3D = nullptr;
+    QPushButton *m_btnSideFront = nullptr;
+    QPushButton *m_btnSideBack = nullptr;
+    QPushButton *m_btn3DReset = nullptr;
+    QPushButton *m_btn3DLighting = nullptr;
+    QComboBox *combo_artMode = nullptr;
+    QComboBox *combo_silkMode = nullptr;
+    QPushButton *m_btnReplaceBackImage = nullptr;
+    QLabel *m_artModeLabel = nullptr;
+    QLabel *m_silkModeLabel = nullptr;
+    QLabel *m_colorSilkEdgeHintLabel = nullptr;
+    QLabel *m_activeSideBadgeLabel = nullptr;
     QSlider *s_silk, *s_gold, *s_trans, *s_ledRad;
     QComboBox *combo_maskColor; // 阻焊颜色选择
     QPushButton *btn_export;
+    QPushButton *btn_exportEprj3 = nullptr;
     QAction *action_exportLayers = nullptr;
+    QAction *action_exportEprj3 = nullptr;
     QComboBox *combo_surfaceFinish; // 表面处理：沉金 / 喷锡
     QCheckBox *check_lightEnable;
     QCheckBox *check_expandPreviews; // 控制右侧四个预览是否展开
@@ -312,6 +479,8 @@ private:
     QAction *m_langEnAction = nullptr;
 
     // 需要实时随语言切换更新文案的界面控件指针
+    QWidget *m_leftPanelWidget = nullptr;
+    QWidget *m_previewToolbarWidget = nullptr;
     QLabel *m_previewHintLabel = nullptr;
     QLabel *m_ctrlTitleLabel = nullptr;
     QLabel *m_surfaceFinishLabel = nullptr;
@@ -321,6 +490,17 @@ private:
     QLabel *m_globalMeshPolarityLabel = nullptr;
     QLabel *m_layerTitleLabels[4] = {nullptr, nullptr, nullptr, nullptr};
     QGroupBox *m_groupBasic = nullptr;
+    QGroupBox *m_groupBoardShape = nullptr;
+    QWidget *m_holeDetailWidget = nullptr;
+    QSlider *s_cornerRadius = nullptr;
+    QCheckBox *check_holeEnable = nullptr;
+    QLabel *m_holePresetLabel = nullptr;
+    QComboBox *combo_holePreset = nullptr;
+    QSlider *s_holePosX = nullptr;
+    QSlider *s_holePosY = nullptr;
+    QSlider *s_holeDiameter = nullptr;
+    QCheckBox *check_holeMetalRing = nullptr;
+    QSlider *s_holeRingWidth = nullptr;
     QGroupBox *m_groupSpeck = nullptr;
     QGroupBox *m_groupGlobalMesh = nullptr;
     QGroupBox *m_groupLight = nullptr;
@@ -356,8 +536,48 @@ private:
     QAction *m_gpuInfoAction = nullptr;
     QAction *m_threadInfoAction = nullptr;
     QAction *m_colorAction = nullptr;
+    QAction *m_3dLightingAction = nullptr;
+    QPointer<QDialog> m_3dLightingDialog;
+    QMenu *m_tutorialMenu = nullptr;
+    QAction *m_tutorialAction = nullptr;
+    QAction *m_tutorialColorDoubleAction = nullptr;
+    QAction *m_welcomeAction = nullptr;
     QAction *m_resetAction = nullptr;
+    TutorialGuideController *m_tutorial = nullptr;
+    TutorialTrack m_tutorialTrack = TutorialTrack::BasicBacklit;
+    bool m_firstShowHandled = false;
+    bool m_tutorialLockBasicMode = false;
+    struct TutorialProgress {
+        bool visited3D = false;
+        bool adjusted3DCamera = false;
+        bool changedMaskColor = false;
+        bool changedSurfaceFinish = false;
+        bool tunedGold = false;
+        bool tunedSilk = false;
+        bool tunedTrans = false;
+        bool visitedBackForTrans = false;
+        bool tunedTransOnBack = false;
+        bool tunedCopperDepth = false;
+        bool tunedEdgeStrong = false;
+        bool tunedEdgeWeak = false;
+        bool tunedCornerRadius = false;
+        bool toggledKeyhole = false;
+        bool tunedGoldSide[2] = {false, false};
+        bool tunedEdgeStrongSide[2] = {false, false};
+        bool tunedEdgeWeakSide[2] = {false, false};
+        bool tunedCopperDepthSide[2] = {false, false};
+        bool rotated3DAfterEdge = false;
+        bool rotated3DAfterEdgeSide[2] = {false, false};
+        bool changedHolePreset = false;
+        int initialHolePreset = 0;
+        bool appliedDarkRoomPreset = false;
+    } m_tut;
     QVector<QSlider*> m_registeredSliders;
+
+    // 导入时确定的真实物理板尺寸（mm）与可选 DXF 自定义外轮廓（归一化正面坐标）
+    double m_boardPhysicalWidthMm = 0.0;
+    double m_boardPhysicalHeightMm = 0.0;
+    QVector<QPointF> m_boardCustomOutlineNorm;
 
     // 子模块实例
     ImageProcessor m_imageProcessor;

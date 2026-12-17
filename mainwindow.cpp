@@ -1,13 +1,22 @@
 #include "mainwindow.h"
+#include "appinfo.h"
+#include "pcb3dpreviewwidget.h"
+#include "tutorialguide.h"
+#include "jlcedacli.h"
+#include "boardimportdialog.h"
 #include "regionslider.h"
 #include "progressiverenderutils.h"
 #include "speckfilter.h"
 #include "edgesmoother.h"
 #include <tuple>
 #include <algorithm>
+#include <functional>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
+#include <QStackedWidget>
+#include <QLineEdit>
+#include <QFrame>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -26,11 +35,14 @@
 #include <QThread>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QTabWidget>
 #include <QSlider>
+#include <QProgressBar>
 #include <QLabel>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QKeyEvent>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QGroupBox>
 #include <QDir>
@@ -53,6 +65,7 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QPixmap>
+#include <QClipboard>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QScroller>
@@ -152,6 +165,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     (void)AppLang::current();
     setupUI();
     setupAutomation();
+    setupTutorial();
     // 每个阶段完成后再通知调度器，保证自适应预览、可选细化和原图逐帧显示。
     connect(
         &m_progressiveRenderController,
@@ -168,7 +182,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(m_tempReloadTimer, &QTimer::timeout, this, &MainWindow::checkTempImageUpdated);
     m_tempReloadTimer->start(1200);
 
-    setWindowTitle("PCB_lightgraph v1.7.0");
+    setWindowTitle(AppInfo::windowTitle());
     // 运行时窗口图标：使用随程序打包的圆角 logo（多尺寸 ICO 资源）
     setWindowIcon(QIcon(QStringLiteral(":/icons/logo.ico")));
 
@@ -186,6 +200,43 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     ImageProcessor::setCustomMaskWhiteColor(s.value(QStringLiteral("colors/maskWhite"), ImageProcessor::getCustomMaskWhiteColor()).value<QColor>());
     ImageProcessor::setCustomMaskYellowColor(s.value(QStringLiteral("colors/maskYellow"), ImageProcessor::getCustomMaskYellowColor()).value<QColor>());
     ImageProcessor::setCustomMaskPurpleColor(s.value(QStringLiteral("colors/maskPurple"), ImageProcessor::getCustomMaskPurpleColor()).value<QColor>());
+
+    // 加载 3D 灯光与各层反射率设置（QSettings 持久化）
+    if (m_pcb3dWidget) {
+        Pcb3DPreviewWidget::LightingSettings ls;
+        ls.keyIntensityPct     = s.value(QStringLiteral("light3d/keyIntensity"), ls.keyIntensityPct).toInt();
+        ls.fillIntensityPct    = s.value(QStringLiteral("light3d/fillIntensity"), ls.fillIntensityPct).toInt();
+        ls.rimIntensityPct     = s.value(QStringLiteral("light3d/rimIntensity"), ls.rimIntensityPct).toInt();
+        ls.lightAzimuthDeg     = s.value(QStringLiteral("light3d/azimuth"), ls.lightAzimuthDeg).toInt();
+        ls.lightElevationDeg   = s.value(QStringLiteral("light3d/elevation"), ls.lightElevationDeg).toInt();
+        ls.colorTempK          = s.value(QStringLiteral("light3d/colorTempK"), ls.colorTempK).toInt();
+        ls.ambientIntensityPct = s.value(QStringLiteral("light3d/ambientIntensity"), ls.ambientIntensityPct).toInt();
+        ls.envIntensityPct     = s.value(QStringLiteral("light3d/envIntensity"), ls.envIntensityPct).toInt();
+        ls.envRotationDeg      = s.value(QStringLiteral("light3d/envRotation"), ls.envRotationDeg).toInt();
+        ls.ambientTempK        = s.value(QStringLiteral("light3d/ambientTempK"), ls.ambientTempK).toInt();
+        ls.metalReflectPct     = s.value(QStringLiteral("light3d/metalReflect"), ls.metalReflectPct).toInt();
+        ls.metalGlossPct       = s.value(QStringLiteral("light3d/metalGloss"), ls.metalGlossPct).toInt();
+        ls.maskReflectPct      = s.value(QStringLiteral("light3d/maskReflect"), ls.maskReflectPct).toInt();
+        ls.maskGlossPct        = s.value(QStringLiteral("light3d/maskGloss"), ls.maskGlossPct).toInt();
+        ls.silkReflectPct      = s.value(QStringLiteral("light3d/silkReflect"), ls.silkReflectPct).toInt();
+        ls.silkGlossPct        = s.value(QStringLiteral("light3d/silkGloss"), ls.silkGlossPct).toInt();
+        ls.bareReflectPct      = s.value(QStringLiteral("light3d/bareReflect"), ls.bareReflectPct).toInt();
+        ls.bareGlossPct        = s.value(QStringLiteral("light3d/bareGloss"), ls.bareGlossPct).toInt();
+        ls.ledBacklightGainPct = s.value(QStringLiteral("light3d/ledBacklightGain"), ls.ledBacklightGainPct).toInt();
+        ls.autoDimOnLed        = s.value(QStringLiteral("light3d/autoDimOnLed"), ls.autoDimOnLed).toBool();
+        ls.autoDimLevelPct     = s.value(QStringLiteral("light3d/autoDimLevel"), ls.autoDimLevelPct).toInt();
+        ls.exposurePct         = s.value(QStringLiteral("light3d/exposure"), ls.exposurePct).toInt();
+        ls.reliefStrengthPct   = s.value(QStringLiteral("light3d/reliefStrength"), ls.reliefStrengthPct).toInt();
+        ls.bgBrightnessPct     = s.value(QStringLiteral("light3d/bgBrightness"), ls.bgBrightnessPct).toInt();
+        m_pcb3dWidget->setLightingSettings(ls);
+        connect(m_pcb3dWidget, &Pcb3DPreviewWidget::lightingSettingsChanged, this, [this]() {
+            if (!m_pcb3dWidget) return;
+            const auto cur = m_pcb3dWidget->lightingSettings();
+            QSettings st;
+            st.setValue(QStringLiteral("light3d/azimuth"), cur.lightAzimuthDeg);
+            st.setValue(QStringLiteral("light3d/elevation"), cur.lightElevationDeg);
+        });
+    }
 }
 
 MainWindow::~MainWindow() {
@@ -206,8 +257,72 @@ void MainWindow::setupUI() {
     QWidget *central = new QWidget;
     QHBoxLayout *mainLayout = new QHBoxLayout(central);
 
-    // --- 左侧：动态效果预览 ---
+    // --- 左侧：动态效果预览 (支持 2D 正/背面 与 3D 金属光泽预览) ---
     QVBoxLayout *leftLayout = new QVBoxLayout;
+
+    // 预览模式与正/背面切换工具栏
+    m_previewToolbarWidget = new QWidget;
+    QHBoxLayout *previewToolbar = new QHBoxLayout(m_previewToolbarWidget);
+    previewToolbar->setContentsMargins(0, 0, 0, 2);
+    previewToolbar->setSpacing(6);
+
+    QButtonGroup *previewModeGroup = new QButtonGroup(central);
+    previewModeGroup->setExclusive(true);
+    m_btnPreview2D = new QPushButton;
+    m_btnPreview2D->setCheckable(true);
+    m_btnPreview2D->setChecked(true);
+    m_btnPreview2D->setMinimumHeight(28);
+    m_btnPreview3D = new QPushButton;
+    m_btnPreview3D->setCheckable(true);
+    m_btnPreview3D->setMinimumHeight(28);
+    previewModeGroup->addButton(m_btnPreview2D, 0);
+    previewModeGroup->addButton(m_btnPreview3D, 1);
+
+    QFrame *toolbarSep = new QFrame;
+    toolbarSep->setFrameShape(QFrame::VLine);
+    toolbarSep->setFrameShadow(QFrame::Sunken);
+
+    QButtonGroup *previewSideGroup = new QButtonGroup(central);
+    previewSideGroup->setExclusive(true);
+    m_btnSideFront = new QPushButton;
+    m_btnSideFront->setCheckable(true);
+    m_btnSideFront->setChecked(true);
+    m_btnSideFront->setMinimumHeight(28);
+    m_btnSideBack = new QPushButton;
+    m_btnSideBack->setCheckable(true);
+    m_btnSideBack->setMinimumHeight(28);
+    previewSideGroup->addButton(m_btnSideFront, 0);
+    previewSideGroup->addButton(m_btnSideBack, 1);
+
+    m_btn3DReset = new QPushButton;
+    m_btn3DReset->setMinimumHeight(28);
+    m_btn3DReset->setVisible(false);
+
+    m_btn3DLighting = new QPushButton;
+    m_btn3DLighting->setMinimumHeight(28);
+    m_btn3DLighting->setVisible(false);
+
+    m_activeSideBadgeLabel = new QLabel;
+    m_activeSideBadgeLabel->setStyleSheet("QLabel { color: #9ecbff; font-weight: 600; padding: 2px 6px; }");
+
+    previewToolbar->addWidget(m_btnPreview2D);
+    previewToolbar->addWidget(m_btnPreview3D);
+    previewToolbar->addWidget(toolbarSep);
+    previewToolbar->addWidget(m_btnSideFront);
+    previewToolbar->addWidget(m_btnSideBack);
+    previewToolbar->addWidget(m_btn3DReset);
+    previewToolbar->addWidget(m_btn3DLighting);
+    previewToolbar->addStretch();
+    previewToolbar->addWidget(m_activeSideBadgeLabel);
+
+    connect(m_btnPreview2D, &QPushButton::clicked, this, [this]() { setPreviewMode(PreviewMode::Mode2D); });
+    connect(m_btnPreview3D, &QPushButton::clicked, this, [this]() { setPreviewMode(PreviewMode::Mode3D); });
+    connect(m_btnSideFront, &QPushButton::clicked, this, [this]() { setPreviewSide(BoardSide::Front); });
+    connect(m_btnSideBack, &QPushButton::clicked, this, [this]() { setPreviewSide(BoardSide::Back); });
+    connect(m_btn3DReset, &QPushButton::clicked, this, [this]() {
+        if (m_pcb3dWidget) m_pcb3dWidget->resetCamera(true);
+    });
+    connect(m_btn3DLighting, &QPushButton::clicked, this, &MainWindow::open3DLightingSettingsDialog);
 
     l_composite = new QLabel("请导入图片...");
     l_composite->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -217,9 +332,61 @@ void MainWindow::setupUI() {
     l_composite->setStyleSheet("QLabel { background-color: #232323; border-radius: 10px; }");
     l_composite->installEventFilter(this);
 
+    m_pcb3dWidget = new Pcb3DPreviewWidget;
+
+    // 无图片时的预览区占位页：将原先的纯文字提示升级为醒目的居中“导入图片”按钮
+    m_emptyPreviewPage = new QFrame;
+    m_emptyPreviewPage->setObjectName(QStringLiteral("previewEmptyPage"));
+    m_emptyPreviewPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_emptyPreviewPage->setMinimumSize(400, 400);
+    m_emptyPreviewPage->setStyleSheet(QStringLiteral(
+        "QFrame#previewEmptyPage { background-color: #232323; border-radius: 10px; }"));
+    auto *emptyOuterLay = new QVBoxLayout(m_emptyPreviewPage);
+    emptyOuterLay->setContentsMargins(24, 24, 24, 24);
+    emptyOuterLay->addStretch();
+
+    auto *emptyCard = new QFrame(m_emptyPreviewPage);
+    emptyCard->setObjectName(QStringLiteral("previewEmptyCard"));
+    emptyCard->setMaximumWidth(400);
+    emptyCard->setStyleSheet(QStringLiteral(
+        "QFrame#previewEmptyCard {"
+        "  background-color: #2A2A2A;"
+        "  border: 1px dashed #4A4A4A;"
+        "  border-radius: 10px;"
+        "}"));
+    auto *emptyCardLay = new QVBoxLayout(emptyCard);
+    emptyCardLay->setContentsMargins(28, 26, 28, 26);
+    emptyCardLay->setSpacing(12);
+    emptyCardLay->setAlignment(Qt::AlignCenter);
+
+    m_btnEmptyImport = new QPushButton(emptyCard);
+    m_btnEmptyImport->setObjectName(QStringLiteral("previewEmptyImportBtn"));
+    m_btnEmptyImport->setProperty("accent", true);
+    m_btnEmptyImport->setCursor(Qt::PointingHandCursor);
+    m_btnEmptyImport->setMinimumSize(184, 42);
+    connect(m_btnEmptyImport, &QPushButton::clicked, this, &MainWindow::loadAndProcess);
+    emptyCardLay->addWidget(m_btnEmptyImport, 0, Qt::AlignHCenter);
+
+    m_emptyImportHintLabel = new QLabel(emptyCard);
+    m_emptyImportHintLabel->setAlignment(Qt::AlignCenter);
+    m_emptyImportHintLabel->setWordWrap(true);
+    m_emptyImportHintLabel->setStyleSheet(QStringLiteral(
+        "QLabel { color: #9E9E9E; font-size: 12px; background: transparent; border: none; }"));
+    emptyCardLay->addWidget(m_emptyImportHintLabel);
+
+    emptyOuterLay->addWidget(emptyCard, 0, Qt::AlignHCenter);
+    emptyOuterLay->addStretch();
+
+    m_previewStack = new QStackedWidget;
+    m_previewStack->addWidget(l_composite);        // index 0: 2D
+    m_previewStack->addWidget(m_pcb3dWidget);      // index 1: 3D
+    m_previewStack->addWidget(m_emptyPreviewPage); // index 2: 无图片导入按钮占位
+    m_previewStack->setCurrentWidget(m_emptyPreviewPage);
+
     m_previewHintLabel = new QLabel;
+    leftLayout->addWidget(m_previewToolbarWidget);
     leftLayout->addWidget(m_previewHintLabel);
-    leftLayout->addWidget(l_composite, 5); // 权重分配
+    leftLayout->addWidget(m_previewStack, 5); // 权重分配
 
     // --- 中间：控制台 ---
     QVBoxLayout *ctrl = new QVBoxLayout;
@@ -238,14 +405,55 @@ void MainWindow::setupUI() {
     QVBoxLayout *basicLayout = new QVBoxLayout(group_basic);
     basicLayout->setContentsMargins(9, 4, 9, 9);
     basicLayout->addWidget(basicContent);
+
+    // 艺术画类型（透光艺术画 / 双面艺术画）与丝印工艺（普通丝印 / 彩色丝印）
+    m_artModeLabel = new QLabel;
+    combo_artMode = new QComboBox();
+    combo_artMode->addItem(QStringLiteral("透光艺术画"), QStringLiteral("backlit"));
+    combo_artMode->addItem(QStringLiteral("双面艺术画"), QStringLiteral("double_sided"));
+    connect(combo_artMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (m_isApplyingArgs) return;
+        setArtMode(idx == 1 ? ArtMode::DoubleSided : ArtMode::Backlit, true);
+    });
+    m_btnReplaceBackImage = new QPushButton;
+    m_btnReplaceBackImage->setVisible(false);
+    connect(m_btnReplaceBackImage, &QPushButton::clicked, this, [this]() {
+        const QString f = QFileDialog::getOpenFileName(
+            this, AppLang::tr("选择背面图片", "Select Back Image"), "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
+        if (f.isEmpty()) return;
+        loadBackImageFromPath(f, false, true);
+    });
+    basicContentLayout->addWidget(m_artModeLabel);
+    basicContentLayout->addWidget(combo_artMode);
+    basicContentLayout->addWidget(m_btnReplaceBackImage);
+
+    m_silkModeLabel = new QLabel;
+    combo_silkMode = new QComboBox();
+    combo_silkMode->addItem(QStringLiteral("普通丝印"), QStringLiteral("normal"));
+    combo_silkMode->addItem(QStringLiteral("彩色丝印"), QStringLiteral("color"));
+    connect(combo_silkMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (m_isApplyingArgs) return;
+        setSilkMode(idx == 1 ? SilkMode::Color : SilkMode::Normal);
+    });
+    basicContentLayout->addWidget(m_silkModeLabel);
+    basicContentLayout->addWidget(combo_silkMode);
+
     combo_surfaceFinish = new QComboBox();
     combo_surfaceFinish->addItem(QStringLiteral("沉金 (金黄色)"), QStringLiteral("沉金 (金黄色)"));
     combo_surfaceFinish->addItem(QStringLiteral("喷锡 (银色)"), QStringLiteral("喷锡 (银色)"));
     combo_surfaceFinish->addItem(QStringLiteral("OSP (玫瑰金)"), QStringLiteral("OSP (玫瑰金)"));
     // 当表面处理变更时，除了更新处理外，还要确保边缘面板的金属勾线状态被正确同步
     connect(combo_surfaceFinish, QOverload<int>::of(&QComboBox::currentIndexChanged), [=](int){
-        if (check_useMetalEdge && s_autoInvert) s_autoInvert->setEnabled(!check_useMetalEdge->isChecked());
-        updateProcess();
+        if (m_isApplyingArgs) return;
+        if (isColorSilkMode() && combo_surfaceFinish->currentIndex() != 0) {
+            QSignalBlocker b(combo_surfaceFinish);
+            combo_surfaceFinish->setCurrentIndex(0);
+            return;
+        }
+        if (!isColorSilkMode()) m_savedNormalFinishIndex = combo_surfaceFinish->currentIndex();
+        if (check_useMetalEdge && s_autoInvert) s_autoInvert->setEnabled(!isColorSilkMode() && !check_useMetalEdge->isChecked());
+        renderBothSidesIfSharedChanged();
     });
     m_surfaceFinishLabel = new QLabel;
     basicContentLayout->addWidget(m_surfaceFinishLabel);
@@ -262,7 +470,10 @@ void MainWindow::setupUI() {
                                     QStringLiteral("绿色"), QStringLiteral("白色"), QStringLiteral("黄色"), QStringLiteral("紫色")}) {
         combo_maskColor->addItem(colorKey, colorKey);
     }
-    connect(combo_maskColor, SIGNAL(currentIndexChanged(int)), this, SLOT(updateProcess()));
+    connect(combo_maskColor, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (m_isApplyingArgs) return;
+        renderBothSidesIfSharedChanged();
+    });
     m_maskColorLabel = new QLabel;
     basicContentLayout->addWidget(m_maskColorLabel);
     basicContentLayout->addWidget(combo_maskColor);
@@ -349,6 +560,137 @@ void MainWindow::setupUI() {
     m_collapsibleGroups.insert(group_basic, basicContent);
     group_basic->installEventFilter(this);
 
+    // 板框外形设置：圆角与钥匙链孔（全板共享，正反面贯通对齐；折叠时不关闭已生效参数）
+    m_groupBoardShape = new QGroupBox;
+    QVBoxLayout *boardShapeOuter = new QVBoxLayout(m_groupBoardShape);
+    QWidget *boardShapeContent = new QWidget(m_groupBoardShape);
+    QVBoxLayout *boardShapeLayout = new QVBoxLayout(boardShapeContent);
+    boardShapeLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto invalidateOtherSideForBoardShape = [this]() {
+        if (isDoubleSidedMode() && !m_sides[1 - activeSideIndex()].origin.isNull()) {
+            const int otherIdx = 1 - activeSideIndex();
+            m_sides[otherIdx].rawCopper = QImage();
+            m_sides[otherIdx].previewComposite = QImage();
+            m_sides[otherIdx].previewComposite3D = QImage();
+            m_sides[otherIdx].exportLayers.clear();
+        }
+    };
+
+    auto createBoardShapeSlider = [this, invalidateOtherSideForBoardShape](
+        const QString& title, int min, int max, int def, QVBoxLayout* layout, bool isPosSlider) -> QSlider*
+    {
+        QLabel *lbl = new QLabel(QString("%1: %2").arg(title).arg(def));
+        lbl->setWordWrap(true);
+        QSlider *s = new QSlider(Qt::Horizontal);
+        s->setProperty("valueLabel", QVariant::fromValue(lbl));
+        s->setProperty("titleZh", title);
+        s->setRange(min, max);
+        s->setValue(def);
+        bindSliderLabelEdit(lbl, s);
+        m_registeredSliders.append(s);
+        layout->addWidget(lbl);
+        layout->addWidget(s);
+
+        connect(s, &QSlider::valueChanged, this, [this, s, isPosSlider, invalidateOtherSideForBoardShape](int) {
+            updateSliderLabelText(s);
+            if (m_isApplyingArgs) return;
+            if (isPosSlider) {
+                if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+                    QSignalBlocker b(combo_holePreset);
+                    combo_holePreset->setCurrentIndex(BoardShapeConfig::Custom);
+                }
+            } else if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+                updateBoardShapePresetCoords();
+            }
+            invalidateOtherSideForBoardShape();
+            if (m_origin.isNull()) {
+                updateProcess();
+            } else if (s->isSliderDown()) {
+                m_progressiveRenderController.sliderValueChanged(m_origin.size());
+            } else {
+                renderBothSidesIfSharedChanged();
+            }
+        });
+        connect(s, &QSlider::sliderPressed, this, [this]() {
+            if (!m_origin.isNull()) m_progressiveRenderController.sliderPressed(m_origin.size());
+        });
+        connect(s, &QSlider::sliderReleased, this, [this, invalidateOtherSideForBoardShape]() {
+            if (!m_origin.isNull()) {
+                invalidateOtherSideForBoardShape();
+                if (isDoubleSidedMode() && m_previewMode == PreviewMode::Mode3D) {
+                    renderInactiveSideIfNeeded();
+                }
+                m_progressiveRenderController.sliderReleased(m_origin.size());
+            }
+        });
+        return s;
+    };
+
+    s_cornerRadius = createBoardShapeSlider(QStringLiteral("板框圆角半径 (%)"), 0, 50, 0, boardShapeLayout, false);
+
+    check_holeEnable = new QCheckBox;
+    check_holeEnable->setChecked(false);
+    boardShapeLayout->addWidget(check_holeEnable);
+
+    m_holeDetailWidget = new QWidget(boardShapeContent);
+    QVBoxLayout *holeLayout = new QVBoxLayout(m_holeDetailWidget);
+    holeLayout->setContentsMargins(0, 4, 0, 0);
+
+    m_holePresetLabel = new QLabel;
+    combo_holePreset = new QComboBox;
+    combo_holePreset->addItems({
+        QStringLiteral("顶部居中"), QStringLiteral("左上角"), QStringLiteral("右上角"),
+        QStringLiteral("左侧居中"), QStringLiteral("右侧居中"),
+        QStringLiteral("底部居中"), QStringLiteral("左下角"), QStringLiteral("右下角"),
+        QStringLiteral("自定义")
+    });
+    holeLayout->addWidget(m_holePresetLabel);
+    holeLayout->addWidget(combo_holePreset);
+
+    s_holePosX = createBoardShapeSlider(QStringLiteral("孔位 X (%)"), 0, 100, 50, holeLayout, true);
+    s_holePosY = createBoardShapeSlider(QStringLiteral("孔位 Y (%)"), 0, 100, 10, holeLayout, true);
+    s_holeDiameter = createBoardShapeSlider(QStringLiteral("孔径 (% 短边)"), 2, 25, 6, holeLayout, false);
+
+    check_holeMetalRing = new QCheckBox;
+    check_holeMetalRing->setChecked(true);
+    holeLayout->addWidget(check_holeMetalRing);
+
+    s_holeRingWidth = createBoardShapeSlider(QStringLiteral("金属包边环宽 (%)"), 1, 10, 2, holeLayout, false);
+
+    boardShapeLayout->addWidget(m_holeDetailWidget);
+    boardShapeOuter->addWidget(boardShapeContent);
+    ctrl->addWidget(m_groupBoardShape);
+    m_collapsibleGroups.insert(m_groupBoardShape, boardShapeContent);
+    m_groupBoardShape->installEventFilter(this);
+    boardShapeContent->setMaximumHeight(0);
+    boardShapeContent->hide();
+
+    connect(check_holeEnable, &QCheckBox::toggled, this, [this](bool on) {
+        updateBoardShapeControlState();
+        if (m_isApplyingArgs) return;
+        if (on && combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+            updateBoardShapePresetCoords();
+        }
+        renderBothSidesIfSharedChanged();
+    });
+    connect(combo_holePreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (m_isApplyingArgs) return;
+        if (idx != BoardShapeConfig::Custom) {
+            updateBoardShapePresetCoords();
+        }
+        renderBothSidesIfSharedChanged();
+    });
+    connect(check_holeMetalRing, &QCheckBox::toggled, this, [this](bool) {
+        updateBoardShapeControlState();
+        if (m_isApplyingArgs) return;
+        if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+            updateBoardShapePresetCoords();
+        }
+        renderBothSidesIfSharedChanged();
+    });
+    updateBoardShapeControlState();
+
     // 渲染后端：设置入口在顶部「性能」菜单（QAction，可被自动化 id 驱动）。
     {
         QSettings renderSettings;
@@ -367,10 +709,11 @@ void MainWindow::setupUI() {
     lightDetailLayout->setContentsMargins(0, 0, 0, 0);
 
     check_showLEDOverlay = new QCheckBox;
+    check_showLEDOverlay->setChecked(true);
     connect(check_showLEDOverlay, &QCheckBox::toggled, [=](bool){ updateProcess(); });
     lightDetailLayout->addWidget(check_showLEDOverlay);
 
-    s_autoSense = createSlider("自动布灯敏感度(0关)", 0, 10, 1, lightDetailLayout);
+    s_autoSense = createSlider("自动布灯敏感度(0关)", 0, 10, 3, lightDetailLayout);
     m_btnAutoLed = new QPushButton;
     connect(m_btnAutoLed, &QPushButton::clicked, this, &MainWindow::autoSuggestLEDs);
     lightDetailLayout->addWidget(m_btnAutoLed);
@@ -475,6 +818,12 @@ void MainWindow::setupUI() {
     QVBoxLayout *edgeDetailLayout = new QVBoxLayout(edgeDetailWidget);
     edgeDetailLayout->setContentsMargins(0, 0, 0, 0);
 
+    m_colorSilkEdgeHintLabel = new QLabel;
+    m_colorSilkEdgeHintLabel->setWordWrap(true);
+    m_colorSilkEdgeHintLabel->setStyleSheet("QLabel { color: #f0c36d; font-size: 12px; padding: 2px 0px; }");
+    m_colorSilkEdgeHintLabel->setVisible(false);
+    edgeDetailLayout->addWidget(m_colorSilkEdgeHintLabel);
+
     QButtonGroup *edgeModeGroup = new QButtonGroup(group_edgeOperation);
     edgeModeGroup->setExclusive(true);
     radio_edgeStroke = new QRadioButton("描边");
@@ -541,10 +890,10 @@ void MainWindow::setupUI() {
         const bool enabled = check_edgeEnable->isChecked();
         if (edgeDetailWidget->property("automationExpanded").toBool() != enabled)
             toggleContent(edgeDetailWidget, enabled);
-        // 当使用金属勾线时，自动反色范围不可用；裸露金属勾线仅在使用金属时显示
+        // 当使用金属勾线或处于彩色丝印模式时，自动反色范围不可用；裸露金属勾线仅在使用金属时显示
         if (check_useMetalEdge) {
             const bool useMetal = check_useMetalEdge->isChecked();
-            s_autoInvert->setEnabled(!useMetal);
+            s_autoInvert->setEnabled(!isColorSilkMode() && !useMetal);
             if (check_exposeMetalEdge) check_exposeMetalEdge->setVisible(useMetal);
             const bool stroke = radio_edgeStroke && radio_edgeStroke->isChecked();
             const bool widthVisible = useMetal && stroke;
@@ -599,6 +948,13 @@ void MainWindow::setupUI() {
     actionButtonsLayout->addWidget(m_btnImport);
     actionButtonsLayout->addWidget(btn_export);
     actionsContentLayout->addLayout(actionButtonsLayout);
+
+    btn_exportEprj3 = new QPushButton;
+    btn_exportEprj3->setEnabled(false);
+    btn_exportEprj3->setMinimumHeight(34);
+    connect(btn_exportEprj3, &QPushButton::clicked, this, &MainWindow::exportEprj3Project);
+    actionsContentLayout->addWidget(btn_exportEprj3);
+
     actionLayout->addWidget(actionsContent);
     ctrl->addWidget(group_actions);
     m_collapsibleGroups.insert(group_actions, actionsContent);
@@ -664,6 +1020,7 @@ void MainWindow::setupUI() {
     // 预览区与参数区之间放可拖动分隔条：鼠标拖动边界即可调整两区宽度（位置持久化）。
     QWidget *leftPanel = new QWidget;
     leftPanel->setLayout(leftLayout);
+    m_leftPanelWidget = leftPanel;
     m_mainSplitter = new QSplitter(Qt::Horizontal, central);
     m_mainSplitter->setChildrenCollapsible(false);
     m_mainSplitter->setHandleWidth(6);
@@ -672,6 +1029,9 @@ void MainWindow::setupUI() {
     m_mainSplitter->setStretchFactor(0, 4);
     m_mainSplitter->setStretchFactor(1, 1);
     m_mainSplitter->setSizes({820, 360});
+    connect(m_mainSplitter, &QSplitter::splitterMoved, this, [this](int, int) {
+        if (m_tutorial && m_tutorial->isActive()) m_tutorial->refreshGeometryAndStatus();
+    });
     {
         QSettings splitSettings;
         const QByteArray splitState = splitSettings.value(QStringLiteral("ui/mainSplitter")).toByteArray();
@@ -695,6 +1055,9 @@ void MainWindow::setupUI() {
     action_exportLayers = m_fileMenu->addAction(QString());
     action_exportLayers->setEnabled(false);
     connect(action_exportLayers, &QAction::triggered, this, &MainWindow::exportLayers);
+    action_exportEprj3 = m_fileMenu->addAction(QString());
+    action_exportEprj3->setEnabled(false);
+    connect(action_exportEprj3, &QAction::triggered, this, &MainWindow::exportEprj3Project);
     m_saveProjectAction = m_fileMenu->addAction(QString());
     connect(m_saveProjectAction, &QAction::triggered, this, &MainWindow::saveProject);
     m_importProjectAction = m_fileMenu->addAction(QString());
@@ -790,17 +1153,36 @@ void MainWindow::setupUI() {
     connect(action_antialias, &QAction::toggled, this, [this](bool enabled) {
         m_previewSmooth = enabled;
         QSettings().setValue(QStringLiteral("ui/antialias"), enabled);
-        if (!m_previewComposite.isNull()) updateCompositePreview(m_previewComposite);
+        if (!current2DDisplayComposite().isNull()) updateCompositePreview(current2DDisplayComposite());
         for (auto it = m_layerPreviewStates.begin(); it != m_layerPreviewStates.end(); ++it)
             if (!it.key()->isHidden()) updateLayerPreview(it.key(), m_previewLayers.value(m_layerPreviewKeys.value(it.key())), it.value());
-        if (!m_origin.isNull() && !m_isApplyingArgs) updateProcess();
+        m_3dDirty = true;
+        if (m_previewMode == PreviewMode::Mode3D) sync3DPreview(true);
+        if (!m_origin.isNull() && !m_isApplyingArgs) renderBothSidesIfSharedChanged();
     });
 
     // 颜色设置：自定义沉金/OSP/喷锡/裸露基材显示色值（本地持久化，与 .pcblg 工程无关）
     m_colorAction = m_optionMenu->addAction(QString());
     connect(m_colorAction, &QAction::triggered, this, &MainWindow::openColorSettingsDialog);
 
-    // 重置所有本地设置（界面缩放 / 语言 / 自定义色值）
+    // 3D 灯光设置：主光/环境光/角度/色温/背面 LED 透光亮度与暗室模式（本地持久化，实时预览）
+    m_3dLightingAction = m_optionMenu->addAction(QString());
+    connect(m_3dLightingAction, &QAction::triggered, this, &MainWindow::open3DLightingSettingsDialog);
+
+    m_optionMenu->addSeparator();
+
+    // 新手调参引导教程：支持基础透光教程与彩色双面进阶教程，随时可手动重开
+    m_tutorialMenu = m_optionMenu->addMenu(QString());
+    m_tutorialAction = m_tutorialMenu->addAction(QString());
+    connect(m_tutorialAction, &QAction::triggered, this, [this]() { startTutorial(true, 0); });
+    m_tutorialColorDoubleAction = m_tutorialMenu->addAction(QString());
+    connect(m_tutorialColorDoubleAction, &QAction::triggered, this, [this]() { startColorDoubleSidedTutorial(0); });
+
+    // 欢迎页与关于（版本号 / QQ 交流群 / GitHub 仓库地址）
+    m_welcomeAction = m_optionMenu->addAction(QString());
+    connect(m_welcomeAction, &QAction::triggered, this, [this]() { showWelcomeDialog(true); });
+
+    // 重置所有本地设置（界面缩放 / 语言 / 自定义色值 / 欢迎页 / 新手引导记录）
     m_resetAction = m_optionMenu->addAction(QString());
     connect(m_resetAction, &QAction::triggered, this, &MainWindow::resetAllSettings);
 
@@ -997,22 +1379,755 @@ void MainWindow::openColorSettingsDialog() {
         s.setValue(QStringLiteral("colors/maskWhite"), rows[8].value);
         s.setValue(QStringLiteral("colors/maskYellow"), rows[9].value);
         s.setValue(QStringLiteral("colors/maskPurple"), rows[10].value);
-        if (!m_origin.isNull()) updateProcess(); // 有图时立即重新渲染应用新色值
+        if (!m_origin.isNull()) renderBothSidesIfSharedChanged(); // 有图时立即重新渲染应用新色值
     }
+}
+
+void MainWindow::saveCurrent3DLightingSettings() const {
+    if (!m_pcb3dWidget) return;
+    const auto ls = m_pcb3dWidget->lightingSettings();
+    QSettings s;
+    s.setValue(QStringLiteral("light3d/keyIntensity"), ls.keyIntensityPct);
+    s.setValue(QStringLiteral("light3d/fillIntensity"), ls.fillIntensityPct);
+    s.setValue(QStringLiteral("light3d/rimIntensity"), ls.rimIntensityPct);
+    s.setValue(QStringLiteral("light3d/azimuth"), ls.lightAzimuthDeg);
+    s.setValue(QStringLiteral("light3d/elevation"), ls.lightElevationDeg);
+    s.setValue(QStringLiteral("light3d/colorTempK"), ls.colorTempK);
+    s.setValue(QStringLiteral("light3d/ambientIntensity"), ls.ambientIntensityPct);
+    s.setValue(QStringLiteral("light3d/envIntensity"), ls.envIntensityPct);
+    s.setValue(QStringLiteral("light3d/envRotation"), ls.envRotationDeg);
+    s.setValue(QStringLiteral("light3d/ambientTempK"), ls.ambientTempK);
+    s.setValue(QStringLiteral("light3d/metalReflect"), ls.metalReflectPct);
+    s.setValue(QStringLiteral("light3d/metalGloss"), ls.metalGlossPct);
+    s.setValue(QStringLiteral("light3d/maskReflect"), ls.maskReflectPct);
+    s.setValue(QStringLiteral("light3d/maskGloss"), ls.maskGlossPct);
+    s.setValue(QStringLiteral("light3d/silkReflect"), ls.silkReflectPct);
+    s.setValue(QStringLiteral("light3d/silkGloss"), ls.silkGlossPct);
+    s.setValue(QStringLiteral("light3d/bareReflect"), ls.bareReflectPct);
+    s.setValue(QStringLiteral("light3d/bareGloss"), ls.bareGlossPct);
+    s.setValue(QStringLiteral("light3d/ledBacklightGain"), ls.ledBacklightGainPct);
+    s.setValue(QStringLiteral("light3d/autoDimOnLed"), ls.autoDimOnLed);
+    s.setValue(QStringLiteral("light3d/autoDimLevel"), ls.autoDimLevelPct);
+    s.setValue(QStringLiteral("light3d/exposure"), ls.exposurePct);
+    s.setValue(QStringLiteral("light3d/reliefStrength"), ls.reliefStrengthPct);
+    s.setValue(QStringLiteral("light3d/bgBrightness"), ls.bgBrightnessPct);
+    s.sync();
+}
+
+void MainWindow::open3DLightingSettingsDialog() {
+    if (!m_pcb3dWidget) return;
+
+    // 若已打开该悬浮设置面板，直接前置激活
+    if (m_tutorial) {
+        m_tutorial->setCardScale(1.0, false);
+    }
+    if (m_3dLightingDialog) {
+        m_3dLightingDialog->show();
+        m_3dLightingDialog->raise();
+        m_3dLightingDialog->activateWindow();
+        return;
+    }
+
+    // 已载入图片且当前在 2D 模式时，自动切到 3D 预览以便边调边看
+    if (!m_origin.isNull() && m_previewMode != PreviewMode::Mode3D) {
+        setPreviewMode(PreviewMode::Mode3D);
+    }
+
+    auto *dlg = new QDialog(this, Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+    m_3dLightingDialog = dlg;
+    dlg->setObjectName(QStringLiteral("dialog3DLighting"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    dlg->setModal(false); // 非模态悬浮窗：可边拖滑杆边旋转/缩放 3D 板体
+    dlg->setWindowTitle(AppLang::tr("3D 灯光与材质设置", "3D Lighting & Material Settings"));
+    dlg->setMinimumWidth(520);
+
+    auto original = std::make_shared<Pcb3DPreviewWidget::LightingSettings>(m_pcb3dWidget->lightingSettings());
+    auto working  = std::make_shared<Pcb3DPreviewWidget::LightingSettings>(*original);
+    auto committed = std::make_shared<bool>(false);
+
+    QVBoxLayout *root = new QVBoxLayout(dlg);
+    root->setContentsMargins(12, 12, 12, 12);
+    root->setSpacing(10);
+
+    // 1. 顶部快捷预设栏（5 套摄影棚与材质预设）
+    QLabel *presetTitle = new QLabel(AppLang::tr("影棚与材质快捷预设：", "Studio & Material Presets:"), dlg);
+    root->addWidget(presetTitle);
+
+    QHBoxLayout *presetRow = new QHBoxLayout;
+    presetRow->setSpacing(6);
+    auto *btnStudio  = new QPushButton(AppLang::tr("标准摄影棚", "Studio"), dlg);
+    auto *btnDark    = new QPushButton(AppLang::tr("暗室赏灯", "Dark Room"), dlg);
+    auto *btnBright  = new QPushButton(AppLang::tr("明亮展示", "Bright"), dlg);
+    auto *btnDrama   = new QPushButton(AppLang::tr("冷暖大片", "Warm/Cool"), dlg);
+    auto *btnMatteAu = new QPushButton(AppLang::tr("哑光黑金", "Matte+Gold"), dlg);
+    btnStudio->setObjectName(QStringLiteral("preset3DStudio"));
+    btnDark->setObjectName(QStringLiteral("preset3DDarkRoom"));
+    btnBright->setObjectName(QStringLiteral("preset3DBright"));
+    btnDrama->setObjectName(QStringLiteral("preset3DDramatic"));
+    btnMatteAu->setObjectName(QStringLiteral("preset3DMatteGold"));
+    for (QPushButton *b : {btnStudio, btnDark, btnBright, btnDrama, btnMatteAu}) {
+        b->setMinimumHeight(28);
+        presetRow->addWidget(b);
+    }
+    root->addLayout(presetRow);
+
+    // 2. 分页专业控制台
+    auto *tabs = new QTabWidget(dlg);
+    tabs->setObjectName(QStringLiteral("tab3DLighting"));
+    root->addWidget(tabs, 1);
+
+    struct BoundControl {
+        QSlider *slider = nullptr;
+        QSpinBox *spin = nullptr;
+        std::function<int()> getter;
+        std::function<void(int)> setter;
+    };
+    auto bindings = std::make_shared<QVector<BoundControl>>();
+
+    auto applyWorkingTo3D = [this, working]() {
+        if (m_pcb3dWidget) m_pcb3dWidget->setLightingSettings(*working);
+    };
+
+    auto addSliderRow = [&](QGridLayout *grid, int row, const QString& title, const QString& tooltip,
+                            int minV, int maxV, int step, const QString& suffix,
+                            std::function<int()> getter, std::function<void(int)> setter) -> std::pair<QSlider*, QSpinBox*> {
+        auto *lbl = new QLabel(title, dlg);
+        lbl->setMinimumWidth(148);
+        if (!tooltip.isEmpty()) lbl->setToolTip(tooltip);
+
+        auto *sld = new QSlider(Qt::Horizontal, dlg);
+        sld->setRange(minV, maxV);
+        sld->setSingleStep(step);
+        sld->setPageStep(qMax(step * 5, (maxV - minV) / 10));
+        sld->setValue(getter());
+        if (!tooltip.isEmpty()) sld->setToolTip(tooltip);
+
+        auto *spn = new QSpinBox(dlg);
+        spn->setRange(minV, maxV);
+        spn->setSingleStep(step);
+        spn->setSuffix(suffix);
+        spn->setMinimumWidth(82);
+        spn->setAlignment(Qt::AlignRight);
+        spn->setValue(getter());
+        if (!tooltip.isEmpty()) spn->setToolTip(tooltip);
+
+        grid->addWidget(lbl, row, 0);
+        grid->addWidget(sld, row, 1);
+        grid->addWidget(spn, row, 2);
+
+        QObject::connect(sld, &QSlider::valueChanged, dlg, [spn, setter, applyWorkingTo3D](int v) {
+            if (spn->value() != v) {
+                QSignalBlocker b(spn);
+                spn->setValue(v);
+            }
+            setter(v);
+            applyWorkingTo3D();
+        });
+        QObject::connect(spn, QOverload<int>::of(&QSpinBox::valueChanged), dlg, [sld, setter, applyWorkingTo3D](int v) {
+            if (sld->value() != v) {
+                QSignalBlocker b(sld);
+                sld->setValue(v);
+            }
+            setter(v);
+            applyWorkingTo3D();
+        });
+
+        bindings->append({sld, spn, getter, setter});
+        return {sld, spn};
+    };
+
+    // ---------------- Tab 1: 光源与环境 (Direct Three-Point + Studio IBL) ----------------
+    QWidget *tabLights = new QWidget(tabs);
+    QVBoxLayout *lightsLay = new QVBoxLayout(tabLights);
+    lightsLay->setContentsMargins(10, 10, 10, 10);
+    lightsLay->setSpacing(10);
+
+    QGroupBox *grpDirect = new QGroupBox(AppLang::tr("三点直接光源（主光 / 补光 / 轮廓光）", "Three-Point Direct Lighting"), tabLights);
+    QGridLayout *directGrid = new QGridLayout(grpDirect);
+    directGrid->setHorizontalSpacing(10);
+    directGrid->setVerticalSpacing(6);
+    directGrid->setColumnStretch(1, 1);
+
+    addSliderRow(directGrid, 0, AppLang::tr("主光亮度", "Key Intensity"),
+                 AppLang::tr("主方向光源照度（决定主高光与铜厚阴影对比）", "Primary directional key light radiance"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->keyIntensityPct; },
+                 [working](int v) { working->keyIntensityPct = v; });
+    auto azPair = addSliderRow(directGrid, 1, AppLang::tr("主光水平角", "Key Azimuth"),
+                 AppLang::tr("主光绕板体水平方位角（也可以在 3D 画面按住 Shift+左键 拖动）", "Horizontal key light angle (or Shift+Left-drag in 3D)"),
+                 -180, 180, 2, QStringLiteral("°"),
+                 [working]() { return working->lightAzimuthDeg; },
+                 [working](int v) { working->lightAzimuthDeg = v; });
+    auto elPair = addSliderRow(directGrid, 2, AppLang::tr("主光俯仰角", "Key Elevation"),
+                 AppLang::tr("主光仰角：低角度更凸显 35μm 铜厚微起伏与侧光质感", "Vertical elevation: lower angles accentuate 35um copper relief"),
+                 5, 85, 1, QStringLiteral("°"),
+                 [working]() { return working->lightElevationDeg; },
+                 [working](int v) { working->lightElevationDeg = v; });
+    addSliderRow(directGrid, 3, AppLang::tr("主光色温", "Key Color Temp"),
+                 AppLang::tr("2700K 暖钨丝 ~ 5800K 标准日光 ~ 9000K 冷白光", "2700K warm tungsten to 9000K cool daylight"),
+                 2700, 9000, 100, QStringLiteral(" K"),
+                 [working]() { return working->colorTempK; },
+                 [working](int v) { working->colorTempK = v; });
+    addSliderRow(directGrid, 4, AppLang::tr("补光亮度 (Fill)", "Fill Light"),
+                 AppLang::tr("主光对侧柔光补照，提亮暗部避免死黑", "Opposite-side fill light to soften shadows"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->fillIntensityPct; },
+                 [working](int v) { working->fillIntensityPct = v; });
+    addSliderRow(directGrid, 5, AppLang::tr("轮廓光亮度 (Rim)", "Rim Light"),
+                 AppLang::tr("掠射轮廓光，勾勒金属边缘与铜层微坡面高光", "Grazing rim light accentuating metal bevels and relief"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->rimIntensityPct; },
+                 [working](int v) { working->rimIntensityPct = v; });
+    lightsLay->addWidget(grpDirect);
+
+    QGroupBox *grpEnv = new QGroupBox(AppLang::tr("环境光与影棚 IBL 反射", "Ambient & Studio IBL Environment"), tabLights);
+    QGridLayout *envGrid = new QGridLayout(grpEnv);
+    envGrid->setHorizontalSpacing(10);
+    envGrid->setVerticalSpacing(6);
+    envGrid->setColumnStretch(1, 1);
+
+    addSliderRow(envGrid, 0, AppLang::tr("环境漫射亮度", "Ambient Diffuse"),
+                 AppLang::tr("控制整体基础漫射环境光照度", "Overall diffuse ambient light intensity"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->ambientIntensityPct; },
+                 [working](int v) { working->ambientIntensityPct = v; });
+    addSliderRow(envGrid, 1, AppLang::tr("影棚环境反射 (IBL)", "Studio IBL Reflection"),
+                 AppLang::tr("控制模拟影棚柔光箱在金属与油墨上的镜面反射强度", "Studio HDRI softbox specular reflection intensity"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->envIntensityPct; },
+                 [working](int v) { working->envIntensityPct = v; });
+    addSliderRow(envGrid, 2, AppLang::tr("影棚反光旋转", "IBL Rotation"),
+                 AppLang::tr("水平旋转影棚柔光箱，使沉金/喷锡金属扫光带随心移动", "Rotate studio HDRI lightboxes to sweep reflections across metal"),
+                 -180, 180, 5, QStringLiteral("°"),
+                 [working]() { return working->envRotationDeg; },
+                 [working](int v) { working->envRotationDeg = v; });
+    addSliderRow(envGrid, 3, AppLang::tr("环境光色温", "Ambient Color Temp"),
+                 AppLang::tr("独立调节环境与补光色温，可搭配主光做出冷暖电影感对比", "Independent ambient/fill color temp for warm-vs-cool contrast"),
+                 3000, 9000, 100, QStringLiteral(" K"),
+                 [working]() { return working->ambientTempK; },
+                 [working](int v) { working->ambientTempK = v; });
+    lightsLay->addWidget(grpEnv);
+    lightsLay->addStretch();
+
+    // ---------------- Tab 2: 各层材质反射率 (Per-Layer Reflectance & Gloss) ----------------
+    QWidget *tabLayers = new QWidget(tabs);
+    QVBoxLayout *layersLay = new QVBoxLayout(tabLayers);
+    layersLay->setContentsMargins(10, 10, 10, 10);
+    layersLay->setSpacing(8);
+
+    auto *layerNote = new QLabel(
+        AppLang::tr("独立控制 PCB 各物理层的反射率（0%=哑光，100%=物理标准，200%=高反光）与表面光滑度（越高越镜面）：",
+                    "Independently control each PCB layer's reflectance (0%=matte, 100%=physical, 200%=high gloss) and glossiness:"),
+        tabLayers);
+    layerNote->setWordWrap(true);
+    layerNote->setStyleSheet(QStringLiteral("QLabel { color: #a8a8a8; font-size: 12px; }"));
+    layersLay->addWidget(layerNote);
+
+    auto addLayerGroup = [&](const QString& groupTitle,
+                             const QString& refLabel, const QString& glossLabel,
+                             std::function<int()> getR, std::function<void(int)> setR,
+                             std::function<int()> getG, std::function<void(int)> setG) {
+        QGroupBox *g = new QGroupBox(groupTitle, tabLayers);
+        QGridLayout *gl = new QGridLayout(g);
+        gl->setHorizontalSpacing(10);
+        gl->setVerticalSpacing(5);
+        gl->setColumnStretch(1, 1);
+        addSliderRow(gl, 0, refLabel, QString(), 0, 200, 5, QStringLiteral(" %"), getR, setR);
+        addSliderRow(gl, 1, glossLabel, QString(), 0, 100, 2, QStringLiteral(" %"), getG, setG);
+        layersLay->addWidget(g);
+    };
+
+    addLayerGroup(
+        AppLang::tr("裸露金属层（沉金 / 喷锡 / OSP）", "Exposed Metal Layer (ENIG / HASL / OSP)"),
+        AppLang::tr("金属层反射率", "Metal Reflectance"),
+        AppLang::tr("金属层光滑度", "Metal Glossiness"),
+        [working]() { return working->metalReflectPct; }, [working](int v) { working->metalReflectPct = v; },
+        [working]() { return working->metalGlossPct; },   [working](int v) { working->metalGlossPct = v; });
+
+    addLayerGroup(
+        AppLang::tr("阻焊油墨层（Solder Mask）", "Solder Mask Layer"),
+        AppLang::tr("阻焊层反射率", "Mask Reflectance"),
+        AppLang::tr("阻焊层光滑度", "Mask Glossiness"),
+        [working]() { return working->maskReflectPct; }, [working](int v) { working->maskReflectPct = v; },
+        [working]() { return working->maskGlossPct; },   [working](int v) { working->maskGlossPct = v; });
+
+    addLayerGroup(
+        AppLang::tr("丝印层（普通丝印 / 彩色丝印）", "Silkscreen Layer (Normal / Color UV)"),
+        AppLang::tr("丝印层反射率", "Silkscreen Reflectance"),
+        AppLang::tr("丝印层光滑度", "Silkscreen Glossiness"),
+        [working]() { return working->silkReflectPct; }, [working](int v) { working->silkReflectPct = v; },
+        [working]() { return working->silkGlossPct; },   [working](int v) { working->silkGlossPct = v; });
+
+    addLayerGroup(
+        AppLang::tr("裸露基材层（FR-4 玻纤板）", "Bare FR-4 Substrate Layer"),
+        AppLang::tr("基材层反射率", "Substrate Reflectance"),
+        AppLang::tr("基材层光滑度", "Substrate Glossiness"),
+        [working]() { return working->bareReflectPct; }, [working](int v) { working->bareReflectPct = v; },
+        [working]() { return working->bareGlossPct; },   [working](int v) { working->bareGlossPct = v; });
+    layersLay->addStretch();
+
+    // ---------------- Tab 3: 透光与渲染细节 (Backlight & Rendering) ----------------
+    QWidget *tabRender = new QWidget(tabs);
+    QVBoxLayout *renderLay = new QVBoxLayout(tabRender);
+    renderLay->setContentsMargins(10, 10, 10, 10);
+    renderLay->setSpacing(10);
+
+    QGroupBox *grpBack = new QGroupBox(AppLang::tr("背面 LED 透光控制（透光艺术画模式）", "Rear LED Backlight Control"), tabRender);
+    QGridLayout *backGrid = new QGridLayout(grpBack);
+    backGrid->setHorizontalSpacing(10);
+    backGrid->setVerticalSpacing(8);
+    backGrid->setColumnStretch(1, 1);
+
+    addSliderRow(backGrid, 0, AppLang::tr("背面 LED 透光亮度", "LED Backlight Gain"),
+                 AppLang::tr("放大或柔和正面 FR-4 开窗与丝印的透光亮度（始终保持锐利无雾感）", "Scales front optical backlight transmission (always crisp, zero fog)"),
+                 50, 300, 5, QStringLiteral(" %"),
+                 [working]() { return working->ledBacklightGainPct; },
+                 [working](int v) { working->ledBacklightGainPct = v; });
+
+    auto *chkAutoDim = new QCheckBox(
+        AppLang::tr("点亮背面 LED 时自动压暗环境光（让正面透光对比更醒目）",
+                    "Auto-dim room light when rear LEDs are active (enhances front backlight contrast)"),
+        grpBack);
+    chkAutoDim->setChecked(working->autoDimOnLed);
+    backGrid->addWidget(chkAutoDim, 1, 0, 1, 3);
+
+    auto dimPair = addSliderRow(backGrid, 2, AppLang::tr("自动压暗保留亮度", "Auto-Dim Room Level"),
+                 AppLang::tr("开启自动压暗时，环境光压低到的目标比例（越低越接近暗室效果）", "Remaining room brightness ratio when LEDs are lit"),
+                 10, 90, 2, QStringLiteral(" %"),
+                 [working]() { return working->autoDimLevelPct; },
+                 [working](int v) { working->autoDimLevelPct = v; });
+    dimPair.first->setEnabled(working->autoDimOnLed);
+    dimPair.second->setEnabled(working->autoDimOnLed);
+    renderLay->addWidget(grpBack);
+
+    QGroupBox *grpDetail = new QGroupBox(AppLang::tr("渲染曝光与物理细节", "Exposure & Physical Detail"), tabRender);
+    QGridLayout *detailGrid = new QGridLayout(grpDetail);
+    detailGrid->setHorizontalSpacing(10);
+    detailGrid->setVerticalSpacing(6);
+    detailGrid->setColumnStretch(1, 1);
+
+    addSliderRow(detailGrid, 0, AppLang::tr("全局渲染曝光", "Global Exposure"),
+                 AppLang::tr("整体曝光倍增（在 ACES 电影色调映射前生效）", "Overall scene exposure multiplier before ACES tone mapping"),
+                 50, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->exposurePct; },
+                 [working](int v) { working->exposurePct = v; });
+    addSliderRow(detailGrid, 1, AppLang::tr("35 μm 铜厚微起伏", "35 um Copper Relief"),
+                 AppLang::tr("控制 1oz 铜层在阻焊与丝印下形成的微高度起伏强弱（0%=完全平面）", "Strength of 35um buried copper micro-parallax & normal relief"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->reliefStrengthPct; },
+                 [working](int v) { working->reliefStrengthPct = v; });
+    addSliderRow(detailGrid, 2, AppLang::tr("3D 影棚背景亮度", "3D Backdrop Brightness"),
+                 AppLang::tr("调节 3D 视口影棚渐变背景的明暗（0%=纯黑暗室背景）", "Brightness of the 3D studio radial backdrop"),
+                 0, 200, 5, QStringLiteral(" %"),
+                 [working]() { return working->bgBrightnessPct; },
+                 [working](int v) { working->bgBrightnessPct = v; });
+    renderLay->addWidget(grpDetail);
+    renderLay->addStretch();
+
+    tabs->addTab(tabLights, AppLang::tr("光源与环境", "Lights & Studio"));
+    tabs->addTab(tabLayers, AppLang::tr("各层材质反射率", "Layer Reflectance"));
+    tabs->addTab(tabRender, AppLang::tr("透光与画面", "Backlight & Render"));
+
+    auto syncAllWidgetsFromWorking = [bindings, chkAutoDim, dimPair, working, applyWorkingTo3D]() {
+        for (const BoundControl &bc : *bindings) {
+            const int v = bc.getter();
+            QSignalBlocker b1(bc.slider), b2(bc.spin);
+            bc.slider->setValue(v);
+            bc.spin->setValue(v);
+        }
+        {
+            QSignalBlocker b(chkAutoDim);
+            chkAutoDim->setChecked(working->autoDimOnLed);
+        }
+        dimPair.first->setEnabled(working->autoDimOnLed);
+        dimPair.second->setEnabled(working->autoDimOnLed);
+        applyWorkingTo3D();
+    };
+
+    QObject::connect(chkAutoDim, &QCheckBox::toggled, dlg, [working, dimPair, applyWorkingTo3D](bool on) {
+        working->autoDimOnLed = on;
+        dimPair.first->setEnabled(on);
+        dimPair.second->setEnabled(on);
+        applyWorkingTo3D();
+    });
+
+    // 与 3D 视口 Shift+左键 实时双向同步光源角度
+    QObject::connect(m_pcb3dWidget, &Pcb3DPreviewWidget::lightingSettingsChanged, dlg, [this, working, azPair, elPair]() {
+        if (!m_pcb3dWidget) return;
+        const auto cur = m_pcb3dWidget->lightingSettings();
+        working->lightAzimuthDeg = cur.lightAzimuthDeg;
+        working->lightElevationDeg = cur.lightElevationDeg;
+        QSignalBlocker b1(azPair.first), b2(azPair.second), b3(elPair.first), b4(elPair.second);
+        azPair.first->setValue(cur.lightAzimuthDeg);
+        azPair.second->setValue(cur.lightAzimuthDeg);
+        elPair.first->setValue(cur.lightElevationDeg);
+        elPair.second->setValue(cur.lightElevationDeg);
+    });
+
+    // 5 套预设参数
+    QObject::connect(btnStudio, &QPushButton::clicked, dlg, [working, syncAllWidgetsFromWorking]() {
+        *working = Pcb3DPreviewWidget::LightingSettings{};
+        syncAllWidgetsFromWorking();
+    });
+    QObject::connect(btnDark, &QPushButton::clicked, dlg, [this, working, syncAllWidgetsFromWorking]() {
+        *working = Pcb3DPreviewWidget::LightingSettings{};
+        working->keyIntensityPct = 38;
+        working->fillIntensityPct = 24;
+        working->rimIntensityPct = 58;
+        working->lightAzimuthDeg = 42;
+        working->lightElevationDeg = 34;
+        working->colorTempK = 5600;
+        working->ambientIntensityPct = 18;
+        working->envIntensityPct = 42;
+        working->ledBacklightGainPct = 195;
+        working->autoDimOnLed = true;
+        working->autoDimLevelPct = 26;
+        working->bgBrightnessPct = 28;
+        syncAllWidgetsFromWorking();
+        m_tut.appliedDarkRoomPreset = true;
+        if (m_tutorial && m_tutorial->isActive()) {
+            m_tutorial->refreshGeometryAndStatus();
+        }
+    });
+    QObject::connect(btnBright, &QPushButton::clicked, dlg, [working, syncAllWidgetsFromWorking]() {
+        *working = Pcb3DPreviewWidget::LightingSettings{};
+        working->keyIntensityPct = 142;
+        working->fillIntensityPct = 128;
+        working->rimIntensityPct = 115;
+        working->lightAzimuthDeg = 28;
+        working->lightElevationDeg = 48;
+        working->colorTempK = 6200;
+        working->ambientIntensityPct = 132;
+        working->envIntensityPct = 135;
+        working->ledBacklightGainPct = 165;
+        working->autoDimOnLed = false;
+        working->exposurePct = 108;
+        working->bgBrightnessPct = 128;
+        syncAllWidgetsFromWorking();
+    });
+    QObject::connect(btnDrama, &QPushButton::clicked, dlg, [working, syncAllWidgetsFromWorking]() {
+        *working = Pcb3DPreviewWidget::LightingSettings{};
+        working->keyIntensityPct = 140;
+        working->fillIntensityPct = 85;
+        working->rimIntensityPct = 160;
+        working->lightAzimuthDeg = -40;
+        working->lightElevationDeg = 30;
+        working->colorTempK = 3500;
+        working->ambientIntensityPct = 68;
+        working->envIntensityPct = 135;
+        working->envRotationDeg = 48;
+        working->ambientTempK = 7800;
+        working->metalReflectPct = 135;
+        working->metalGlossPct = 90;
+        working->reliefStrengthPct = 135;
+        working->ledBacklightGainPct = 180;
+        syncAllWidgetsFromWorking();
+    });
+    QObject::connect(btnMatteAu, &QPushButton::clicked, dlg, [working, syncAllWidgetsFromWorking]() {
+        *working = Pcb3DPreviewWidget::LightingSettings{};
+        working->keyIntensityPct = 120;
+        working->rimIntensityPct = 140;
+        working->envIntensityPct = 135;
+        working->metalReflectPct = 150;
+        working->metalGlossPct = 94;
+        working->maskReflectPct = 22;
+        working->maskGlossPct = 20;
+        working->silkReflectPct = 30;
+        working->silkGlossPct = 25;
+        working->bareReflectPct = 40;
+        working->bareGlossPct = 20;
+        working->reliefStrengthPct = 125;
+        syncAllWidgetsFromWorking();
+    });
+
+    // 底部提示 + 操作按钮
+    QLabel *tip = new QLabel(
+        AppLang::tr("提示：本窗口可边看边调（不遮挡左侧 3D 视口）；在 3D 画面可左键旋转、滚轮缩放、Shift+左键实时拖光源方向。",
+                    "Tip: Non-blocking live panel—orbit/zoom or Shift+Left-drag the light in 3D while adjusting sliders."),
+        dlg);
+    tip->setWordWrap(true);
+    tip->setStyleSheet(QStringLiteral("QLabel { color: #9a9a9a; font-size: 12px; }"));
+    root->addWidget(tip);
+
+    QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dlg);
+    QPushButton *resetBtn = bb->addButton(AppLang::tr("恢复默认", "Reset Defaults"), QDialogButtonBox::ResetRole);
+    if (QPushButton *okB = bb->button(QDialogButtonBox::Ok)) {
+        okB->setText(AppLang::tr("确定保存", "Save & Close"));
+        okB->setProperty("accent", true);
+    }
+    if (QPushButton *cancelB = bb->button(QDialogButtonBox::Cancel)) {
+        cancelB->setText(AppLang::tr("取消", "Cancel"));
+    }
+    QObject::connect(resetBtn, &QPushButton::clicked, dlg, [working, syncAllWidgetsFromWorking]() {
+        *working = Pcb3DPreviewWidget::LightingSettings{};
+        syncAllWidgetsFromWorking();
+    });
+    QObject::connect(bb, &QDialogButtonBox::accepted, dlg, [this, dlg, working, committed]() {
+        *committed = true;
+        if (m_pcb3dWidget) m_pcb3dWidget->setLightingSettings(*working);
+        saveCurrent3DLightingSettings();
+        dlg->accept();
+    });
+    QObject::connect(bb, &QDialogButtonBox::rejected, dlg, [dlg]() {
+        dlg->reject();
+    });
+    QObject::connect(dlg, &QDialog::finished, this, [this, original, committed](int) {
+        if (!*committed && m_pcb3dWidget) {
+            m_pcb3dWidget->setLightingSettings(*original);
+        }
+    });
+    root->addWidget(bb);
+
+    dlg->adjustSize();
+    // 优先停靠在主窗口右侧参数区上方，完全让出左侧 3D 实时渲染区
+    const QRect hostRect = frameGeometry();
+    const int dlgW = dlg->sizeHint().width();
+    const int dlgH = dlg->sizeHint().height();
+    const int targetX = qMax(hostRect.left() + 24, hostRect.right() - dlgW - 18);
+    const int targetY = hostRect.top() + qMax(48, (hostRect.height() - dlgH) / 2);
+    dlg->move(targetX, targetY);
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void MainWindow::showWelcomeDialog(bool forceShow) {
+    QSettings settings;
+    if (!forceShow) {
+        if (qEnvironmentVariableIntValue("PCBLG_SKIP_WELCOME") == 1) return;
+        if (!settings.value(QStringLiteral("ui/showWelcome"), true).toBool()) return;
+    }
+
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("welcomeDialog"));
+    dlg.setWindowTitle(AppLang::tr("欢迎使用 %1", "Welcome to %1").arg(AppInfo::windowTitle()));
+    dlg.setModal(true);
+    dlg.setMinimumWidth(740);
+
+    auto *mainLay = new QHBoxLayout(&dlg);
+    mainLay->setSpacing(22);
+    mainLay->setContentsMargins(22, 20, 22, 18);
+
+    // 左侧：圆角 Logo + 醒目版本号徽章
+    auto *leftLay = new QVBoxLayout;
+    leftLay->setSpacing(10);
+    leftLay->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
+
+    auto *logoLabel = new QLabel(&dlg);
+    QPixmap logo(QStringLiteral(":/icons/logo_rounded.png"));
+    if (!logo.isNull()) {
+        logoLabel->setPixmap(logo.scaled(196, 196, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+    logoLabel->setAlignment(Qt::AlignCenter);
+    leftLay->addWidget(logoLabel);
+
+    auto *verBadgeLeft = new QLabel(AppInfo::versionTag(), &dlg);
+    verBadgeLeft->setObjectName(QStringLiteral("welcomeVersionBadge"));
+    verBadgeLeft->setAlignment(Qt::AlignCenter);
+    verBadgeLeft->setStyleSheet(QStringLiteral(
+        "QLabel {"
+        "  background-color: #25323B;"
+        "  color: #60CDFF;"
+        "  border: 1px solid #355063;"
+        "  border-radius: 12px;"
+        "  padding: 4px 16px;"
+        "  font-size: 13px;"
+        "  font-weight: bold;"
+        "}"));
+    leftLay->addWidget(verBadgeLeft, 0, Qt::AlignHCenter);
+
+    auto *taglineLabel = new QLabel(AppLang::tr(
+        "PCB 透光 / 双面艺术画\n设计与预览工具",
+        "PCB Backlit & Double-Sided\nArtwork Design Tool"), &dlg);
+    taglineLabel->setAlignment(Qt::AlignCenter);
+    taglineLabel->setStyleSheet(QStringLiteral("QLabel { color: #A0A0A0; font-size: 12px; }"));
+    leftLay->addWidget(taglineLabel);
+    leftLay->addStretch();
+    mainLay->addLayout(leftLay, 0);
+
+    // 右侧：标题 + 醒目版本/交流群/项目地址信息卡片 + 快速上手 + 底部按钮
+    auto *rightLay = new QVBoxLayout;
+    rightLay->setSpacing(12);
+
+    auto *headerLay = new QHBoxLayout;
+    headerLay->setSpacing(10);
+    auto *titleLabel = new QLabel(AppInfo::name(), &dlg);
+    titleLabel->setStyleSheet(QStringLiteral("QLabel { font-size: 20px; font-weight: bold; color: #F3F3F3; }"));
+    headerLay->addWidget(titleLabel);
+
+    auto *verTagInline = new QLabel(AppInfo::versionTag(), &dlg);
+    verTagInline->setStyleSheet(QStringLiteral(
+        "QLabel {"
+        "  background-color: #2A2A2A;"
+        "  color: #60CDFF;"
+        "  border: 1px solid #3E3E3E;"
+        "  border-radius: 6px;"
+        "  padding: 2px 9px;"
+        "  font-size: 12px;"
+        "  font-weight: bold;"
+        "}"));
+    headerLay->addWidget(verTagInline);
+    headerLay->addStretch();
+    rightLay->addLayout(headerLay);
+
+    // 醒目的版本 / 官方 QQ 交流群 / GitHub 开源地址信息卡片（原生深色 Fluent 配色）
+    auto *infoCard = new QFrame(&dlg);
+    infoCard->setObjectName(QStringLiteral("welcomeInfoCard"));
+    infoCard->setStyleSheet(QStringLiteral(
+        "QFrame#welcomeInfoCard {"
+        "  background-color: #232323;"
+        "  border: 1px solid #3D3D3D;"
+        "  border-radius: 8px;"
+        "}"));
+    auto *infoGrid = new QGridLayout(infoCard);
+    infoGrid->setContentsMargins(14, 12, 14, 12);
+    infoGrid->setHorizontalSpacing(14);
+    infoGrid->setVerticalSpacing(9);
+    infoGrid->setColumnStretch(1, 1);
+
+    const QString keyStyle = QStringLiteral("QLabel { color: #A8A8A8; font-weight: bold; font-size: 12px; }");
+
+    // 1. 当前版本
+    auto *verKey = new QLabel(AppLang::tr("当前版本", "Version"), infoCard);
+    verKey->setStyleSheet(keyStyle);
+    auto *verVal = new QLabel(AppInfo::windowTitle(), infoCard);
+    verVal->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    verVal->setStyleSheet(QStringLiteral("QLabel { color: #F3F3F3; font-weight: bold; font-size: 13px; }"));
+    infoGrid->addWidget(verKey, 0, 0, Qt::AlignVCenter | Qt::AlignLeft);
+    infoGrid->addWidget(verVal, 0, 1, Qt::AlignVCenter | Qt::AlignLeft);
+
+    // 2. 官方交流 QQ 群
+    auto *qqKey = new QLabel(AppLang::tr("官方 QQ 群", "QQ Group"), infoCard);
+    qqKey->setStyleSheet(keyStyle);
+    auto *qqRow = new QHBoxLayout;
+    qqRow->setSpacing(8);
+    auto *qqNumLabel = new QLabel(AppInfo::qqGroupNumber(), infoCard);
+    qqNumLabel->setObjectName(QStringLiteral("welcomeQqGroupLabel"));
+    qqNumLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    qqNumLabel->setStyleSheet(QStringLiteral("QLabel { color: #60CDFF; font-weight: bold; font-size: 15px; }"));
+    qqRow->addWidget(qqNumLabel);
+
+    auto *copyQqBtn = new QPushButton(AppLang::tr("复制群号", "Copy"), infoCard);
+    copyQqBtn->setObjectName(QStringLiteral("welcomeCopyQqBtn"));
+    copyQqBtn->setCursor(Qt::PointingHandCursor);
+    QPointer<QPushButton> safeCopyBtn(copyQqBtn);
+    connect(copyQqBtn, &QPushButton::clicked, &dlg, [safeCopyBtn]() {
+        if (QClipboard *cb = QApplication::clipboard()) {
+            cb->setText(AppInfo::qqGroupNumber());
+        }
+        if (safeCopyBtn) {
+            safeCopyBtn->setText(AppLang::tr("已复制 ✓", "Copied ✓"));
+            QTimer::singleShot(1800, safeCopyBtn.data(), [safeCopyBtn]() {
+                if (safeCopyBtn) safeCopyBtn->setText(AppLang::tr("复制群号", "Copy"));
+            });
+        }
+    });
+    qqRow->addWidget(copyQqBtn);
+
+    auto *joinQqBtn = new QPushButton(AppLang::tr("一键加群", "Join Group"), infoCard);
+    joinQqBtn->setObjectName(QStringLiteral("welcomeJoinQqBtn"));
+    joinQqBtn->setCursor(Qt::PointingHandCursor);
+    connect(joinQqBtn, &QPushButton::clicked, &dlg, []() {
+        QDesktopServices::openUrl(QUrl(AppInfo::qqGroupJoinUrl()));
+    });
+    qqRow->addWidget(joinQqBtn);
+    qqRow->addStretch();
+    infoGrid->addWidget(qqKey, 1, 0, Qt::AlignVCenter | Qt::AlignLeft);
+    infoGrid->addLayout(qqRow, 1, 1);
+
+    // 3. GitHub 开源地址
+    auto *repoKey = new QLabel(AppLang::tr("项目地址", "GitHub Repo"), infoCard);
+    repoKey->setStyleSheet(keyStyle);
+    auto *repoLink = new QLabel(
+        QStringLiteral("<a href='%1' style='color:#60CDFF; text-decoration:none;'>%1</a>")
+            .arg(AppInfo::githubUrl()),
+        infoCard);
+    repoLink->setObjectName(QStringLiteral("welcomeGithubLink"));
+    repoLink->setTextFormat(Qt::RichText);
+    repoLink->setOpenExternalLinks(true);
+    repoLink->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    repoLink->setStyleSheet(QStringLiteral("QLabel { font-size: 13px; }"));
+    infoGrid->addWidget(repoKey, 2, 0, Qt::AlignVCenter | Qt::AlignLeft);
+    infoGrid->addWidget(repoLink, 2, 1, Qt::AlignVCenter | Qt::AlignLeft);
+
+    rightLay->addWidget(infoCard);
+
+    // 快速上手与特性一览
+    auto *guideLabel = new QLabel(AppLang::tr(
+        "<b>快速上手：</b><br>"
+        "① 点击「导入图纸」设置真实尺寸、圆角/钥匙链孔、DXF 板框或透明 PNG 自动抠边<br>"
+        "② 切换 <b>3D / 2D 正背面预览</b>，按需展开参数分组精调金属、丝印与透光层<br>"
+        "③ 导出分层生产图纸或 <b>.eprj3</b> 工程，一键接入嘉立创 EDA 3D 预览与打样<br><br>"
+        "<b>核心特性：</b><br>"
+        "• 透光艺术画 / 双面艺术画 · 普通丝印 / 彩色丝印（原图 + 沉金）<br>"
+        "• 沉金 / 喷锡 / OSP 金属光泽与专业 3D 灯光材质调节<br>"
+        "• 自动重心布灯、背面细灯条透光模拟、局部选区独立调参<br>"
+        "• 画图实时编辑（文件 → 画图实时编辑，按 <b>Ctrl+S</b> 自动同步）<br>"
+        "• 随时可在顶部「选项」中重开本欢迎页、交互式新手教程或调节界面缩放",
+        "<b>Quick Start:</b><br>"
+        "① Click 'Import Image' to crop with real mm dimensions, rounded corners/keychain hole, DXF outline, or transparent PNG auto-outline<br>"
+        "② Switch between <b>3D / 2D Front & Back Preview</b> and fine-tune metal, silkscreen, and backlit layers<br>"
+        "③ Export production layers or <b>.eprj3</b> for JLCEDA one-click 3D preview & PCB ordering<br><br>"
+        "<b>Highlights:</b><br>"
+        "• Backlit Art / Double-Sided Art · Normal / Color Silkscreen (Original + ENIG)<br>"
+        "• ENIG / HASL / OSP metallic finish with customizable 3D lighting & materials<br>"
+        "• Auto LED strip layout, backlit light simulation, and per-region local tuning<br>"
+        "• Live Edit in Paint (File → Live Edit in Paint, press <b>Ctrl+S</b> to sync)<br>"
+        "• Reopen this welcome dialog, interactive tutorials, or adjust UI scale anytime under Option"),
+        &dlg);
+    guideLabel->setTextFormat(Qt::RichText);
+    guideLabel->setWordWrap(true);
+    guideLabel->setStyleSheet(QStringLiteral("QLabel { color: #DCDCDC; line-height: 1.45; }"));
+    rightLay->addWidget(guideLabel);
+    rightLay->addStretch();
+
+    // 底部：以后不再出现 + GitHub 按钮 + 开始使用
+    auto *bottomLay = new QHBoxLayout;
+    bottomLay->setSpacing(10);
+    auto *dontShow = new QCheckBox(AppLang::tr("以后不再出现", "Don't show again"), &dlg);
+    dontShow->setObjectName(QStringLiteral("welcomeDontShowCheck"));
+    dontShow->setChecked(!settings.value(QStringLiteral("ui/showWelcome"), true).toBool());
+    bottomLay->addWidget(dontShow);
+    bottomLay->addStretch();
+
+    auto *starBtn = new QPushButton(AppLang::tr("访问 GitHub ⭐", "Visit GitHub ⭐"), &dlg);
+    connect(starBtn, &QPushButton::clicked, &dlg, []() {
+        QDesktopServices::openUrl(QUrl(AppInfo::githubUrl()));
+    });
+    bottomLay->addWidget(starBtn);
+
+    auto *okBtn = new QPushButton(AppLang::tr("开始使用", "Get Started"), &dlg);
+    okBtn->setObjectName(QStringLiteral("welcomeOkBtn"));
+    okBtn->setProperty("accent", true);
+    okBtn->setDefault(true);
+    okBtn->setMinimumWidth(110);
+    bottomLay->addWidget(okBtn);
+    rightLay->addLayout(bottomLay);
+
+    mainLay->addLayout(rightLay, 1);
+
+    connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    dlg.adjustSize();
+    dlg.exec();
+
+    // 持久化"以后不再出现"状态，重置所有设置后会清除该键重新显示
+    settings.setValue(QStringLiteral("ui/showWelcome"), !dontShow->isChecked());
+    settings.sync();
 }
 
 void MainWindow::resetAllSettings() {
     const QMessageBox::StandardButton ret = QMessageBox::question(
         this,
         AppLang::tr("重置所有设置", "Reset All Settings"),
-        AppLang::tr("将清除所有本地设置（界面缩放、语言、自定义色值）并恢复默认值。\n\n确定继续吗？",
-                    "This will clear all local settings (UI scale, language, custom colors) and restore defaults.\n\nContinue?"),
+        AppLang::tr("将清除所有本地设置（界面缩放、语言、自定义色值、3D 灯光与材质、欢迎页与新手引导记录）并恢复默认值。\n\n确定继续吗？",
+                    "This will clear all local settings (UI scale, language, custom colors, 3D lighting & materials, welcome dialog & tutorial history) and restore defaults.\n\nContinue?"),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (ret != QMessageBox::Yes) return;
 
-    // 清空 QSettings 全部键（界面缩放 / 语言 / 自定义色值）
+    // 清空 QSettings 全部键（界面缩放 / 语言 / 自定义色值 / 新手引导记录）
     QSettings s;
     s.remove(QString());
+    s.sync();
 
     // 恢复默认色值
     ImageProcessor::setCustomEnigColor(QColor(240, 217, 140));
@@ -1026,6 +2141,15 @@ void MainWindow::resetAllSettings() {
     ImageProcessor::setCustomMaskWhiteColor(QColor(240, 240, 240));
     ImageProcessor::setCustomMaskYellowColor(QColor(192, 167, 13));
     ImageProcessor::setCustomMaskPurpleColor(QColor(26, 0, 31));
+    if (m_tutorial) {
+        m_tutorial->setCardScale(1.0, false);
+    }
+    if (m_3dLightingDialog) {
+        m_3dLightingDialog->close();
+    }
+    if (m_pcb3dWidget) {
+        m_pcb3dWidget->setLightingSettings(Pcb3DPreviewWidget::LightingSettings{});
+    }
 
     // 恢复默认字体（13px 微软雅黑），并同步缩放菜单勾选态
     QFont f;
@@ -1041,13 +2165,26 @@ void MainWindow::resetAllSettings() {
     applyLanguage(AppLang::Language::ZhCN, false);
 
     // 有图时立即按默认色值重新渲染
-    if (!m_origin.isNull()) updateProcess();
+    if (!m_origin.isNull()) renderBothSidesIfSharedChanged();
 
     QMessageBox::information(this, AppLang::tr("重置完成", "Reset Complete"),
-        AppLang::tr("所有本地设置已恢复默认。", "All local settings have been restored to defaults."));
+        AppLang::tr("所有本地设置已恢复默认，即将重新打开欢迎页与新手调参引导教程。",
+                    "All local settings have been restored to defaults. The welcome dialog and interactive tuning guide will reopen now."));
+
+    // 重置后先弹出欢迎页，关闭后再弹出新手引导（首次模式锁定为透光艺术画 + 普通丝印，关闭/跳过/完成后自动解锁）
+    QTimer::singleShot(120, this, [this]() {
+        if (!isVisible()) return;
+        showWelcomeDialog(false);
+        if (!isVisible()) return;
+        if (qEnvironmentVariableIntValue("PCBLG_SKIP_TUTORIAL") != 1) {
+            TutorialGuideController::setFirstRunCompleted(true);
+            startTutorial(true, 0, true);
+        }
+    });
 }
 
 QString MainWindow::currentSurfaceFinishKey() const {
+    if (isColorSilkMode()) return QStringLiteral("沉金 (金黄色)");
     if (!combo_surfaceFinish) return QStringLiteral("沉金 (金黄色)");
     const QString data = combo_surfaceFinish->currentData().toString();
     return data.isEmpty() ? combo_surfaceFinish->currentText() : data;
@@ -1091,6 +2228,9 @@ void MainWindow::updateSliderLabelText(QSlider* slider) {
             text += AppLang::tr("（全部触发）", " (All On)");
         else if (slider->value() >= Regions::CopperDisableThreshold)
             text += AppLang::tr("（全部不触发）", " (All Off)");
+    } else if (slider == s_cornerRadius) {
+        if (slider->value() == 0)
+            text += AppLang::tr("（直角）", " (Sharp)");
     }
     lbl->setText(text);
 }
@@ -1227,6 +2367,7 @@ void MainWindow::retranslateUi() {
     if (m_fileMenu) m_fileMenu->setTitle(AppLang::tr("文件", "File"));
     if (m_importImageAction) m_importImageAction->setText(AppLang::tr("导入图片", "Import Image..."));
     if (action_exportLayers) action_exportLayers->setText(AppLang::tr("导出图纸", "Export Layers..."));
+    if (action_exportEprj3) action_exportEprj3->setText(AppLang::tr("导出嘉立创EDA工程 (.eprj3)...", "Export JLCEDA Project (.eprj3)..."));
     if (m_saveProjectAction) m_saveProjectAction->setText(AppLang::tr("保存工程...", "Save Project..."));
     if (m_importProjectAction) m_importProjectAction->setText(AppLang::tr("导入工程...", "Open Project..."));
     if (m_paintLiveAction) m_paintLiveAction->setText(AppLang::tr("画图实时编辑", "Live Edit in Paint"));
@@ -1246,6 +2387,11 @@ void MainWindow::retranslateUi() {
                                                  "When off, preview uses nearest-neighbor scaling with up to 5 colors (excluding LEDs); when on, edges are smoothed."));
     }
     if (m_colorAction) m_colorAction->setText(AppLang::tr("颜色设置...", "Color Settings..."));
+    if (m_3dLightingAction) m_3dLightingAction->setText(AppLang::tr("3D 灯光与材质设置...", "3D Lighting & Material Settings..."));
+    if (m_tutorialMenu) m_tutorialMenu->setTitle(AppLang::tr("新手调参引导教程", "Interactive Tuning Guides"));
+    if (m_tutorialAction) m_tutorialAction->setText(AppLang::tr("基础透光艺术画新手教程...", "Basic Backlit Art Guide..."));
+    if (m_tutorialColorDoubleAction) m_tutorialColorDoubleAction->setText(AppLang::tr("彩色双面艺术画新手教程...", "Color Double-Sided Art Guide..."));
+    if (m_welcomeAction) m_welcomeAction->setText(AppLang::tr("欢迎页与关于 (版本 / 交流群)...", "Welcome & About (Version / Community)..."));
     if (m_resetAction) m_resetAction->setText(AppLang::tr("重置所有设置...", "Reset All Settings..."));
 
     if (m_perfMenu) m_perfMenu->setTitle(AppLang::tr("性能", "Performance"));
@@ -1268,16 +2414,41 @@ void MainWindow::retranslateUi() {
         m_threadInfoAction->setText(AppLang::tr("CPU 线程数：%1", "CPU Threads: %1").arg(QThread::idealThreadCount()));
     }
 
-    if (m_previewHintLabel) {
-        m_previewHintLabel->setText(AppLang::tr(
-            "<b>【预览区】滚轮缩放，中键/右键平移；区域编辑关闭时左键布灯</b>",
-            "<b>[Preview] Wheel: zoom, Middle/Right drag: pan, Left click (regions off): place LED</b>"));
+    if (m_btnPreview2D) m_btnPreview2D->setText(AppLang::tr("2D 预览", "2D Preview"));
+    if (m_btnPreview3D) m_btnPreview3D->setText(AppLang::tr("3D 预览", "3D Preview"));
+    if (m_btnSideFront) m_btnSideFront->setText(AppLang::tr("正面", "Front"));
+    if (m_btnSideBack) m_btnSideBack->setText(AppLang::tr("背面", "Back"));
+    if (m_btn3DReset) m_btn3DReset->setText(AppLang::tr("重置视角", "Reset View"));
+    if (m_btn3DLighting) m_btn3DLighting->setText(AppLang::tr("3D 灯光/材质...", "3D Light/Mat..."));
+    if (m_pcb3dWidget) m_pcb3dWidget->setEmptyText(AppLang::tr("请导入图片...", "Please import an image..."));
+    if (m_btnEmptyImport) m_btnEmptyImport->setText(AppLang::tr("导入图片", "Import Image"));
+    if (m_emptyImportHintLabel) {
+        m_emptyImportHintLabel->setText(AppLang::tr(
+            "点击导入图纸，支持真实尺寸裁剪、透明 PNG 自动抠边与 DXF 板框",
+            "Click to import artwork — supports mm crop, transparent PNG auto-outline & DXF"));
     }
+    updatePreviewHeaderUi();
     if (l_composite && m_origin.isNull()) {
         l_composite->setText(AppLang::tr("请导入图片...", "Please import an image..."));
     }
     if (m_ctrlTitleLabel) m_ctrlTitleLabel->setText(AppLang::tr("<b>核心参数控制</b>", "<b>Core Parameters</b>"));
     if (m_groupBasic) m_groupBasic->setTitle(AppLang::tr("基础参数：全局", "Basic Parameters: Global"));
+    if (m_artModeLabel) m_artModeLabel->setText(AppLang::tr("艺术画类型:", "Art Type:"));
+    setComboItems(combo_artMode,
+        {AppLang::tr("透光艺术画", "Backlit Art"),
+         AppLang::tr("双面艺术画", "Double-Sided Art")},
+        {QStringLiteral("backlit"), QStringLiteral("double_sided")});
+    if (m_btnReplaceBackImage) m_btnReplaceBackImage->setText(AppLang::tr("更换背面图...", "Replace Back Image..."));
+    if (m_silkModeLabel) m_silkModeLabel->setText(AppLang::tr("丝印类型:", "Silkscreen Type:"));
+    setComboItems(combo_silkMode,
+        {AppLang::tr("普通丝印", "Normal Silkscreen"),
+         AppLang::tr("彩色丝印（原图+沉金）", "Color Silkscreen (Original + ENIG)")},
+        {QStringLiteral("normal"), QStringLiteral("color")});
+    if (m_colorSilkEdgeHintLabel) {
+        m_colorSilkEdgeHintLabel->setText(AppLang::tr(
+            "彩色丝印模式：普通丝印描边/增强已禁用，仅“使用金属”勾线生效。",
+            "Color Silkscreen: Silkscreen stroke/enhance is disabled; only 'Use Metal Outline' is active."));
+    }
     if (m_surfaceFinishLabel) m_surfaceFinishLabel->setText(AppLang::tr("表面处理工艺:", "Surface Finish:"));
     setComboItems(combo_surfaceFinish,
         {AppLang::tr("沉金 (金黄色)", "ENIG (Gold)"),
@@ -1321,6 +2492,29 @@ void MainWindow::retranslateUi() {
                                                                                   "Invert polarity: swaps dots and background while representing the same tone."));
 
     if (m_groupLight) m_groupLight->setTitle(AppLang::tr("灯光 / 显示 / 布灯", "Lighting / Display / LEDs"));
+    if (m_groupBoardShape) m_groupBoardShape->setTitle(AppLang::tr("板框外形（圆角 / 钥匙链孔）", "Board Shape (Corners / Keychain Hole)"));
+    if (check_holeEnable) {
+        check_holeEnable->setText(AppLang::tr("启用钥匙链贯通孔", "Enable Keychain Through-Hole"));
+        check_holeEnable->setToolTip(AppLang::tr("在板上切出正反贯通的钥匙链孔，并在导出时额外生成标准 DXF 板框与开孔文件。",
+                                                 "Cuts a through-hole aligned on front & back, and exports a standard DXF outline + hole file."));
+    }
+    if (m_holePresetLabel) m_holePresetLabel->setText(AppLang::tr("开孔预设位置:", "Hole Position Preset:"));
+    setComboItems(combo_holePreset, {
+        AppLang::tr("顶部居中", "Top Center"),
+        AppLang::tr("左上角", "Top Left"),
+        AppLang::tr("右上角", "Top Right"),
+        AppLang::tr("左侧居中", "Left Center"),
+        AppLang::tr("右侧居中", "Right Center"),
+        AppLang::tr("底部居中", "Bottom Center"),
+        AppLang::tr("左下角", "Bottom Left"),
+        AppLang::tr("右下角", "Bottom Right"),
+        AppLang::tr("自定义", "Custom")
+    });
+    if (check_holeMetalRing) {
+        check_holeMetalRing->setText(AppLang::tr("金属包边环（PTH 沉金/OSP/喷锡环）", "Metal Plated Ring (PTH ENIG/OSP/HASL)"));
+        check_holeMetalRing->setToolTip(AppLang::tr("勾选：孔周围和孔壁带有金属包边环（PTH）；取消：无金属包边光孔（NPTH）。",
+                                                    "Checked: metallic ring + plated hole wall (PTH); Unchecked: bare non-plated hole (NPTH)."));
+    }
     if (check_showLEDOverlay) check_showLEDOverlay->setText(AppLang::tr("在预览中叠加显示灯光与范围", "Overlay LED Light & Range in Preview"));
     if (m_btnAutoLed) m_btnAutoLed->setText(AppLang::tr("自动重心布灯", "Auto Centroid LEDs"));
 
@@ -1344,17 +2538,14 @@ void MainWindow::retranslateUi() {
     if (m_groupActions) m_groupActions->setTitle(AppLang::tr("图纸操作", "File Actions"));
     if (m_btnImport) m_btnImport->setText(AppLang::tr("导入图纸", "Import Image"));
     if (btn_export) btn_export->setText(AppLang::tr("导出图纸", "Export Layers"));
+    if (btn_exportEprj3) {
+        btn_exportEprj3->setText(AppLang::tr("导出 .eprj3 工程", "Export .eprj3 Project"));
+        btn_exportEprj3->setToolTip(AppLang::tr("直接导出嘉立创 EDA 专业版文件夹化工程（.eprj3），包含圆角板框、贯通孔、矢量铜/阻焊/丝印及彩色丝印贴图。",
+                                                 "Export a JLCEDA Pro folder project (.eprj3) with rounded outline, through-hole, vector copper/mask/silk, and color silkscreen."));
+    }
     if (check_expandPreviews) check_expandPreviews->setText(AppLang::tr("展开生产层预览", "Show Layer Previews"));
 
-    const QString layerTitles[4] = {
-        AppLang::tr("Top Copper (线路)", "Top Copper"),
-        AppLang::tr("Top Mask (阻焊)", "Top Mask"),
-        AppLang::tr("Top Silk (丝印)", "Top Silk"),
-        AppLang::tr("Bottom Mask (透光)", "Bottom Mask")
-    };
-    for (int i = 0; i < 4; ++i) {
-        if (m_layerTitleLabels[i]) m_layerTitleLabels[i]->setText(layerTitles[i]);
-    }
+    updateLayerPanelTitles();
 
     auto setTitles = [](QSlider* s, const char* zh, const char* en) {
         if (!s) return;
@@ -1386,6 +2577,13 @@ void MainWindow::retranslateUi() {
     setTitles(s_edgeWidth, "金属勾线线宽 (像素)", "Metal Outline Width (px)");
     setTitles(s_autoInvert, "自动反色范围", "Auto Invert Range");
     setTitles(s_edgeSmooth, "曲线边缘 (平滑半径 像素)", "Curved Edge Smooth Radius (px)");
+    setTitles(s_cornerRadius, "板框圆角半径 (%)", "Board Corner Radius (%)");
+    if (s_cornerRadius) s_cornerRadius->setToolTip(AppLang::tr("按短边百分比设置四角圆角半径：0=直角，50=最大圆角/圆形；导出时同步生成标准 DXF 边框。",
+                                                               "Corner radius as % of short edge (0=sharp, 50=pill/circle); exports matching vector DXF outline."));
+    setTitles(s_holePosX, "孔位 X (%)", "Hole Position X (%)");
+    setTitles(s_holePosY, "孔位 Y (%)", "Hole Position Y (%)");
+    setTitles(s_holeDiameter, "孔径 (% 短边)", "Hole Diameter (% Short Edge)");
+    setTitles(s_holeRingWidth, "金属包边环宽 (%)", "Metal Ring Width (%)");
 
     for (QSlider* s : m_registeredSliders) {
         updateSliderLabelText(s);
@@ -1482,8 +2680,12 @@ void MainWindow::retranslateUi() {
             lbl->setToolTip(AppLang::tr("点击可手动输入精确数值", "Click to enter an exact value"));
     }
 
+    updateModeUIState();
     refreshRegionUI();
     updateControlWidth();
+    if (m_tutorial && m_tutorial->isActive()) {
+        m_tutorial->refreshTexts();
+    }
 }
 
 QSlider* MainWindow::createSlider(QString title, int min, int max, int def, QVBoxLayout* layout) {
@@ -1525,6 +2727,1050 @@ QSlider* MainWindow::createSlider(QString title, int min, int max, int def, QVBo
         }
     });
     return s;
+}
+
+int MainWindow::activeSideIndex() const {
+    return (m_artMode == ArtMode::DoubleSided && m_previewSide == BoardSide::Back) ? 1 : 0;
+}
+
+bool MainWindow::isColorSilkMode() const {
+    return m_silkMode == SilkMode::Color;
+}
+
+bool MainWindow::isDoubleSidedMode() const {
+    return m_artMode == ArtMode::DoubleSided;
+}
+
+bool MainWindow::isViewing2DBacklitBack() const {
+    return m_previewMode == PreviewMode::Mode2D
+        && m_artMode == ArtMode::Backlit
+        && m_previewSide == BoardSide::Back;
+}
+
+QImage MainWindow::current2DDisplayComposite() const {
+    if (isViewing2DBacklitBack() && !m_backlitBackPreview.isNull()) {
+        return m_backlitBackPreview;
+    }
+    return m_previewComposite;
+}
+
+MainWindow::SideControlState MainWindow::readSideControlsFromUI() const {
+    SideControlState st;
+    if (s_gold) st.goldThresh = s_gold->value();
+    if (s_silk) st.silkThresh = s_silk->value();
+    if (s_trans) st.transThresh = s_trans->value();
+    if (s_copperDepth) st.copperDepth = s_copperDepth->value();
+    if (check_speckEnable) st.speckEnable = check_speckEnable->isChecked();
+    if (s_speckArea) st.speckMinArea = s_speckArea->value();
+    if (check_edgeSmooth) st.edgeSmoothEnable = check_edgeSmooth->isChecked();
+    if (s_edgeSmooth) st.edgeSmoothRadius = s_edgeSmooth->value();
+    if (check_globalMesh) st.globalMeshEnable = check_globalMesh->isChecked();
+    if (combo_globalMeshShape) st.globalMeshShape = combo_globalMeshShape->currentIndex();
+    if (combo_globalMeshArrangement) st.globalMeshArrangement = combo_globalMeshArrangement->currentIndex();
+    if (s_globalMeshPitch) st.globalMeshPitch = s_globalMeshPitch->value();
+    if (s_globalMeshAngle) st.globalMeshAngle = s_globalMeshAngle->value();
+    if (s_globalMeshJitter) st.globalMeshJitter = s_globalMeshJitter->value();
+    if (combo_globalMeshPolarity) st.globalMeshPolarity = combo_globalMeshPolarity->currentIndex();
+    if (s_globalMeshVariation) st.globalMeshVariation = s_globalMeshVariation->value();
+    if (s_globalMeshGrayMin) st.globalMeshGrayMin = s_globalMeshGrayMin->value();
+    if (s_globalMeshGrayMax) st.globalMeshGrayMax = s_globalMeshGrayMax->value();
+    if (check_bareSubstrateEnable) st.bareSubstrateEnable = check_bareSubstrateEnable->isChecked();
+    if (radio_bareSubstrateGray) st.bareSubstrateGrayMode = radio_bareSubstrateGray->isChecked();
+    if (s_bareSubstrateGrayA) st.bareSubstrateGrayA = s_bareSubstrateGrayA->value();
+    if (s_bareSubstrateGrayB) st.bareSubstrateGrayB = s_bareSubstrateGrayB->value();
+    if (s_bareSubstrateColorSimilarity) st.bareSubstrateColorSimilarity = s_bareSubstrateColorSimilarity->value();
+    if (check_edgeEnable) st.edgeEnable = check_edgeEnable->isChecked();
+    if (radio_edgeStroke) st.edgeStroke = radio_edgeStroke->isChecked();
+    if (s_edgeThresh) st.edgeThreshMin = s_edgeThresh->value();
+    if (s_edgeThreshMax) st.edgeThreshMax = s_edgeThreshMax->value();
+    if (s_autoInvert) st.autoInvert = s_autoInvert->value();
+    if (check_useMetalEdge) st.useMetalEdge = check_useMetalEdge->isChecked();
+    if (check_exposeMetalEdge) st.exposeMetalEdge = check_exposeMetalEdge->isChecked();
+    if (s_edgeWidth) st.edgeWidth = s_edgeWidth->value();
+    return st;
+}
+
+void MainWindow::applySideControlsToUI(const SideControlState& st) {
+    auto setSlider = [this](QSlider* s, int value) {
+        if (!s) return;
+        const int clamped = qBound(s->minimum(), value, s->maximum());
+        QSignalBlocker blocker(s);
+        s->setValue(clamped);
+        updateSliderLabelText(s);
+    };
+    auto setCheck = [](QCheckBox* c, bool checked) {
+        if (!c) return;
+        c->setChecked(checked);
+    };
+    auto setRadio = [](QRadioButton* r, bool checked) {
+        if (!r) return;
+        QSignalBlocker blocker(r);
+        r->setChecked(checked);
+    };
+    auto setCombo = [](QComboBox* c, int index) {
+        if (!c) return;
+        QSignalBlocker blocker(c);
+        c->setCurrentIndex(qBound(0, index, qMax(0, c->count() - 1)));
+    };
+
+    const bool prevApplying = m_isApplyingArgs;
+    m_isApplyingArgs = true;
+
+    setSlider(s_gold, st.goldThresh);
+    setSlider(s_silk, st.silkThresh);
+    setSlider(s_trans, st.transThresh);
+    setSlider(s_copperDepth, st.copperDepth);
+
+    setCheck(check_bareSubstrateEnable, st.bareSubstrateEnable);
+    setRadio(radio_bareSubstrateGray, st.bareSubstrateGrayMode);
+    setRadio(radio_bareSubstrateColor, !st.bareSubstrateGrayMode);
+    setSlider(s_bareSubstrateGrayA, st.bareSubstrateGrayA);
+    setSlider(s_bareSubstrateGrayB, st.bareSubstrateGrayB);
+    setSlider(s_bareSubstrateColorSimilarity, st.bareSubstrateColorSimilarity);
+
+    setCheck(check_speckEnable, st.speckEnable);
+    setSlider(s_speckArea, st.speckMinArea);
+    if (s_speckArea && check_speckEnable) s_speckArea->setEnabled(check_speckEnable->isChecked());
+
+    setSlider(s_edgeSmooth, st.edgeSmoothRadius);
+    setCheck(check_edgeSmooth, st.edgeSmoothEnable);
+
+    setCheck(check_globalMesh, st.globalMeshEnable);
+    setCombo(combo_globalMeshShape, st.globalMeshShape);
+    setCombo(combo_globalMeshArrangement, st.globalMeshArrangement);
+    setSlider(s_globalMeshPitch, st.globalMeshPitch);
+    setSlider(s_globalMeshAngle, st.globalMeshAngle);
+    setSlider(s_globalMeshJitter, st.globalMeshJitter);
+    setCombo(combo_globalMeshPolarity, st.globalMeshPolarity);
+    setSlider(s_globalMeshVariation, st.globalMeshVariation);
+    setSlider(s_globalMeshGrayMin, st.globalMeshGrayMin);
+    setSlider(s_globalMeshGrayMax, st.globalMeshGrayMax);
+
+    setCheck(check_edgeEnable, st.edgeEnable);
+    setRadio(radio_edgeStroke, st.edgeStroke);
+    setRadio(radio_edgeEnhance, !st.edgeStroke);
+    setSlider(s_edgeThresh, st.edgeThreshMin);
+    setSlider(s_edgeThreshMax, st.edgeThreshMax);
+    setSlider(s_autoInvert, st.autoInvert);
+    setCheck(check_useMetalEdge, st.useMetalEdge);
+    setCheck(check_exposeMetalEdge, st.exposeMetalEdge);
+    setSlider(s_edgeWidth, st.edgeWidth);
+
+    m_knownGlobals = globalRegionParameters();
+    m_isApplyingArgs = prevApplying;
+    updateModeUIState();
+}
+
+QJsonObject MainWindow::sideControlsToJson(const SideControlState& st) const {
+    QJsonObject controls;
+    controls["goldThresh"] = st.goldThresh;
+    controls["silkThresh"] = st.silkThresh;
+    controls["transThresh"] = st.transThresh;
+    controls["copperDepth"] = st.copperDepth;
+    controls["speckEnable"] = st.speckEnable;
+    controls["speckMinArea"] = st.speckMinArea;
+    controls["edgeSmoothEnable"] = st.edgeSmoothEnable;
+    controls["edgeSmoothRadius"] = st.edgeSmoothRadius;
+    controls["globalMeshEnable"] = st.globalMeshEnable;
+    controls["globalMeshShape"] = st.globalMeshShape;
+    controls["globalMeshArrangement"] = st.globalMeshArrangement;
+    controls["globalMeshPitch"] = st.globalMeshPitch;
+    controls["globalMeshAngle"] = st.globalMeshAngle;
+    controls["globalMeshJitter"] = st.globalMeshJitter;
+    controls["globalMeshPolarity"] = st.globalMeshPolarity;
+    controls["globalMeshVariation"] = st.globalMeshVariation;
+    controls["globalMeshGrayMin"] = st.globalMeshGrayMin;
+    controls["globalMeshGrayMax"] = st.globalMeshGrayMax;
+    controls["bareSubstrateEnable"] = st.bareSubstrateEnable;
+    controls["bareSubstrateGrayMode"] = st.bareSubstrateGrayMode;
+    controls["bareSubstrateGrayA"] = st.bareSubstrateGrayA;
+    controls["bareSubstrateGrayB"] = st.bareSubstrateGrayB;
+    controls["bareSubstrateColorSimilarity"] = st.bareSubstrateColorSimilarity;
+    controls["edgeEnable"] = st.edgeEnable;
+    controls["edgeMode"] = st.edgeStroke ? QStringLiteral("stroke") : QStringLiteral("enhance");
+    controls["edgeThreshMin"] = st.edgeThreshMin;
+    controls["edgeThreshMax"] = st.edgeThreshMax;
+    controls["autoInvert"] = st.autoInvert;
+    controls["useMetalEdge"] = st.useMetalEdge;
+    controls["exposeMetalEdge"] = st.exposeMetalEdge;
+    controls["edgeWidth"] = st.edgeWidth;
+    return controls;
+}
+
+MainWindow::SideControlState MainWindow::sideControlsFromJson(const QJsonObject& controls, const SideControlState& fallback) const {
+    SideControlState st = fallback;
+    st.goldThresh = controls.value("goldThresh").toInt(st.goldThresh);
+    st.silkThresh = controls.value("silkThresh").toInt(st.silkThresh);
+    st.transThresh = controls.value("transThresh").toInt(st.transThresh);
+    st.copperDepth = controls.value("copperDepth").toInt(st.copperDepth);
+    st.speckEnable = controls.value("speckEnable").toBool(st.speckEnable);
+    st.speckMinArea = controls.value("speckMinArea").toInt(st.speckMinArea);
+    const bool legacySmooth = !controls.contains("edgeSmoothEnable") && controls.contains("edgeSmoothRadius")
+        && controls.value("edgeSmoothRadius").toInt() > 0;
+    const int savedSmooth = controls.value("edgeSmoothRadius").toInt(st.edgeSmoothRadius);
+    st.edgeSmoothRadius = (savedSmooth > 0 || controls.contains("edgeSmoothEnable")) ? savedSmooth : 8;
+    st.edgeSmoothEnable = controls.value("edgeSmoothEnable").toBool(legacySmooth);
+    st.globalMeshEnable = controls.value("globalMeshEnable").toBool(st.globalMeshEnable);
+    st.globalMeshShape = qBound(0, controls.value("globalMeshShape").toInt(st.globalMeshShape), 3);
+    st.globalMeshArrangement = qBound(0, controls.value("globalMeshArrangement").toInt(st.globalMeshArrangement), 3);
+    st.globalMeshPitch = controls.value("globalMeshPitch").toInt(st.globalMeshPitch);
+    st.globalMeshAngle = controls.value("globalMeshAngle").toInt(st.globalMeshAngle);
+    st.globalMeshJitter = controls.value("globalMeshJitter").toInt(st.globalMeshJitter);
+    st.globalMeshPolarity = qBound(0, controls.value("globalMeshPolarity").toInt(st.globalMeshPolarity), 1);
+    st.globalMeshVariation = controls.value("globalMeshVariation").toInt(st.globalMeshVariation);
+    st.globalMeshGrayMin = controls.value("globalMeshGrayMin").toInt(st.globalMeshGrayMin);
+    st.globalMeshGrayMax = controls.value("globalMeshGrayMax").toInt(st.globalMeshGrayMax);
+    st.bareSubstrateEnable = controls.value("bareSubstrateEnable").toBool(st.bareSubstrateEnable);
+    st.bareSubstrateGrayMode = controls.value("bareSubstrateGrayMode").toBool(st.bareSubstrateGrayMode);
+    st.bareSubstrateGrayA = controls.value("bareSubstrateGrayA").toInt(st.bareSubstrateGrayA);
+    st.bareSubstrateGrayB = controls.value("bareSubstrateGrayB").toInt(st.bareSubstrateGrayB);
+    st.bareSubstrateColorSimilarity = controls.value("bareSubstrateColorSimilarity").toInt(st.bareSubstrateColorSimilarity);
+    st.edgeEnable = legacySmooth || controls.value("edgeEnable").toBool(st.edgeEnable);
+    if (controls.contains("edgeMode")) {
+        st.edgeStroke = (controls.value("edgeMode").toString(QStringLiteral("stroke")) == QStringLiteral("stroke"));
+    }
+    st.edgeThreshMin = controls.value("edgeThreshMin").toInt(st.edgeThreshMin);
+    st.edgeThreshMax = controls.value("edgeThreshMax").toInt(st.edgeThreshMax);
+    st.autoInvert = controls.value("autoInvert").toInt(st.autoInvert);
+    st.useMetalEdge = controls.value("useMetalEdge").toBool(st.useMetalEdge);
+    st.exposeMetalEdge = controls.value("exposeMetalEdge").toBool(st.exposeMetalEdge);
+    st.edgeWidth = controls.value("edgeWidth").toInt(st.edgeWidth);
+    return st;
+}
+
+void MainWindow::saveActiveSideFromUI() {
+    SideDocument& side = m_sides[activeSideIndex()];
+    side.origin = m_origin;
+    side.tempImagePath = m_tempImagePath;
+    side.tempImageMTimeMs = m_tempImageMTimeMs;
+    side.tempImageSize = m_tempImageSize;
+    side.controls = readSideControlsFromUI();
+    side.regions = m_regions;
+    side.previewZoom = m_previewZoom;
+    side.previewPan = m_previewPan;
+    side.previewComposite = m_previewComposite;
+    side.previewLayers = m_previewLayers;
+    side.exportLayers = m_layers;
+    side.fullResolutionGeneration = m_fullResolutionGeneration;
+    side.enigPixels = m_enigPixels;
+    side.enigTotalPixels = m_enigTotalPixels;
+    side.enigAuthoritative = m_enigAuthoritative;
+}
+
+void MainWindow::loadActiveSideToUI() {
+    const SideDocument& side = m_sides[activeSideIndex()];
+    m_origin = side.origin;
+    updatePreviewEmptyState();
+    processedOrigin = m_origin;
+    m_cachedRenderOrigin = QImage();
+    m_cachedRenderOriginSourceKey = 0;
+    m_tempImagePath = side.tempImagePath;
+    m_tempImageMTimeMs = side.tempImageMTimeMs;
+    m_tempImageSize = side.tempImageSize;
+    m_regions = side.regions;
+    m_regions.invalidateMasks();
+    m_previewZoom = side.previewZoom;
+    m_previewPan = side.previewPan;
+    m_previewComposite = side.previewComposite;
+    m_previewLayers = side.previewLayers;
+    m_layers = side.exportLayers;
+    m_fullResolutionGeneration = side.fullResolutionGeneration;
+    m_enigPixels = side.enigPixels;
+    m_enigTotalPixels = side.enigTotalPixels;
+    m_enigAuthoritative = side.enigAuthoritative;
+
+    applySideControlsToUI(side.controls);
+
+    if (m_enigRatioLabel) {
+        if (m_enigTotalPixels > 0) {
+            const double ratio = 100.0 * double(m_enigPixels) / double(m_enigTotalPixels);
+            m_enigRatioLabel->setText(AppLang::tr("沉金比例为：%1%", "ENIG Ratio: %1%").arg(ratio, 0, 'f', 2));
+        } else {
+            m_enigRatioLabel->setText(AppLang::tr("沉金比例为：--", "ENIG Ratio: --"));
+        }
+    }
+}
+
+void MainWindow::updateLayerPanelTitles() {
+    const bool doubleSided = isDoubleSidedMode();
+    const bool editingBack = doubleSided && (m_previewSide == BoardSide::Back);
+    const bool colorSilk = isColorSilkMode();
+
+    if (editingBack) {
+        m_layerPreviewKeys[l_copper] = QStringLiteral("Bottom_Copper");
+        m_layerPreviewKeys[l_mask] = QStringLiteral("Bottom_Mask");
+        m_layerPreviewKeys[l_silk] = QStringLiteral("Bottom_Silk");
+        m_layerPreviewKeys[l_bottom] = QStringLiteral("Bottom_Mask");
+        if (m_layerTitleLabels[0]) m_layerTitleLabels[0]->setText(AppLang::tr("Bottom Copper (底层线路)", "Bottom Copper"));
+        if (m_layerTitleLabels[1]) m_layerTitleLabels[1]->setText(AppLang::tr("Bottom Mask (底层阻焊)", "Bottom Mask"));
+        if (m_layerTitleLabels[2]) {
+            m_layerTitleLabels[2]->setText(colorSilk
+                ? AppLang::tr("Bottom Silk (底层彩色丝印)", "Bottom Silk (Color)")
+                : AppLang::tr("Bottom Silk (底层丝印)", "Bottom Silk"));
+        }
+        if (m_layerTitleLabels[3]) m_layerTitleLabels[3]->setText(AppLang::tr("Bottom Mask (透光)", "Bottom Mask"));
+    } else {
+        m_layerPreviewKeys[l_copper] = QStringLiteral("Top_Copper");
+        m_layerPreviewKeys[l_mask] = QStringLiteral("Top_Mask");
+        m_layerPreviewKeys[l_silk] = QStringLiteral("Top_Silk");
+        m_layerPreviewKeys[l_bottom] = QStringLiteral("Bottom_Mask");
+        if (m_layerTitleLabels[0]) m_layerTitleLabels[0]->setText(AppLang::tr("Top Copper (线路)", "Top Copper"));
+        if (m_layerTitleLabels[1]) m_layerTitleLabels[1]->setText(AppLang::tr("Top Mask (阻焊)", "Top Mask"));
+        if (m_layerTitleLabels[2]) {
+            m_layerTitleLabels[2]->setText(colorSilk
+                ? AppLang::tr("Top Silk (彩色丝印)", "Top Silk (Color)")
+                : AppLang::tr("Top Silk (丝印)", "Top Silk"));
+        }
+        if (m_layerTitleLabels[3]) m_layerTitleLabels[3]->setText(AppLang::tr("Bottom Mask (透光)", "Bottom Mask"));
+    }
+
+    if (m_layerTitleLabels[3]) m_layerTitleLabels[3]->setVisible(!doubleSided);
+    if (l_bottom) l_bottom->setVisible(!doubleSided);
+}
+
+void MainWindow::updatePreviewHeaderUi() {
+    if (m_btnPreview2D) { QSignalBlocker b(m_btnPreview2D); m_btnPreview2D->setChecked(m_previewMode == PreviewMode::Mode2D); }
+    if (m_btnPreview3D) { QSignalBlocker b(m_btnPreview3D); m_btnPreview3D->setChecked(m_previewMode == PreviewMode::Mode3D); }
+    if (m_btnSideFront) { QSignalBlocker b(m_btnSideFront); m_btnSideFront->setChecked(m_previewSide == BoardSide::Front); }
+    if (m_btnSideBack)  { QSignalBlocker b(m_btnSideBack);  m_btnSideBack->setChecked(m_previewSide == BoardSide::Back); }
+    if (m_btn3DReset)    m_btn3DReset->setVisible(m_previewMode == PreviewMode::Mode3D);
+    if (m_btn3DLighting) m_btn3DLighting->setVisible(m_previewMode == PreviewMode::Mode3D);
+
+    if (m_activeSideBadgeLabel) {
+        const QString artStr = isDoubleSidedMode()
+            ? AppLang::tr("双面艺术画", "Double-Sided")
+            : AppLang::tr("透光艺术画", "Backlit");
+        const QString silkStr = isColorSilkMode()
+            ? AppLang::tr("彩色丝印", "Color Silk")
+            : AppLang::tr("普通丝印", "Normal Silk");
+        const QString sideStr = (m_previewSide == BoardSide::Back)
+            ? AppLang::tr("背面", "Back")
+            : AppLang::tr("正面", "Front");
+        m_activeSideBadgeLabel->setText(QStringLiteral("%1 · %2 · %3").arg(artStr, silkStr, sideStr));
+    }
+
+    if (m_previewHintLabel) {
+        if (m_previewMode == PreviewMode::Mode3D) {
+            m_previewHintLabel->setText(AppLang::tr(
+                "<b>【3D 预览】左键旋转板体，右键/中键平移，滚轮缩放（可放大查看 35μm 铜厚微起伏），Shift+左键调光源，双击重置</b>",
+                "<b>[3D Preview] Left drag: orbit, Right/Middle drag: pan, Wheel: zoom (macro zoom for 35um copper relief), Shift+Left: light, Double-click: reset</b>"));
+        } else if (isDoubleSidedMode()) {
+            m_previewHintLabel->setText(m_previewSide == BoardSide::Back
+                ? AppLang::tr("<b>【2D 背面编辑】滚轮缩放，中键/右键平移；当前参数与选区独立作用于背面</b>",
+                              "<b>[2D Back Edit] Wheel: zoom, Middle/Right drag: pan; parameters & regions apply independently to Back</b>")
+                : AppLang::tr("<b>【2D 正面编辑】滚轮缩放，中键/右键平移；当前参数与选区独立作用于正面</b>",
+                              "<b>[2D Front Edit] Wheel: zoom, Middle/Right drag: pan; parameters & regions apply independently to Front</b>"));
+        } else if (m_previewSide == BoardSide::Back) {
+            m_previewHintLabel->setText(AppLang::tr(
+                "<b>【2D 背面预览】滚轮缩放，中键/右键平移（显示透光板背面阻焊开窗与灯条；切回正面可布灯与编辑选区）</b>",
+                "<b>[2D Back Preview] Wheel: zoom, Middle/Right drag: pan (shows backlit bottom mask openings & LEDs; switch to Front to edit)</b>"));
+        } else {
+            m_previewHintLabel->setText(AppLang::tr(
+                "<b>【预览区】滚轮缩放，中键/右键平移；区域编辑关闭时左键布灯</b>",
+                "<b>[Preview] Wheel: zoom, Middle/Right drag: pan, Left click (regions off): place LED</b>"));
+        }
+    }
+}
+
+void MainWindow::updateModeUIState() {
+    const bool colorSilk = isColorSilkMode();
+    const bool doubleSided = isDoubleSidedMode();
+    const bool starterLocked = isTutorialBasicModeLocked();
+
+    if (combo_artMode) {
+        QSignalBlocker b(combo_artMode);
+        combo_artMode->setCurrentIndex(doubleSided ? 1 : 0);
+        combo_artMode->setEnabled(!starterLocked);
+        combo_artMode->setToolTip(starterLocked
+            ? AppLang::tr("首次新手教程期间已锁定「透光艺术画」，完成或跳过教程后解锁",
+                          "Locked to Backlit Art during first-run tutorial; unlocks when finished or skipped")
+            : QString());
+    }
+    if (combo_silkMode) {
+        QSignalBlocker b(combo_silkMode);
+        combo_silkMode->setCurrentIndex(colorSilk ? 1 : 0);
+        combo_silkMode->setEnabled(!starterLocked);
+        combo_silkMode->setToolTip(starterLocked
+            ? AppLang::tr("首次新手教程期间已锁定「普通丝印」，完成或跳过教程后解锁",
+                          "Locked to Normal Silkscreen during first-run tutorial; unlocks when finished or skipped")
+            : QString());
+    }
+    if (m_btnReplaceBackImage) {
+        m_btnReplaceBackImage->setVisible(doubleSided);
+    }
+
+    // 彩色丝印：锁定沉金工艺，禁用全部丝印相关控件
+    if (combo_surfaceFinish) {
+        if (colorSilk) {
+            QSignalBlocker b(combo_surfaceFinish);
+            combo_surfaceFinish->setCurrentIndex(0); // 沉金 (金黄色)
+            combo_surfaceFinish->setEnabled(false);
+            combo_surfaceFinish->setToolTip(AppLang::tr("彩色丝印模式已锁定沉金工艺", "ENIG surface finish is locked in Color Silkscreen mode"));
+        } else {
+            combo_surfaceFinish->setEnabled(true);
+            combo_surfaceFinish->setToolTip(QString());
+        }
+    }
+    if (m_enigRatioLabel) {
+        m_enigRatioLabel->setVisible(currentSurfaceFinishKey().contains(QStringLiteral("沉金")));
+    }
+
+    if (s_silk) {
+        s_silk->setEnabled(!colorSilk);
+        if (QLabel* lbl = s_silk->property("valueLabel").value<QLabel*>()) {
+            lbl->setEnabled(!colorSilk);
+        }
+    }
+
+    if (m_groupGlobalMesh) {
+        m_groupGlobalMesh->setEnabled(!colorSilk);
+        QWidget *meshContent = m_collapsibleGroups.value(m_groupGlobalMesh, nullptr);
+        if (colorSilk) {
+            m_groupGlobalMesh->setToolTip(AppLang::tr("彩色丝印模式下网孔灰度丝印已禁用", "Halftone silkscreen is disabled in Color Silkscreen mode"));
+            if (meshContent && !meshContent->isHidden()) {
+                meshContent->setMaximumHeight(0);
+                meshContent->hide();
+            }
+        } else {
+            m_groupGlobalMesh->setToolTip(QString());
+            if (meshContent && check_globalMesh && check_globalMesh->isChecked() && meshContent->isHidden()) {
+                meshContent->setMaximumHeight(QWIDGETSIZE_MAX);
+                meshContent->show();
+            }
+        }
+    }
+
+    if (m_groupBareSubstrate) {
+        m_groupBareSubstrate->setEnabled(true);
+        m_groupBareSubstrate->setToolTip(colorSilk
+            ? AppLang::tr("彩色丝印模式下通常不建议大面积裸露基材；如特殊工艺需要露出 FR-4 基材，展开即可启用并在 2D/3D 与导出中生效。",
+                          "Bare FR-4 is usually uncommon with Color Silkscreen, but remains fully available here for special designs (renders in 2D/3D and exports transparent silkscreen).")
+            : QString());
+    }
+
+    if (m_colorSilkEdgeHintLabel) {
+        m_colorSilkEdgeHintLabel->setVisible(colorSilk);
+    }
+    if (s_autoInvert) {
+        const bool useMetal = check_useMetalEdge && check_useMetalEdge->isChecked();
+        s_autoInvert->setEnabled(!colorSilk && !useMetal);
+        if (QLabel* lbl = s_autoInvert->property("valueLabel").value<QLabel*>()) {
+            lbl->setEnabled(!colorSilk && !useMetal);
+        }
+    }
+
+    // 双面艺术画：禁用并隐藏透光阈值与灯光分组
+    if (s_trans) {
+        s_trans->setVisible(!doubleSided);
+        s_trans->setEnabled(!doubleSided);
+        if (QLabel* lbl = s_trans->property("valueLabel").value<QLabel*>()) {
+            lbl->setVisible(!doubleSided);
+            lbl->setEnabled(!doubleSided);
+        }
+    }
+    if (m_groupLight) {
+        m_groupLight->setVisible(!doubleSided);
+        if (doubleSided) {
+            m_isPlacing = false;
+        }
+    }
+
+    // 更新基础参数分组标题以提示当前编辑的是正面还是背面
+    if (m_groupBasic) {
+        if (doubleSided) {
+            m_groupBasic->setTitle(m_previewSide == BoardSide::Back
+                ? AppLang::tr("基础参数：背面（独立）", "Basic Parameters: Back (Independent)")
+                : AppLang::tr("基础参数：正面（独立）", "Basic Parameters: Front (Independent)"));
+        } else {
+            m_groupBasic->setTitle(AppLang::tr("基础参数：全局", "Basic Parameters: Global"));
+        }
+    }
+
+    updateLayerPanelTitles();
+    updatePreviewHeaderUi();
+}
+
+void MainWindow::setArtMode(ArtMode mode, bool interactivePrompt) {
+    if (isTutorialBasicModeLocked() && mode != ArtMode::Backlit) {
+        updateModeUIState();
+        return;
+    }
+    if (mode == m_artMode) {
+        updateModeUIState();
+        return;
+    }
+
+    cancelRegionGesture();
+    m_isPlacing = false;
+
+    if (mode == ArtMode::DoubleSided) {
+        saveActiveSideFromUI();
+        if (!m_sides[0].origin.isNull() && m_sides[1].origin.isNull()) {
+            bool backReady = false;
+            if (interactivePrompt) {
+                const QString backPath = QFileDialog::getOpenFileName(
+                    this,
+                    AppLang::tr("选择背面图片（双面艺术画）", "Select Back Image (Double-Sided Art)"),
+                    "",
+                    "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
+                if (!backPath.isEmpty()) {
+                    backReady = loadBackImageFromPath(backPath, false, false);
+                } else {
+                    const auto ret = QMessageBox::question(
+                        this,
+                        AppLang::tr("未选择背面图片", "No Back Image Selected"),
+                        AppLang::tr("是否将当前正面图片复制为初始背面图片？\n选择“否”将保持透光艺术画模式。",
+                                    "Use the current Front image as the initial Back image?\nChoose 'No' to stay in Backlit Art mode."),
+                        QMessageBox::Yes | QMessageBox::No,
+                        QMessageBox::Yes);
+                    if (ret != QMessageBox::Yes) {
+                        QSignalBlocker b(combo_artMode);
+                        if (combo_artMode) combo_artMode->setCurrentIndex(0);
+                        return;
+                    }
+                }
+            }
+            if (!backReady) {
+                // 复制正面图作为初始背面图并落盘到 temp/source_back.png
+                initTempWorkspace();
+                m_sides[1].origin = m_sides[0].origin.copy();
+                m_sides[1].regions.clear(m_sides[1].origin.size());
+                const QString backTemp = QDir(m_tempDirPath).filePath(QStringLiteral("source_back.png"));
+                if (m_sides[1].origin.save(backTemp, "PNG")) {
+                    m_sides[1].tempImagePath = backTemp;
+                    m_sides[1].tempImageMTimeMs = fileStampMs(QFileInfo(backTemp));
+                    m_sides[1].tempImageSize = QFileInfo(backTemp).size();
+                }
+            }
+        }
+        m_artMode = ArtMode::DoubleSided;
+        m_previewSide = BoardSide::Front;
+        loadActiveSideToUI();
+        updateModeUIState();
+        refreshRegionUI();
+        if (!m_origin.isNull()) {
+            renderBothSidesIfSharedChanged();
+        } else {
+            syncArgsToJson();
+        }
+    } else {
+        // DoubleSided -> Backlit：先保存当前面，切回正面
+        saveActiveSideFromUI();
+        m_artMode = ArtMode::Backlit;
+        m_previewSide = BoardSide::Front;
+        loadActiveSideToUI();
+        updateModeUIState();
+        refreshRegionUI();
+        if (!m_origin.isNull()) {
+            updateProcess();
+        } else {
+            syncArgsToJson();
+        }
+    }
+}
+
+void MainWindow::setSilkMode(SilkMode mode) {
+    if (isTutorialBasicModeLocked() && mode != SilkMode::Normal) {
+        updateModeUIState();
+        return;
+    }
+    if (mode == m_silkMode) {
+        updateModeUIState();
+        return;
+    }
+
+    if (mode == SilkMode::Color) {
+        if (combo_surfaceFinish) m_savedNormalFinishIndex = combo_surfaceFinish->currentIndex();
+        m_silkMode = SilkMode::Color;
+    } else {
+        m_silkMode = SilkMode::Normal;
+        if (combo_surfaceFinish && m_savedNormalFinishIndex >= 0 && m_savedNormalFinishIndex < combo_surfaceFinish->count()) {
+            QSignalBlocker b(combo_surfaceFinish);
+            combo_surfaceFinish->setCurrentIndex(m_savedNormalFinishIndex);
+        }
+    }
+
+    updateModeUIState();
+    refreshRegionUI();
+    if (!m_origin.isNull()) {
+        renderBothSidesIfSharedChanged();
+    } else {
+        syncArgsToJson();
+    }
+}
+
+void MainWindow::updatePreviewEmptyState() {
+    if (!m_previewStack) return;
+    const bool hasAnyImage = !m_origin.isNull()
+        || (m_previewMode == PreviewMode::Mode3D && (!m_sides[0].origin.isNull() || !m_sides[1].origin.isNull()));
+    if (!hasAnyImage) {
+        if (m_emptyPreviewPage) {
+            m_previewStack->setCurrentWidget(m_emptyPreviewPage);
+        }
+        return;
+    }
+    m_previewStack->setCurrentIndex(m_previewMode == PreviewMode::Mode3D ? 1 : 0);
+}
+
+void MainWindow::setPreviewMode(PreviewMode mode) {
+    m_previewMode = mode;
+    updatePreviewEmptyState();
+    updatePreviewHeaderUi();
+
+    if (mode == PreviewMode::Mode3D) {
+        cancelRegionGesture();
+        m_isPlacing = false;
+        if (!m_origin.isNull()) {
+            renderInactiveSideIfNeeded();
+            if (m_3dDirty || (m_pcb3dWidget && !m_pcb3dWidget->hasBoard())) {
+                sync3DPreview(true);
+            }
+        }
+    } else {
+        const QImage disp = current2DDisplayComposite();
+        if (!disp.isNull()) {
+            updateCompositePreview(disp);
+        }
+    }
+}
+
+void MainWindow::setPreviewSide(BoardSide side) {
+    const bool sideChanged = (side != m_previewSide);
+
+    if (isDoubleSidedMode()) {
+        if (sideChanged) {
+            cancelRegionGesture();
+            m_sliderBefore.reset();
+            m_historySlider.clear();
+            saveActiveSideFromUI();
+            m_previewSide = side;
+            loadActiveSideToUI();
+            updateModeUIState();
+            refreshRegionUI();
+
+            if (!m_origin.isNull()) {
+                SideDocument& cur = m_sides[activeSideIndex()];
+                if (cur.previewComposite.isNull() || cur.rawCopper.isNull()) {
+                    updateProcess();
+                } else {
+                    m_previewComposite = cur.previewComposite;
+                    m_previewLayers = cur.previewLayers;
+                    if (m_previewMode == PreviewMode::Mode2D) {
+                        updateCompositePreview(current2DDisplayComposite());
+                    }
+                    const QString kCopper = m_layerPreviewKeys.value(l_copper);
+                    const QString kMask   = m_layerPreviewKeys.value(l_mask);
+                    const QString kSilk   = m_layerPreviewKeys.value(l_silk);
+                    if (m_previewLayers.contains(kCopper)) updateLayerPreview(l_copper, m_previewLayers[kCopper], m_layerPreviewStates[l_copper]);
+                    if (m_previewLayers.contains(kMask))   updateLayerPreview(l_mask,   m_previewLayers[kMask],   m_layerPreviewStates[l_mask]);
+                    if (m_previewLayers.contains(kSilk))   updateLayerPreview(l_silk,   m_previewLayers[kSilk],   m_layerPreviewStates[l_silk]);
+                }
+            }
+        } else {
+            updatePreviewHeaderUi();
+        }
+        if (m_previewMode == PreviewMode::Mode3D && m_pcb3dWidget) {
+            if (side == BoardSide::Front) m_pcb3dWidget->animateToFront();
+            else m_pcb3dWidget->animateToBack();
+        }
+    } else {
+        // 透光艺术画模式：参数始终编辑正面，但 2D 可切换预览正面或背面，3D 可旋转到正面或背面
+        m_previewSide = side;
+        updatePreviewHeaderUi();
+        if (m_previewMode == PreviewMode::Mode2D) {
+            if (side == BoardSide::Back) {
+                cancelRegionGesture();
+                m_isPlacing = false;
+            }
+            const QImage disp = current2DDisplayComposite();
+            if (!disp.isNull()) {
+                updateCompositePreview(disp);
+            }
+        } else if (m_pcb3dWidget) {
+            if (side == BoardSide::Front) m_pcb3dWidget->animateToFront();
+            else m_pcb3dWidget->animateToBack();
+        }
+    }
+    if (m_tutorial && m_tutorial->isActive()) {
+        if (side == BoardSide::Back && m_tutorial->currentStepId() == QStringLiteral("backlit_trans")) {
+            m_tut.visitedBackForTrans = true;
+        }
+        m_tutorial->refreshGeometryAndStatus();
+    }
+}
+
+void MainWindow::renderInactiveSideIfNeeded() {
+    if (!isDoubleSidedMode()) return;
+    const int activeIdx = activeSideIndex();
+    const int otherIdx = 1 - activeIdx;
+    if (m_sides[otherIdx].origin.isNull()) return;
+    if (!m_sides[otherIdx].rawCopper.isNull() && !m_sides[otherIdx].previewComposite.isNull()
+        && m_sides[otherIdx].exportLayers.size() >= 3) {
+        return;
+    }
+
+    saveActiveSideFromUI();
+    const BoardSide savedSide = m_previewSide;
+    const bool prevSuppress = m_suppressPreviewUpdate;
+    const bool prevApplying = m_isApplyingArgs;
+
+    m_suppressPreviewUpdate = true;
+    m_isApplyingArgs = true;
+    m_previewSide = (otherIdx == 1) ? BoardSide::Back : BoardSide::Front;
+    loadActiveSideToUI();
+    renderAtSize(m_origin.size(), m_progressiveRenderController.currentGeneration(), true);
+
+    m_previewSide = savedSide;
+    loadActiveSideToUI();
+    m_isApplyingArgs = prevApplying;
+    m_suppressPreviewUpdate = prevSuppress;
+    updateModeUIState();
+}
+
+void MainWindow::renderBothSidesIfSharedChanged() {
+    if (m_origin.isNull()) {
+        if (!m_isApplyingArgs) syncArgsToJson();
+        return;
+    }
+    if (isDoubleSidedMode() && !m_sides[1 - activeSideIndex()].origin.isNull()) {
+        // 先清空另一面缓存以强制按最新共享工艺（沉金/阻焊色/丝印模式/自定义色值/板框外形）重算
+        const int otherIdx = 1 - activeSideIndex();
+        m_sides[otherIdx].rawCopper = QImage();
+        m_sides[otherIdx].previewComposite = QImage();
+        m_sides[otherIdx].previewComposite3D = QImage();
+        m_sides[otherIdx].exportLayers.clear();
+        renderInactiveSideIfNeeded();
+    }
+    updateProcess();
+}
+
+BoardShapeConfig MainWindow::currentBoardShape() const {
+    BoardShapeConfig cfg;
+    if (s_cornerRadius) cfg.cornerRadiusPct = s_cornerRadius->value();
+    if (check_holeEnable) cfg.holeEnabled = check_holeEnable->isChecked();
+    if (combo_holePreset) cfg.holePreset = combo_holePreset->currentIndex();
+    if (s_holePosX) cfg.holePosXPct = s_holePosX->value();
+    if (s_holePosY) cfg.holePosYPct = s_holePosY->value();
+    if (s_holeDiameter) cfg.holeDiameterPct = s_holeDiameter->value();
+    if (check_holeMetalRing) cfg.holeMetalRing = check_holeMetalRing->isChecked();
+    if (s_holeRingWidth) cfg.holeRingWidthPct = s_holeRingWidth->value();
+    cfg.physicalWidthMm = m_boardPhysicalWidthMm;
+    cfg.physicalHeightMm = m_boardPhysicalHeightMm;
+    cfg.customOutlineNorm = m_boardCustomOutlineNorm;
+    return cfg;
+}
+
+void MainWindow::applyBoardShapeToUI(const BoardShapeConfig& cfg) {
+    auto setSlider = [this](QSlider* s, int value) {
+        if (!s) return;
+        const int clamped = qBound(s->minimum(), value, s->maximum());
+        QSignalBlocker b(s);
+        s->setValue(clamped);
+        updateSliderLabelText(s);
+    };
+    const bool prevApplying = m_isApplyingArgs;
+    m_isApplyingArgs = true;
+
+    m_boardPhysicalWidthMm = cfg.physicalWidthMm;
+    m_boardPhysicalHeightMm = cfg.physicalHeightMm;
+    m_boardCustomOutlineNorm = cfg.customOutlineNorm;
+    setSlider(s_cornerRadius, cfg.cornerRadiusPct);
+    if (check_holeEnable) {
+        QSignalBlocker b(check_holeEnable);
+        check_holeEnable->setChecked(cfg.holeEnabled);
+    }
+    if (combo_holePreset) {
+        QSignalBlocker b(combo_holePreset);
+        combo_holePreset->setCurrentIndex(qBound(0, cfg.holePreset, qMax(0, combo_holePreset->count() - 1)));
+    }
+    setSlider(s_holePosX, cfg.holePosXPct);
+    setSlider(s_holePosY, cfg.holePosYPct);
+    setSlider(s_holeDiameter, cfg.holeDiameterPct);
+    if (check_holeMetalRing) {
+        QSignalBlocker b(check_holeMetalRing);
+        check_holeMetalRing->setChecked(cfg.holeMetalRing);
+    }
+    setSlider(s_holeRingWidth, cfg.holeRingWidthPct);
+    updateBoardShapeControlState();
+
+    m_isApplyingArgs = prevApplying;
+}
+
+void MainWindow::updateBoardShapePresetCoords() {
+    if (!combo_holePreset || combo_holePreset->currentIndex() == BoardShapeConfig::Custom) return;
+    const BoardShapeConfig cfg = currentBoardShape();
+    const QSize refSize = !m_sides[0].origin.isNull()
+        ? m_sides[0].origin.size()
+        : (!m_origin.isNull() ? m_origin.size() : QSize(1000, 1000));
+    int xPct = cfg.holePosXPct;
+    int yPct = cfg.holePosYPct;
+    BoardShape::computePresetHolePercent(cfg, refSize, xPct, yPct);
+    if (s_holePosX) {
+        QSignalBlocker b(s_holePosX);
+        s_holePosX->setValue(xPct);
+        updateSliderLabelText(s_holePosX);
+    }
+    if (s_holePosY) {
+        QSignalBlocker b(s_holePosY);
+        s_holePosY->setValue(yPct);
+        updateSliderLabelText(s_holePosY);
+    }
+}
+
+void MainWindow::updateBoardShapeControlState() {
+    const bool holeOn = check_holeEnable && check_holeEnable->isChecked();
+    const bool ringOn = check_holeMetalRing && check_holeMetalRing->isChecked();
+    if (m_holeDetailWidget) m_holeDetailWidget->setVisible(holeOn);
+    if (s_holeRingWidth) {
+        s_holeRingWidth->setEnabled(holeOn && ringOn);
+        if (QLabel* lbl = s_holeRingWidth->property("valueLabel").value<QLabel*>()) {
+            lbl->setEnabled(holeOn && ringOn);
+        }
+    }
+}
+
+void MainWindow::buildBacklitBackPreview(
+    const QImage& rawBottom,
+    const QImage& rawCopper,
+    const QVector<LEDStrip>& strips,
+    int ledRadVal,
+    bool lightsEnabled,
+    bool show2DOverlay,
+    int ledIntensity,
+    const QString& maskColorName,
+    QImage& outBackComposite2D,
+    QImage& outBackComposite3D,
+    QImage& outFrontEmissive,
+    QImage& outBackEmissive) const
+{
+    if (rawBottom.isNull()) {
+        outBackComposite2D = QImage();
+        outBackComposite3D = QImage();
+        outFrontEmissive = QImage();
+        outBackEmissive = QImage();
+        return;
+    }
+
+    const int w = rawBottom.width();
+    const int h = rawBottom.height();
+    const QColor maskColor = ImageProcessor::getSolderMaskColor(maskColorName);
+    const QColor bareColor = ImageProcessor::getBareSubstrateColor();
+    const bool isWhiteMask = (maskColorName == QStringLiteral("白色"));
+    const QColor pixelBase(40, 35, 25);
+    const int wTop = isWhiteMask ? 250 : 205;
+    const int wBase = 255 - wTop;
+    const QRgb maskClosedRgb = qRgb(
+        (pixelBase.red() * wBase + maskColor.red() * wTop) / 255,
+        (pixelBase.green() * wBase + maskColor.green() * wTop) / 255,
+        (pixelBase.blue() * wBase + maskColor.blue() * wTop) / 255);
+    const QRgb bareRgb = bareColor.rgb();
+
+    QImage backCleanUnmirrored(w, h, QImage::Format_RGB32);
+    for (int y = 0; y < h; ++y) {
+        const QRgb *bLine = reinterpret_cast<const QRgb*>(rawBottom.constScanLine(y));
+        QRgb *dst = reinterpret_cast<QRgb*>(backCleanUnmirrored.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const bool open = (bLine[x] & 0xFFu) > 128u;
+            dst[x] = open ? bareRgb : maskClosedRgb;
+        }
+    }
+
+    QImage back2DUnmirrored = backCleanUnmirrored;
+
+    outFrontEmissive = QImage(w, h, QImage::Format_RGBA8888);
+    outFrontEmissive.fill(Qt::transparent);
+    outBackEmissive = QImage(w, h, QImage::Format_RGBA8888);
+    outBackEmissive.fill(Qt::transparent);
+
+    if (lightsEnabled && !strips.isEmpty() && ledRadVal > 0 && ledIntensity > 0) {
+        QVector<float> aAcc(w * h, 0.0f);
+        QVector<float> rAcc(w * h, 0.0f);
+        QVector<float> gAcc(w * h, 0.0f);
+        QVector<float> bAcc(w * h, 0.0f);
+
+        const float intensityNorm = qBound(0.0f, float(ledIntensity) / 255.0f, 1.0f);
+        const float radF = float(ledRadVal);
+
+        for (const LEDStrip& s : strips) {
+            const int minx = qMax(0, qMin(s.start.x(), s.end.x()) - ledRadVal);
+            const int maxx = qMin(w - 1, qMax(s.start.x(), s.end.x()) + ledRadVal);
+            const int miny = qMax(0, qMin(s.start.y(), s.end.y()) - ledRadVal);
+            const int maxy = qMin(h - 1, qMax(s.start.y(), s.end.y()) + ledRadVal);
+            const float sx = float(s.start.x()), sy = float(s.start.y());
+            const float ex = float(s.end.x()), ey = float(s.end.y());
+            const float cr = float(s.color.red());
+            const float cg = float(s.color.green());
+            const float cb = float(s.color.blue());
+
+            for (int y = miny; y <= maxy; ++y) {
+                const int row = y * w;
+                for (int x = minx; x <= maxx; ++x) {
+                    const float d = LEDLayoutEngine::distanceToSegmentF(float(x), float(y), sx, sy, ex, ey);
+                    if (d >= radF) continue;
+                    const float atten = LEDLayoutEngine::computeBacklightAttenuation(d, radF) * intensityNorm;
+                    if (atten <= 0.004f) continue;
+                    const int idx = row + x;
+                    aAcc[idx] += atten;
+                    rAcc[idx] += cr * atten;
+                    gAcc[idx] += cg * atten;
+                    bAcc[idx] += cb * atten;
+                }
+            }
+        }
+
+        for (int y = 0; y < h; ++y) {
+            QRgb *dstBack2D = reinterpret_cast<QRgb*>(back2DUnmirrored.scanLine(y));
+            const QRgb *bLine = reinterpret_cast<const QRgb*>(rawBottom.constScanLine(y));
+            const QRgb *cLine = rawCopper.isNull() ? nullptr : reinterpret_cast<const QRgb*>(rawCopper.constScanLine(y));
+            uchar *frontEm = outFrontEmissive.scanLine(y);
+            uchar *backEm  = outBackEmissive.scanLine(y);
+            const int row = y * w;
+            for (int x = 0; x < w; ++x) {
+                const int idx = row + x;
+                const float totalW = aAcc[idx];
+                if (totalW <= 0.004f) continue;
+                const float invW = 1.0f / totalW;
+                const int ovR = qBound(0, int(std::round(rAcc[idx] * invW)), 255);
+                const int ovG = qBound(0, int(std::round(gAcc[idx] * invW)), 255);
+                const int ovB = qBound(0, int(std::round(bAcc[idx] * invW)), 255);
+                const float clampedW = qBound(0.0f, totalW, 1.0f);
+
+                const bool bottomOpen = (bLine[x] & 0xFFu) > 128u;
+                const bool copperOn = cLine ? ((cLine[x] & 0xFFu) > 128u) : false;
+
+                // 背面：仅对透光开窗裸露 FR4 给克制通透受光，绝不向不透明阻焊铺雾状光晕
+                if (bottomOpen) {
+                    const int baseR = qRed(dstBack2D[x]);
+                    const int baseG = qGreen(dstBack2D[x]);
+                    const int baseB = qBlue(dstBack2D[x]);
+                    const float bf = clampedW * 0.72f;
+                    dstBack2D[x] = qRgb(
+                        qBound(0, int(std::round(ovR * bf + baseR * (1.0f - bf))), 255),
+                        qBound(0, int(std::round(ovG * bf + baseG * (1.0f - bf))), 255),
+                        qBound(0, int(std::round(ovB * bf + baseB * (1.0f - bf))), 255));
+
+                    const int o = x * 4;
+                    backEm[o + 0] = uchar(ovR);
+                    backEm[o + 1] = uchar(ovG);
+                    backEm[o + 2] = uchar(ovB);
+                    // 3D 背面主要由实体细圆柱灯条本身呈现发光，透光窗仅给极克制的接触透亮（无雾感）
+                    backEm[o + 3] = uchar(qBound(0, int(std::round(clampedW * 110.0f)), 255));
+                }
+
+                // 正面透光：严格仅在“背面开窗 且 正面无铜”的窗口清晰透出背光（零光晕、零发雾）
+                if (bottomOpen && !copperOn) {
+                    const int o = x * 4;
+                    frontEm[o + 0] = uchar(ovR);
+                    frontEm[o + 1] = uchar(ovG);
+                    frontEm[o + 2] = uchar(ovB);
+                    frontEm[o + 3] = uchar(qBound(0, int(std::round(clampedW * 255.0f)), 255));
+                }
+            }
+        }
+
+        // 仅在 2D 背面图绘制细灯条位置标线；3D 背面由真实立体细圆柱灯条几何体呈现，不往贴图上画平面线
+        if (show2DOverlay) {
+            QPainter p(&back2DUnmirrored);
+            p.setRenderHint(QPainter::Antialiasing);
+            const qreal lineW = qBound<qreal>(2.0, double(w) / 360.0, 5.0);
+            const qreal capR = lineW * 0.75;
+            for (const LEDStrip& s : strips) {
+                p.setPen(QPen(QColor(22, 22, 24, 210), lineW + 2.0, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(s.start, s.end);
+                p.setPen(QPen(s.color, lineW, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(s.start, s.end);
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(210, 200, 170, 230));
+                p.drawEllipse(QPointF(s.start), capR, capR);
+                p.drawEllipse(QPointF(s.end), capR, capR);
+            }
+            p.end();
+        }
+    }
+
+    // 翻转成水平镜像，匹配真实翻看 PCB 背面以及 3D 背面视角
+    outBackComposite2D = back2DUnmirrored.mirrored(true, false);
+    outBackComposite3D = backCleanUnmirrored.mirrored(true, false);
+}
+
+void MainWindow::sync3DPreview(bool force) {
+    if (!m_pcb3dWidget) return;
+    if (!force && !m_3dDirty) return;
+
+    const SideDocument& frontDoc = m_sides[0];
+    if (frontDoc.origin.isNull() || frontDoc.previewComposite.isNull()) {
+        m_pcb3dWidget->clearBoard();
+        m_3dDirty = false;
+        return;
+    }
+
+    const QString finishKey = currentSurfaceFinishKey();
+    const Pcb3DPreviewWidget::SurfaceFinish finish =
+        finishKey.contains(QStringLiteral("喷锡")) ? Pcb3DPreviewWidget::SurfaceFinish::HASL
+      : finishKey.contains(QStringLiteral("OSP"))  ? Pcb3DPreviewWidget::SurfaceFinish::OSP
+      : Pcb3DPreviewWidget::SurfaceFinish::ENIG;
+
+    const QString maskColorName = currentMaskColorKey();
+    const QColor maskColor = ImageProcessor::getSolderMaskColor(maskColorName);
+    const QColor metalColor = ImageProcessor::getMetalRenderColor(finishKey);
+    const QColor bareColor = ImageProcessor::getBareSubstrateColor();
+    const bool colorSilk = isColorSilkMode();
+
+    Pcb3DPreviewWidget::FaceInput frontIn;
+    frontIn.valid = true;
+    frontIn.albedo = !frontDoc.previewComposite3D.isNull() ? frontDoc.previewComposite3D : frontDoc.previewComposite;
+    frontIn.copperMask = frontDoc.rawCopper;
+    frontIn.maskOpenMask = frontDoc.rawMask;
+    frontIn.silkMask = frontDoc.rawSilk;
+    frontIn.emissiveGlow = isDoubleSidedMode() ? QImage() : frontDoc.ledGlowMap;
+    frontIn.colorSilk = colorSilk;
+    frontIn.isBacklitBack = false;
+    frontIn.mirrorU = false;
+
+    Pcb3DPreviewWidget::FaceInput backIn;
+    if (isDoubleSidedMode() && !m_sides[1].previewComposite.isNull()) {
+        const SideDocument& backDoc = m_sides[1];
+        backIn.valid = true;
+        backIn.albedo = !backDoc.previewComposite3D.isNull() ? backDoc.previewComposite3D : backDoc.previewComposite;
+        backIn.copperMask = backDoc.rawCopper;
+        backIn.maskOpenMask = backDoc.rawMask;
+        backIn.silkMask = backDoc.rawSilk;
+        backIn.colorSilk = colorSilk;
+        backIn.isBacklitBack = false;
+        backIn.mirrorU = false; // 双面艺术画背面在 3D 翻到背面时正向阅读
+    } else if (!m_backlitBackPreview.isNull()) {
+        backIn.valid = true;
+        // m_backlitBackPreview 已镜像用于 2D 翻看；传给 3D 时直接使用（mirrorU=false）即可与正面透光窗 1:1 正对！
+        backIn.albedo = !m_backlitBackPreview3D.isNull() ? m_backlitBackPreview3D : m_backlitBackPreview;
+        backIn.maskOpenMask = frontDoc.rawBottom.mirrored(true, false);
+        backIn.emissiveGlow = m_backlitBackEmissive.isNull() ? QImage() : m_backlitBackEmissive.mirrored(true, false);
+        backIn.colorSilk = false;
+        backIn.isBacklitBack = true;
+        backIn.mirrorU = false;
+    }
+
+    m_pcb3dWidget->setBoardData(frontIn, backIn, finish, maskColor, metalColor, bareColor, m_previewSmooth, currentBoardShape());
+
+    // 透光艺术画模式且开启灯光时，把背面实体细圆柱灯条传给 3D 渲染器
+    QVector<Pcb3DPreviewWidget::LedStrip3D> strips3d;
+    const bool show3DLeds = !isDoubleSidedMode()
+        && check_lightEnable && check_lightEnable->isChecked()
+        && !m_ledStrips.isEmpty()
+        && !frontDoc.origin.isNull();
+    if (show3DLeds) {
+        const double invW = 1.0 / double(qMax(1, frontDoc.origin.width()));
+        const double invH = 1.0 / double(qMax(1, frontDoc.origin.height()));
+        strips3d.reserve(m_ledStrips.size());
+        for (const LEDStrip& s : m_ledStrips) {
+            Pcb3DPreviewWidget::LedStrip3D s3;
+            s3.startNorm = QPointF((double(s.start.x()) + 0.5) * invW, (double(s.start.y()) + 0.5) * invH);
+            s3.endNorm   = QPointF((double(s.end.x())   + 0.5) * invW, (double(s.end.y())   + 0.5) * invH);
+            s3.color     = s.color;
+            strips3d.append(s3);
+        }
+    }
+    m_pcb3dWidget->setBackLedStrips(strips3d);
+    m_3dDirty = false;
 }
 
 void MainWindow::updateProcess() {
@@ -1603,6 +3849,11 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
         static_cast<qreal>(renderOrigin.height()) / m_origin.height());
 
     // 获取参数
+    const bool colorSilk = isColorSilkMode();
+    const bool doubleSided = isDoubleSidedMode();
+    const int sideIdx = activeSideIndex();
+    const bool isBackSide = doubleSided && (sideIdx == 1);
+
     QString maskColorName = currentMaskColorKey();
     QString finishType = currentSurfaceFinishKey();
     bool isWhiteMask = (maskColorName == "白色");
@@ -1616,12 +3867,17 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
     const QColor metalEdgeColor = m_imageProcessor.getMetalRenderColor(finishType);
 
     int goldThresh = s_gold->value();
-    int silkThresh = s_silk->value();
+    // 彩色丝印模式下禁用所有丝印阈值判定，确保非金属区域不走单色丝印通道，且保留敷铜层较深判定（供 3D 35μm 铜厚微起伏）
+    int silkThresh = colorSilk ? Regions::SilkDisableThreshold : s_silk->value();
     int transThresh = s_trans->value();
-    const int radVal = qMax(1, qRound(s_ledRad->value() * renderScale));
-    // 灯光开关只影响预览合成图，不改变生产层内容。
-    const bool showOverlay = check_lightEnable
-        && check_lightEnable->isChecked()
+    // 对高分辨率源图按短边做温和比例适配，确保同一散射半径在不同分辨率下透光范围一致
+    const double resRadScale = qMax(1.0, double(qMin(m_origin.width(), m_origin.height())) / 720.0);
+    const int radVal = qMax(1, qRound(s_ledRad->value() * resRadScale * renderScale));
+    // 灯光开关仅在透光艺术画模式生效，双面艺术画不使用透光与灯光
+    const bool lightsEnabled = !doubleSided
+        && check_lightEnable
+        && check_lightEnable->isChecked();
+    const bool showOverlay = lightsEnabled
         && check_showLEDOverlay
         && check_showLEDOverlay->isChecked();
 
@@ -1629,12 +3885,14 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
     QImage imgCopper, imgMask, imgSilk, imgBottom, imgComp;
 
     Regions::RenderContext regionContext;
-    const Regions::Parameters globals = globalRegionParameters();
+    Regions::Parameters globals = globalRegionParameters();
+    if (colorSilk) globals[Regions::Silk] = Regions::SilkDisableThreshold;
     Regions::Mesh globalMeshSettings = globalMesh();
+    if (colorSilk) globalMeshSettings.enabled = false;
     // 全局网点让整张图都走区域通道（区域网点仍可在自己范围内覆盖）。
     const bool hasEdgeOverrides = std::any_of(m_regions.items.cbegin(), m_regions.items.cend(),
         [](const Regions::Region& region) { return region.edge.overrideGlobal || region.edge.excludeStroke; });
-    const bool regional = m_regions.hasOffsets() || m_regions.hasMesh() || globalMeshSettings.enabled;
+    const bool regional = m_regions.hasOffsets() || (!colorSilk && (m_regions.hasMesh() || globalMeshSettings.enabled));
     const bool owned = regional || hasEdgeOverrides;
     regionContext.edges.insert(0, globalEdge);
     regionContext.parameters.insert(0, globals);
@@ -1642,9 +3900,12 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
         regionContext.owners = m_regions.owners(renderOrigin.size());
         regionContext.revision = m_regions.revision;
         for (const Regions::Region& region : m_regions.items) {
-            regionContext.parameters.insert(region.id, Regions::effective(globals, region));
+            Regions::Parameters eff = Regions::effective(globals, region);
+            if (colorSilk) eff[Regions::Silk] = Regions::SilkDisableThreshold;
+            regionContext.parameters.insert(region.id, eff);
             regionContext.edges.insert(region.id, region.edge.resolvedAgainst(globalEdge));
             Regions::Mesh scaledMesh = region.mesh.resolvedAgainst(globalMeshSettings);
+            if (colorSilk) scaledMesh.enabled = false;
             if (scaledMesh.enabled) scaledMesh.pitch = qMax(2, qRound(scaledMesh.pitch * renderScale));
             regionContext.meshes.insert(region.id, scaledMesh);
         }
@@ -1696,6 +3957,8 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
         const quint32* owners = regionContext.owners.constData();
         for (auto group = groups.cbegin(); group != groups.cend(); ++group) {
             const auto [minimum, maximum, mode, useMetal, width, exposeMetal] = group.key();
+            // 彩色丝印模式下，所有涉及丝印的操作均失效（非金属边缘即丝印描边/增强，直接跳过）
+            if (colorSilk && !useMetal) continue;
             const auto edgeMode = mode == 0 ? EdgeSharpener::OperationMode::StrokeCanny : EdgeSharpener::OperationMode::EdgeEnhance;
             QImage edgeMask = m_edgeSharpener.buildEdgeMaskForImage(renderOrigin, edgeMode, minimum, maximum,
                 m_edgePrefilterEnabled, m_edgePrefilterKernelSize, m_edgePrefilterSigma);
@@ -1857,9 +4120,9 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
     }
 
     // 网点系统在边缘操作（金属勾线）、曲线边缘、细碎小点清理之后统一执行：
-    // 1. 严格跳过所有裸露金属（基础沉金 + 金属勾线 + 平滑后金属线）与裸露基材，绝不产生金属色网点；
-    // 2. 避免曲线平滑与细碎小点把网点融进金属勾线或误清除网点。
-    if (globalMeshSettings.enabled || m_regions.hasMesh()) {
+    // 1. 彩色丝印模式下跳过全部网点渲染；
+    // 2. 严格跳过所有裸露金属（基础沉金 + 金属勾线 + 平滑后金属线）与裸露基材，绝不产生金属色网点。
+    if (!colorSilk && (globalMeshSettings.enabled || m_regions.hasMesh())) {
         m_imageProcessor.applyHalftone(
             renderOrigin,
             maskColorName,
@@ -1873,33 +4136,98 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             imgComp);
     }
 
+    // 彩色丝印后处理：
+    // - 丝印层直接使用导入的原图（全彩 RGB，不做黑白化或反色）；
+    // - 合成预览中，沉金露铜区域（含裸露金属勾线）显示金属金色；
+    // - 若用户显式启用了「裸露基材绑定」（!copper && maskOpen），在 2D/3D 预览中呈现真实裸露 FR-4 基材，并将彩色丝印对应像素置透明；
+    // - 其余区域直接显示原图色彩，且 imgCopper 中的阻焊下敷铜仍传递给 3D 预览生成 35μm 铜厚微起伏。
+    if (colorSilk) {
+        imgSilk = renderOrigin.format() == QImage::Format_ARGB32
+            ? renderOrigin
+            : renderOrigin.convertToFormat(QImage::Format_ARGB32);
+        const QRgb metalRgb = metalEdgeColor.rgb();
+        const QRgb bareRgb  = ImageProcessor::getCustomBareSubstrateColor().rgb();
+        const int cw = qMin(imgComp.width(), renderOrigin.width());
+        const int ch = qMin(imgComp.height(), renderOrigin.height());
+        for (int y = 0; y < ch; ++y) {
+            const QRgb* lineCopper = reinterpret_cast<const QRgb*>(imgCopper.constScanLine(y));
+            const QRgb* lineMask   = reinterpret_cast<const QRgb*>(imgMask.constScanLine(y));
+            const QRgb* lineSrc    = reinterpret_cast<const QRgb*>(renderOrigin.constScanLine(y));
+            QRgb* lineSilk         = reinterpret_cast<QRgb*>(imgSilk.scanLine(y));
+            QRgb* lineComp         = reinterpret_cast<QRgb*>(imgComp.scanLine(y));
+            for (int x = 0; x < cw; ++x) {
+                const bool cOn = (lineCopper[x] & 0xFFu) > 128u;
+                const bool mOn = (lineMask[x] & 0xFFu) > 128u;
+                if (cOn && mOn) {
+                    lineComp[x] = metalRgb;
+                } else if (!cOn && mOn) {
+                    lineComp[x] = bareRgb;
+                    lineSilk[x] = 0x00000000u; // 裸露基材区不覆盖彩色丝印油墨
+                } else {
+                    lineComp[x] = lineSrc[x];
+                }
+            }
+        }
+    }
+
+    // 板框外形裁剪（圆角 + 钥匙链贯通孔 + 可选金属包边环）：
+    // - 2D 合成图与四层生产图按实际外形裁剪（双面背面自动水平镜像对齐正面开孔）；
+    // - 3D 专用贴图不向板外/孔内填暗色背景，避免 GL_LINEAR 在圆角与孔边采样产生深色杂边。
+    const BoardShapeConfig boardShape = currentBoardShape();
+    const QColor previewCutoutBg(26, 26, 26);
+    QImage imgComp3D = imgComp;
+    if (boardShape.isActive()) {
+        BoardShape::applyToRenderedLayers(
+            boardShape, isBackSide, colorSilk, metalEdgeColor, previewCutoutBg,
+            imgCopper, imgMask, imgSilk, imgBottom, imgComp);
+        if (boardShape.holeEnabled && boardShape.holeMetalRing) {
+            BoardShape::stamp3DMetalRing(boardShape, isBackSide, metalEdgeColor, imgComp3D);
+        }
+    }
+
     // 所有阶段先写入预览层；只有原图阶段才会复制到可导出的生产层。
     QMap<QString, QImage> renderedLayers;
     // 最终生产层尚未反色，白色分别表示铜存在与阻焊开窗。
+    quint64 enigPixels = 0;
+    quint64 enigTotal = 0;
     if (finishType.contains(QStringLiteral("沉金"))) {
-        m_enigPixels = 0;
-        m_enigTotalPixels = quint64(imgCopper.width()) * quint64(imgCopper.height());
+        enigTotal = quint64(imgCopper.width()) * quint64(imgCopper.height());
         for (int y = 0; y < imgCopper.height(); ++y) {
             const QRgb* copper = reinterpret_cast<const QRgb*>(imgCopper.constScanLine(y));
             const QRgb* mask = reinterpret_cast<const QRgb*>(imgMask.constScanLine(y));
             for (int x = 0; x < imgCopper.width(); ++x)
-                m_enigPixels += (qGray(copper[x]) > 128 && qGray(mask[x]) > 128);
+                enigPixels += (qGray(copper[x]) > 128 && qGray(mask[x]) > 128);
         }
-        m_enigAuthoritative = authoritative;
-        const double ratio = m_enigTotalPixels ? 100.0 * double(m_enigPixels) / double(m_enigTotalPixels) : 0.0;
-        m_enigRatioLabel->setText(AppLang::tr("沉金比例为：%1%", "ENIG Ratio: %1%").arg(ratio, 0, 'f', 2));
     }
-m_layerGenerator.generateLayers(imgCopper, imgMask, imgSilk, imgBottom, renderedLayers);
+    const QImage bottomForGen = doubleSided ? QImage() : imgBottom;
+    m_layerGenerator.generateLayers(imgCopper, imgMask, imgSilk, bottomForGen, renderedLayers, colorSilk, isBackSide);
 
-    /*
-    // 更新 UI 显示
-    auto setScaled = [this](QLabel* label, const QImage& img) {
-        if (img.isNull() || label->size().isEmpty()) return;
-        label->setPixmap(QPixmap::fromImage(img).scaled(label->size(), Qt::KeepAspectRatio, m_previewSmooth ? Qt::SmoothTransformation : Qt::FastTransformation));
-    };
-    */
-    // 叠加灯光与范围（如果启用），并在渲染时尊重敷铜与底层透光遮挡规则
-    if (showOverlay) {
+    // 透光艺术画模式：同步生成背面 2D 预览、干净的 3D 背面底图与清晰的正/背面透光贴图
+    QImage frontLedGlow;
+    if (!doubleSided) {
+        buildBacklitBackPreview(
+            imgBottom,
+            imgCopper,
+            renderLedStrips,
+            radVal,
+            lightsEnabled,
+            showOverlay,
+            s_ledIntensity ? s_ledIntensity->value() : 200,
+            maskColorName,
+            m_backlitBackPreview,
+            m_backlitBackPreview3D,
+            frontLedGlow,
+            m_backlitBackEmissive);
+        if (boardShape.isActive()) {
+            if (boardShape.holeEnabled && boardShape.holeMetalRing) {
+                BoardShape::stamp3DMetalRing(boardShape, true, metalEdgeColor, m_backlitBackPreview3D);
+            }
+            BoardShape::applyToBacklitBackComposite(boardShape, metalEdgeColor, previewCutoutBg, m_backlitBackPreview);
+        }
+    }
+
+    // 叠加清晰透光与 2D 灯条标线（仅透光艺术画启用），尊重敷铜与底层透光遮挡规则
+    if (lightsEnabled && !renderLedStrips.isEmpty()) {
         m_ledLayoutEngine.renderCompositeWithLEDs(
             imgComp,
             renderLedStrips,
@@ -1910,20 +4238,66 @@ m_layerGenerator.generateLayers(imgCopper, imgMask, imgSilk, imgBottom, rendered
             s_ledIntensity->value(),
             showOverlay
         );
+        if (boardShape.isActive()) {
+            BoardShape::clipCompositeCutoutOnly(boardShape, isBackSide, previewCutoutBg, imgComp);
+        }
     }
-    m_previewComposite = imgComp;
-    m_previewLayers = renderedLayers;
-    updateCompositePreview(m_previewComposite);
-    updateLayerPreview(l_copper, m_previewLayers["Top_Copper"], m_layerPreviewStates[l_copper]);
-    updateLayerPreview(l_mask, m_previewLayers["Top_Mask"], m_layerPreviewStates[l_mask]);
-    updateLayerPreview(l_silk, m_previewLayers["Top_Silk"], m_layerPreviewStates[l_silk]);
-    updateLayerPreview(l_bottom, m_previewLayers["Bottom_Mask"], m_layerPreviewStates[l_bottom]);
+
+    // 写入对应面缓存（供 3D 预览、正/背面快速切换与 6 层导出使用）
+    SideDocument& sideDoc = m_sides[sideIdx];
+    sideDoc.origin = m_origin;
+    sideDoc.previewComposite = imgComp;
+    sideDoc.previewComposite3D = imgComp3D;
+    sideDoc.rawCopper = imgCopper;
+    sideDoc.rawMask = imgMask;
+    sideDoc.rawSilk = imgSilk;
+    sideDoc.rawBottom = imgBottom;
+    sideDoc.ledGlowMap = frontLedGlow;
+    sideDoc.previewLayers = renderedLayers;
+    sideDoc.enigPixels = enigPixels;
+    sideDoc.enigTotalPixels = enigTotal;
+    sideDoc.enigAuthoritative = authoritative;
+    if (authoritative && renderOrigin.size() == m_origin.size()) {
+        sideDoc.exportLayers = renderedLayers;
+        sideDoc.fullResolutionGeneration = generation;
+    }
+
+    m_3dDirty = true;
+
+    if (!m_suppressPreviewUpdate) {
+        if (finishType.contains(QStringLiteral("沉金"))) {
+            m_enigPixels = enigPixels;
+            m_enigTotalPixels = enigTotal;
+            m_enigAuthoritative = authoritative;
+            const double ratio = m_enigTotalPixels ? 100.0 * double(m_enigPixels) / double(m_enigTotalPixels) : 0.0;
+            m_enigRatioLabel->setText(AppLang::tr("沉金比例为：%1%", "ENIG Ratio: %1%").arg(ratio, 0, 'f', 2));
+        }
+
+        m_previewComposite = imgComp;
+        m_previewLayers = renderedLayers;
+        if (m_previewMode == PreviewMode::Mode2D) {
+            updateCompositePreview(current2DDisplayComposite());
+        } else {
+            sync3DPreview(false);
+        }
+
+        const QString kCopper = m_layerPreviewKeys.value(l_copper);
+        const QString kMask   = m_layerPreviewKeys.value(l_mask);
+        const QString kSilk   = m_layerPreviewKeys.value(l_silk);
+        const QString kBottom = m_layerPreviewKeys.value(l_bottom);
+        if (m_previewLayers.contains(kCopper)) updateLayerPreview(l_copper, m_previewLayers[kCopper], m_layerPreviewStates[l_copper]);
+        if (m_previewLayers.contains(kMask))   updateLayerPreview(l_mask,   m_previewLayers[kMask],   m_layerPreviewStates[l_mask]);
+        if (m_previewLayers.contains(kSilk))   updateLayerPreview(l_silk,   m_previewLayers[kSilk],   m_layerPreviewStates[l_silk]);
+        if (!doubleSided && m_previewLayers.contains(kBottom)) {
+            updateLayerPreview(l_bottom, m_previewLayers[kBottom], m_layerPreviewStates[l_bottom]);
+        }
+    }
 
     if (authoritative && renderOrigin.size() == m_origin.size()) {
         // 只在完整阶段更新导出层和参数文件，避免保存到过渡帧或频繁写磁盘。
         m_layers = renderedLayers;
         m_fullResolutionGeneration = generation;
-        if (!m_isApplyingArgs) syncArgsToJson();
+        if (!m_isApplyingArgs && !m_suppressPreviewUpdate) syncArgsToJson();
     }
 }
 
@@ -1962,13 +4336,14 @@ void MainWindow::updateLayerPreview(QLabel* label, const QImage& img, PreviewSta
 
 // 恢复：主预览的 clamp 与 渲染、以及 mapLabelToImage 与若干对话框/操作实现
 void MainWindow::clampPreviewPan() {
-    if (m_previewComposite.isNull() || !l_composite || l_composite->size().isEmpty()) {
+    const QImage disp = current2DDisplayComposite();
+    if (disp.isNull() || !l_composite || l_composite->size().isEmpty()) {
         m_previewPan = QPointF(0, 0);
         return;
     }
 
     const QSize labelSize = l_composite->size();
-    const QSize imgSize = m_previewComposite.size();
+    const QSize imgSize = disp.size();
     const QRectF r = calcPreviewRect(labelSize, imgSize, m_previewZoom, QPointF(0, 0));
 
     const double maxPanX = qMax(0.0, (r.width() - labelSize.width()) * 0.5);
@@ -1978,6 +4353,9 @@ void MainWindow::clampPreviewPan() {
 }
 
 void MainWindow::updateCompositePreview(const QImage& img) {
+    if (!m_origin.isNull() && m_previewStack && m_previewStack->currentWidget() == m_emptyPreviewPage) {
+        updatePreviewEmptyState();
+    }
     if (!l_composite || img.isNull() || l_composite->size().isEmpty()) return;
 
     clampPreviewPan();
@@ -1990,7 +4368,9 @@ void MainWindow::updateCompositePreview(const QImage& img) {
     QPainter painter(&canvas);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, m_previewSmooth);
     painter.drawImage(targetRect, img);
-    paintRegionOverlay(painter, targetRect);
+    if (!isViewing2DBacklitBack()) {
+        paintRegionOverlay(painter, targetRect);
+    }
     painter.end();
 
     l_composite->setPixmap(canvas);
@@ -2021,17 +4401,24 @@ bool MainWindow::mapLabelToImage(const QPoint& labelPos, QPoint& imgPos) const {
 void MainWindow::autoSuggestLEDs() {
     if (processedOrigin.isNull()) return;
 
-    int targetCount = s_autoSense->value();
+    const int targetCount = s_autoSense->value();
     if (targetCount <= 0) {
         m_ledStrips.clear();
         updateProcess();
         return;
     }
 
+    if (check_lightEnable && !check_lightEnable->isChecked()) {
+        check_lightEnable->setChecked(true);
+    }
+
     m_ledStrips = m_ledLayoutEngine.autoSuggestLEDs(
         processedOrigin,
+        m_sides[0].rawBottom,
+        m_sides[0].rawCopper,
         targetCount,
-        s_ledRad->value()
+        s_ledRad->value(),
+        currentBoardShape()
     );
 
     updateProcess();
@@ -2271,6 +4658,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
     if (event->type() == QEvent::MouseButtonPress) {
         QGroupBox *gb = qobject_cast<QGroupBox*>(obj);
         if (gb && m_collapsibleGroups.contains(gb)) {
+            if (!gb->isEnabled()) return false;
             QMouseEvent *me = static_cast<QMouseEvent*>(event);
             if (me->button() == Qt::LeftButton) {
                 QStyleOptionGroupBox opt;
@@ -2292,10 +4680,11 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
         }
     }
     if (obj == l_composite && !processedOrigin.isNull()) {
+        const QImage active2D = current2DDisplayComposite();
         if (event->type() == QEvent::Wheel) {
             QWheelEvent *we = static_cast<QWheelEvent*>(event);
             const int delta = we->angleDelta().y();
-            if (delta == 0 || m_previewComposite.isNull()) return true;
+            if (delta == 0 || active2D.isNull()) return true;
 
             const double factor = std::pow(1.12, delta / 120.0);
             const double oldZoom = m_previewZoom;
@@ -2308,20 +4697,20 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
 #else
             const QPoint cursorPos = we->pos();
 #endif
-            const QRectF oldRect = calcPreviewRect(l_composite->size(), m_previewComposite.size(), oldZoom, m_previewPan);
+            const QRectF oldRect = calcPreviewRect(l_composite->size(), active2D.size(), oldZoom, m_previewPan);
 
             m_previewZoom = newZoom;
 
             if (oldRect.contains(QPointF(cursorPos))) {
                 const double u = (cursorPos.x() - oldRect.left()) / oldRect.width();
                 const double v = (cursorPos.y() - oldRect.top()) / oldRect.height();
-                const QRectF newRect = calcPreviewRect(l_composite->size(), m_previewComposite.size(), m_previewZoom, m_previewPan);
+                const QRectF newRect = calcPreviewRect(l_composite->size(), active2D.size(), m_previewZoom, m_previewPan);
                 const QPointF mapped(newRect.left() + u * newRect.width(), newRect.top() + v * newRect.height());
                 m_previewPan += QPointF(cursorPos.x() - mapped.x(), cursorPos.y() - mapped.y());
             }
 
             clampPreviewPan();
-            updateCompositePreview(m_previewComposite);
+            updateCompositePreview(active2D);
             return true;
         }
 
@@ -2336,6 +4725,10 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
             }
 
             if (me->button() == Qt::LeftButton) {
+                // 双面艺术画不使用灯光；透光艺术画查看 2D 背面时不触发正面布灯
+                if (isDoubleSidedMode() || isViewing2DBacklitBack()) {
+                    return true;
+                }
                 QPoint imgPos;
                 if (mapLabelToImage(me->pos(), imgPos)) {
                     if (!m_isPlacing) {
@@ -2364,7 +4757,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
             m_lastPanPos = me->pos();
             m_previewPan += QPointF(delta.x(), delta.y());
             clampPreviewPan();
-            updateCompositePreview(m_previewComposite);
+            updateCompositePreview(active2D);
             return true;
         }
 
@@ -2391,14 +4784,76 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
 
 // --- 加载与导出 ---
 void MainWindow::loadAndProcess() {
-    QString f = QFileDialog::getOpenFileName(this, AppLang::tr("选择图片", "Select Image"), "", "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
-    if (f.isEmpty()) return;
+    BoardImportDialog::InitialState init;
+    init.isDoubleSided = (m_artMode == ArtMode::DoubleSided);
+    init.isColorSilk = (m_silkMode == SilkMode::Color);
+    init.starterLocked = isTutorialBasicModeLocked();
+    init.maxImportPixels = getMaxImportPixels();
 
-    if (!loadImageFromPath(f, false)) return;
+    BoardImportDialog dlg(init, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const BoardImportDialog::Result res = dlg.resultData();
+    if (!res.accepted || res.croppedFront.isNull()) return;
+
+    const ArtMode chosenArt = res.isDoubleSided ? ArtMode::DoubleSided : ArtMode::Backlit;
+    const SilkMode chosenSilk = res.isColorSilk ? SilkMode::Color : SilkMode::Normal;
+
+    // 先应用丝印工艺模式、板框真实尺寸、圆角与可选 DXF 自定义轮廓（避免多余的中间重算）
+    m_isApplyingArgs = true;
+    if (chosenSilk == SilkMode::Color && m_silkMode != SilkMode::Color && combo_surfaceFinish) {
+        m_savedNormalFinishIndex = combo_surfaceFinish->currentIndex();
+    }
+    m_silkMode = chosenSilk;
+    if (m_silkMode == SilkMode::Normal && combo_surfaceFinish
+        && m_savedNormalFinishIndex >= 0 && m_savedNormalFinishIndex < combo_surfaceFinish->count()) {
+        QSignalBlocker b(combo_surfaceFinish);
+        combo_surfaceFinish->setCurrentIndex(m_savedNormalFinishIndex);
+    }
+    m_artMode = chosenArt;
+    m_previewSide = BoardSide::Front;
+    m_boardPhysicalWidthMm = res.widthMm;
+    m_boardPhysicalHeightMm = res.heightMm;
+    m_boardCustomOutlineNorm = res.customOutlineNorm;
+    if (s_cornerRadius) {
+        QSignalBlocker b(s_cornerRadius);
+        s_cornerRadius->setValue(qBound(s_cornerRadius->minimum(), res.cornerRadiusPct, s_cornerRadius->maximum()));
+        updateSliderLabelText(s_cornerRadius);
+    }
+    m_isApplyingArgs = false;
+    updateModeUIState();
+
+    // 将可视化蒙版裁剪后的高保真图像暂存到独立子目录（避免被 loadImageFromPath 的 cleanupTempImages 误删背面暂存图），再走标准载入管线
+    initTempWorkspace();
+    const QString cropStageDir = QDir(m_tempDirPath).filePath(QStringLiteral("import_crop"));
+    QDir().mkpath(cropStageDir);
+    const QString frontBase = Eprj3Exporter::sanitizeProjectName(QFileInfo(res.frontSourcePath).completeBaseName());
+    const QString frontFile = QDir(cropStageDir).filePath(
+        (frontBase.isEmpty() ? QStringLiteral("source_front") : frontBase)
+        + QStringLiteral("_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
+    if (!res.croppedFront.save(frontFile, "PNG")) {
+        QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
+                             AppLang::tr("无法写入裁剪后的正面临时图片。", "Failed to save cropped front image."));
+        return;
+    }
+
+    if (chosenArt == ArtMode::DoubleSided && !res.croppedBack.isNull()) {
+        const QString backFile = QDir(cropStageDir).filePath(
+            QStringLiteral("source_back_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
+        if (!res.croppedBack.save(backFile, "PNG")) {
+            QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
+                                 AppLang::tr("无法写入裁剪后的背面临时图片。", "Failed to save cropped back image."));
+            return;
+        }
+        loadDoubleSidedImages(frontFile, backFile);
+    } else {
+        loadImageFromPath(frontFile, false);
+    }
+    QDir(cropStageDir).removeRecursively();
 }
 
 void MainWindow::saveProject() {
-    if (m_tempImagePath.isEmpty() || !QFile::exists(m_tempImagePath)) {
+    if (m_sides[0].origin.isNull() && m_origin.isNull()) {
         QMessageBox::warning(this, AppLang::tr("保存失败", "Save Failed"), AppLang::tr("请先导入图片，再保存工程。", "Please import an image before saving the project."));
         return;
     }
@@ -2448,6 +4903,7 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
         if (ext.isEmpty()) ext = QStringLiteral("png");
 
         const QString tempImageTarget = QDir(m_tempDirPath).filePath(QString("source.%1").arg(ext));
+        m_sides[0].tempImagePath.clear();
         cleanupTempImages(tempImageTarget);
 
         if (QFile::exists(tempImageTarget)) QFile::remove(tempImageTarget);
@@ -2502,12 +4958,20 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
         return false;
     }
 
+    // 若当前编辑背面且通过外部路径重载了正面，先切回正面
+    if (isDoubleSidedMode() && m_previewSide == BoardSide::Back && !alreadyInTemp) {
+        saveActiveSideFromUI();
+        m_previewSide = BoardSide::Front;
+        loadActiveSideToUI();
+    }
+
     cancelRegionGesture(); m_sliderBefore.reset(); m_historySlider.clear();
     const bool preserveRegions = alreadyInTemp && loaded.size() == m_origin.size();
     const bool changedRegionSize = alreadyInTemp && !preserveRegions && !m_regions.items.isEmpty();
     if (preserveRegions) { m_regions.clearHistory(); ++m_regions.revision; }
     else m_regions.clear(loaded.size());
     m_origin = loaded.convertToFormat(QImage::Format_RGB32);
+    updatePreviewEmptyState();
     if (changedRegionSize) QMessageBox::information(this, AppLang::tr("区域已清空", "Regions Cleared"), AppLang::tr("图片尺寸改变，已清空区域与局部调整。", "Image size changed; regions and local overrides have been cleared."));
     // 源图更换后立即作废旧缩放缓存，避免残留上一张图的预览输入导致串图。
     m_cachedRenderOrigin = QImage();
@@ -2517,11 +4981,168 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     m_previewPan = QPointF(0, 0);
     m_isPanningPreview = false;
     btn_export->setEnabled(true);
+    if (btn_exportEprj3) btn_exportEprj3->setEnabled(true);
     if (action_exportLayers) action_exportLayers->setEnabled(true);
+    if (action_exportEprj3) action_exportEprj3->setEnabled(true);
     m_tempImageMTimeMs = fileStampMs(QFileInfo(m_tempImagePath));
     m_tempImageSize = QFileInfo(m_tempImagePath).size();
     m_ledStrips.clear();
+
+    // 同步至当前活跃面文档
+    const int idx = activeSideIndex();
+    m_sides[idx].origin = m_origin;
+    m_sides[idx].tempImagePath = m_tempImagePath;
+    m_sides[idx].tempImageMTimeMs = m_tempImageMTimeMs;
+    m_sides[idx].tempImageSize = m_tempImageSize;
+    m_sides[idx].regions = m_regions;
+    m_sides[idx].previewZoom = 1.0;
+    m_sides[idx].previewPan = QPointF(0, 0);
+
+    updateModeUIState();
+    if (!m_isApplyingArgs && combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+        updateBoardShapePresetCoords();
+    }
     updateProcess();
+    syncArgsToJson();
+    return true;
+}
+
+bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTemp, bool triggerRender) {
+    if (filePath.isEmpty()) return false;
+
+    QString actualExt = detectImageExtensionFromContent(filePath);
+    QString providedExt = QFileInfo(filePath).suffix().toLower();
+    initTempWorkspace();
+
+    QString sourcePath = filePath;
+    if (!alreadyInTemp) {
+        QString ext = actualExt.isEmpty() ? providedExt : actualExt;
+        if (ext.isEmpty()) ext = QStringLiteral("png");
+        const QString tempBackTarget = QDir(m_tempDirPath).filePath(QString("source_back.%1").arg(ext));
+        m_sides[1].tempImagePath.clear();
+        cleanupTempImages(tempBackTarget);
+
+        if (QFile::exists(tempBackTarget)) QFile::remove(tempBackTarget);
+        if (!QFile::copy(filePath, tempBackTarget)) {
+            QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
+                                 AppLang::tr("复制背面图片到 temp 目录失败。", "Failed to copy back image to temp directory."));
+            return false;
+        }
+        sourcePath = tempBackTarget;
+    }
+
+    QImageReader reader(sourcePath);
+    reader.setAutoTransform(true);
+    if (!reader.canRead() && !actualExt.isEmpty()) {
+        QByteArray fmt = actualExt.toLatin1();
+        if (fmt == "jpg") fmt = "jpeg";
+        reader.setFormat(fmt);
+    }
+    if (!reader.canRead()) {
+        QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
+                             AppLang::tr("无法读取背面图片文件：%1", "Unable to read back image: %1").arg(reader.errorString()));
+        return false;
+    }
+
+    const QSize srcSize = reader.size();
+    if (srcSize.isValid() && !srcSize.isEmpty()) {
+        const qint64 maxPixels = getMaxImportPixels();
+        const qint64 srcPixels = static_cast<qint64>(srcSize.width()) * static_cast<qint64>(srcSize.height());
+        if (srcPixels >= maxPixels) {
+            const QSize targetSize = scaleDownToPixelLimit(srcSize, maxPixels);
+            if (targetSize.isValid() && !targetSize.isEmpty() && targetSize != srcSize) {
+                reader.setScaledSize(targetSize);
+            }
+        }
+    }
+
+    QImage loaded = reader.read();
+    if (loaded.isNull()) {
+        QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
+                             AppLang::tr("无法读取背面图片文件：%1", "Unable to read back image: %1").arg(reader.errorString()));
+        return false;
+    }
+    loaded = loaded.convertToFormat(QImage::Format_RGB32);
+
+    // 若正面图已加载且尺寸不同，对齐到正面尺寸以确保 6 层图纸与 3D 板体 1:1 对齐
+    if (!m_sides[0].origin.isNull() && loaded.size() != m_sides[0].origin.size()) {
+        loaded = loaded.scaled(m_sides[0].origin.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                       .convertToFormat(QImage::Format_RGB32);
+    }
+
+    SideDocument& backDoc = m_sides[1];
+    const bool preserveRegions = alreadyInTemp && loaded.size() == backDoc.origin.size();
+    if (preserveRegions) {
+        backDoc.regions.clearHistory();
+        ++backDoc.regions.revision;
+    } else {
+        backDoc.regions.clear(loaded.size());
+    }
+    backDoc.origin = loaded;
+    backDoc.tempImagePath = sourcePath;
+    backDoc.tempImageMTimeMs = fileStampMs(QFileInfo(sourcePath));
+    backDoc.tempImageSize = QFileInfo(sourcePath).size();
+    backDoc.rawCopper = QImage();
+    backDoc.previewComposite = QImage();
+    backDoc.previewComposite3D = QImage();
+    backDoc.exportLayers.clear();
+    backDoc.previewZoom = 1.0;
+    backDoc.previewPan = QPointF(0, 0);
+
+    if (isDoubleSidedMode() && m_previewSide == BoardSide::Back) {
+        cancelRegionGesture();
+        m_sliderBefore.reset();
+        m_historySlider.clear();
+        m_origin = backDoc.origin;
+        updatePreviewEmptyState();
+        processedOrigin = m_origin;
+        m_cachedRenderOrigin = QImage();
+        m_cachedRenderOriginSourceKey = 0;
+        m_tempImagePath = backDoc.tempImagePath;
+        m_tempImageMTimeMs = backDoc.tempImageMTimeMs;
+        m_tempImageSize = backDoc.tempImageSize;
+        m_regions = backDoc.regions;
+        m_previewZoom = 1.0;
+        m_previewPan = QPointF(0, 0);
+    }
+
+    if (triggerRender) {
+        if (isDoubleSidedMode() && m_previewSide == BoardSide::Back) {
+            updateProcess();
+        } else {
+            renderInactiveSideIfNeeded();
+            m_3dDirty = true;
+            if (m_previewMode == PreviewMode::Mode3D) sync3DPreview(true);
+            syncArgsToJson();
+        }
+    }
+    return true;
+}
+
+bool MainWindow::loadDoubleSidedImages(const QString& frontPath, const QString& backPath) {
+    if (frontPath.isEmpty() || backPath.isEmpty()) return false;
+    // 先复位背面独立控制参数到默认（避免串入上次工程参数）
+    m_sides[1].controls = SideControlState();
+    m_sides[1].regions = Regions::Model();
+    m_sides[1].rawCopper = QImage();
+    m_sides[1].previewComposite = QImage();
+    m_sides[1].previewComposite3D = QImage();
+    m_sides[1].exportLayers.clear();
+
+    m_artMode = ArtMode::DoubleSided;
+    m_previewSide = BoardSide::Front;
+    updateModeUIState();
+
+    // 1. 加载正面（先抑制 3D 刷新，等两面都加载完成一起更新）
+    if (!loadImageFromPath(frontPath, false)) return false;
+    saveActiveSideFromUI();
+
+    // 2. 加载背面并立即全分辨率渲染背面
+    if (!loadBackImageFromPath(backPath, false, false)) return false;
+    renderInactiveSideIfNeeded();
+
+    m_3dDirty = true;
+    if (m_previewMode == PreviewMode::Mode3D) sync3DPreview(true);
     syncArgsToJson();
     return true;
 }
@@ -2545,7 +5166,17 @@ void MainWindow::initTempWorkspace() {
 void MainWindow::cleanupTempImages(const QString& keepImagePath) {
     initTempWorkspace();
 
-    const QString keepAbs = keepImagePath.isEmpty() ? QString() : QFileInfo(keepImagePath).absoluteFilePath();
+    QSet<QString> keepSet;
+    auto addKeep = [&keepSet](const QString& p) {
+        if (!p.isEmpty()) keepSet.insert(QFileInfo(p).absoluteFilePath().toLower());
+    };
+    addKeep(keepImagePath);
+    if (!keepImagePath.isEmpty()) {
+        // 仅在替换单面图片时保留另一面临时源图；析构时 keepImagePath 为空，全部清理
+        addKeep(m_sides[0].tempImagePath);
+        addKeep(m_sides[1].tempImagePath);
+    }
+
     QDir dir(m_tempDirPath);
     const QFileInfoList files = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
     for (const QFileInfo& fi : files) {
@@ -2553,7 +5184,7 @@ void MainWindow::cleanupTempImages(const QString& keepImagePath) {
         if (!isSupportedImageExtension(ext)) continue;
 
         const QString currentAbs = fi.absoluteFilePath();
-        if (!keepAbs.isEmpty() && QString::compare(currentAbs, keepAbs, Qt::CaseInsensitive) == 0) {
+        if (keepSet.contains(currentAbs.toLower())) {
             continue;
         }
         QFile::remove(currentAbs);
@@ -2586,49 +5217,20 @@ QString MainWindow::resolveCurrentTempImagePath() const {
 QJsonObject MainWindow::projectArgs() const {
     QJsonObject root;
     root["schemaVersion"] = 2;
+    root["artMode"] = isDoubleSidedMode() ? QStringLiteral("double_sided") : QStringLiteral("backlit");
+    root["silkMode"] = isColorSilkMode() ? QStringLiteral("color") : QStringLiteral("normal");
 
-    QJsonObject controls;
+    // 始终把正面参数写入顶层 controls（保持与旧版 100% 兼容）；若当前正在编辑背面，则从 m_sides[0] 读正面，从 UI 读背面
+    const bool editingBack = isDoubleSidedMode() && (m_previewSide == BoardSide::Back);
+    const SideControlState frontState = editingBack ? m_sides[0].controls : readSideControlsFromUI();
+    QJsonObject controls = sideControlsToJson(frontState);
     controls["surfaceFinishIndex"] = combo_surfaceFinish ? combo_surfaceFinish->currentIndex() : 0;
     controls["maskColorIndex"] = combo_maskColor ? combo_maskColor->currentIndex() : 0;
-    controls["goldThresh"] = s_gold ? s_gold->value() : 0;
-    controls["silkThresh"] = s_silk ? s_silk->value() : 0;
-    controls["transThresh"] = s_trans ? s_trans->value() : 0;
-    controls["copperDepth"] = s_copperDepth ? s_copperDepth->value() : 0;
-    controls["speckEnable"] = check_speckEnable ? check_speckEnable->isChecked() : false;
-    controls["speckMinArea"] = s_speckArea ? s_speckArea->value() : 0;
-    controls["edgeSmoothEnable"] = check_edgeSmooth && check_edgeSmooth->isChecked();
-    controls["edgeSmoothRadius"] = s_edgeSmooth ? s_edgeSmooth->value() : 0;
-    controls["globalMeshEnable"] = check_globalMesh ? check_globalMesh->isChecked() : false;
-    controls["globalMeshShape"] = combo_globalMeshShape ? combo_globalMeshShape->currentIndex() : 0;
-    controls["globalMeshArrangement"] = combo_globalMeshArrangement ? combo_globalMeshArrangement->currentIndex() : 0;
-    controls["globalMeshPitch"] = s_globalMeshPitch ? s_globalMeshPitch->value() : 8;
-    controls["globalMeshAngle"] = s_globalMeshAngle ? s_globalMeshAngle->value() : 0;
-    controls["globalMeshJitter"] = s_globalMeshJitter ? s_globalMeshJitter->value() : 0;
-    controls["globalMeshPolarity"] = combo_globalMeshPolarity ? combo_globalMeshPolarity->currentIndex() : 0;
-    controls["globalMeshVariation"] = s_globalMeshVariation ? s_globalMeshVariation->value() : 0;
-    controls["globalMeshGrayMin"] = s_globalMeshGrayMin ? s_globalMeshGrayMin->value() : 0;
-    controls["globalMeshGrayMax"] = s_globalMeshGrayMax ? s_globalMeshGrayMax->value() : 100;
-
     controls["lightEnable"] = check_lightEnable ? check_lightEnable->isChecked() : false;
     controls["showLEDOverlay"] = check_showLEDOverlay ? check_showLEDOverlay->isChecked() : false;
     controls["autoSense"] = s_autoSense ? s_autoSense->value() : 0;
     controls["ledRadius"] = s_ledRad ? s_ledRad->value() : 0;
     controls["ledIntensity"] = s_ledIntensity ? s_ledIntensity->value() : 0;
-
-    controls["bareSubstrateEnable"] = check_bareSubstrateEnable ? check_bareSubstrateEnable->isChecked() : false;
-    controls["bareSubstrateGrayMode"] = radio_bareSubstrateGray ? radio_bareSubstrateGray->isChecked() : true;
-    controls["bareSubstrateGrayA"] = s_bareSubstrateGrayA ? s_bareSubstrateGrayA->value() : 0;
-    controls["bareSubstrateGrayB"] = s_bareSubstrateGrayB ? s_bareSubstrateGrayB->value() : 0;
-    controls["bareSubstrateColorSimilarity"] = s_bareSubstrateColorSimilarity ? s_bareSubstrateColorSimilarity->value() : 0;
-
-    controls["edgeEnable"] = check_edgeEnable ? check_edgeEnable->isChecked() : false;
-    controls["edgeMode"] = (radio_edgeStroke && radio_edgeStroke->isChecked()) ? "stroke" : "enhance";
-    controls["edgeThreshMin"] = s_edgeThresh ? s_edgeThresh->value() : 0;
-    controls["edgeThreshMax"] = s_edgeThreshMax ? s_edgeThreshMax->value() : 0;
-    controls["autoInvert"] = s_autoInvert ? s_autoInvert->value() : 0;
-    controls["useMetalEdge"] = check_useMetalEdge ? check_useMetalEdge->isChecked() : false;
-    controls["exposeMetalEdge"] = check_exposeMetalEdge ? check_exposeMetalEdge->isChecked() : true;
-
     root["controls"] = controls;
 
     QJsonObject experimental;
@@ -2638,7 +5240,7 @@ QJsonObject MainWindow::projectArgs() const {
     experimental["dpEnabled"] = m_dpEnabled;
     experimental["dpTolerance"] = m_dpTolerance;
     experimental["dpLineWidth"] = m_dpLineWidth;
-    experimental["edgeWidth"] = s_edgeWidth ? s_edgeWidth->value() : 1;
+    experimental["edgeWidth"] = frontState.edgeWidth;
     experimental["edgeCorner"] = m_edgeCorner;
     root["experimental"] = experimental;
 
@@ -2658,11 +5260,29 @@ QJsonObject MainWindow::projectArgs() const {
     }
     root["ledStrips"] = strips;
 
-    if (!m_tempImagePath.isEmpty()) {
-        root["imageFileName"] = QFileInfo(m_tempImagePath).fileName();
+    const QString frontPath = editingBack ? m_sides[0].tempImagePath : m_tempImagePath;
+    if (!frontPath.isEmpty()) {
+        root["imageFileName"] = QFileInfo(frontPath).fileName();
     }
 
-    if (!m_regions.items.isEmpty()) root["regions"] = m_regions.toJson();
+    const Regions::Model& frontRegions = editingBack ? m_sides[0].regions : m_regions;
+    if (!frontRegions.items.isEmpty()) root["regions"] = frontRegions.toJson();
+
+    if (isDoubleSidedMode()) {
+        const SideControlState backState = editingBack ? readSideControlsFromUI() : m_sides[1].controls;
+        const Regions::Model& backRegions = editingBack ? m_regions : m_sides[1].regions;
+        const QString backPath = editingBack ? m_tempImagePath : m_sides[1].tempImagePath;
+        if (!backPath.isEmpty()) {
+            root["backImageFileName"] = QFileInfo(backPath).fileName();
+        }
+        QJsonObject backObj;
+        backObj["controls"] = sideControlsToJson(backState);
+        if (!backRegions.items.isEmpty()) backObj["regions"] = backRegions.toJson();
+        root["backSide"] = backObj;
+    }
+
+    root["boardShape"] = currentBoardShape().toJson();
+
     return root;
 }
 
@@ -2692,6 +5312,13 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
     const QJsonObject controls = root.value("controls").toObject();
     const QJsonObject experimental = root.value("experimental").toObject();
 
+    const QString artStr = root.value("artMode").toString(QStringLiteral("backlit"));
+    const QString silkStr = root.value("silkMode").toString(QStringLiteral("normal"));
+    m_artMode = (artStr == QStringLiteral("double_sided") && !m_sides[1].origin.isNull())
+        ? ArtMode::DoubleSided : ArtMode::Backlit;
+    m_silkMode = (silkStr == QStringLiteral("color")) ? SilkMode::Color : SilkMode::Normal;
+    m_previewSide = BoardSide::Front;
+
     auto setSlider = [this](QSlider* s, int value) {
         if (!s) return;
         const int clamped = qBound(s->minimum(), value, s->maximum());
@@ -2704,11 +5331,6 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
         if (!c) return;
         c->setChecked(checked);
     };
-    auto setRadio = [](QRadioButton* r, bool checked) {
-        if (!r) return;
-        QSignalBlocker blocker(r);
-        r->setChecked(checked);
-    };
     auto setCombo = [](QComboBox* c, int index) {
         if (!c) return;
         int i = index;
@@ -2719,13 +5341,18 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
 
     m_isApplyingArgs = true;
 
-    setCombo(combo_surfaceFinish, controls.value("surfaceFinishIndex").toInt(combo_surfaceFinish ? combo_surfaceFinish->currentIndex() : 0));
+    const int finishIdx = controls.value("surfaceFinishIndex").toInt(combo_surfaceFinish ? combo_surfaceFinish->currentIndex() : 0);
+    m_savedNormalFinishIndex = finishIdx;
+    setCombo(combo_surfaceFinish, m_silkMode == SilkMode::Color ? 0 : finishIdx);
     setCombo(combo_maskColor, controls.value("maskColorIndex").toInt(combo_maskColor ? combo_maskColor->currentIndex() : 0));
 
-    setSlider(s_gold, controls.value("goldThresh").toInt(s_gold ? s_gold->value() : 0));
-    setSlider(s_silk, controls.value("silkThresh").toInt(s_silk ? s_silk->value() : 0));
-    setSlider(s_trans, controls.value("transThresh").toInt(s_trans ? s_trans->value() : 0));
-    setSlider(s_copperDepth, controls.value("copperDepth").toInt(s_copperDepth ? s_copperDepth->value() : 0));
+    SideControlState frontFallback;
+    frontFallback.edgeWidth = experimental.value("edgeWidth").toInt(1);
+    SideControlState frontState = sideControlsFromJson(controls, frontFallback);
+    if (!controls.contains("edgeWidth") && experimental.contains("edgeWidth")) {
+        frontState.edgeWidth = experimental.value("edgeWidth").toInt(frontState.edgeWidth);
+    }
+    applySideControlsToUI(frontState);
 
     setCheck(check_lightEnable, controls.value("lightEnable").toBool(check_lightEnable ? check_lightEnable->isChecked() : false));
     setCheck(check_showLEDOverlay, controls.value("showLEDOverlay").toBool(check_showLEDOverlay ? check_showLEDOverlay->isChecked() : false));
@@ -2733,42 +5360,9 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
     setSlider(s_ledRad, controls.value("ledRadius").toInt(s_ledRad ? s_ledRad->value() : 0));
     setSlider(s_ledIntensity, controls.value("ledIntensity").toInt(s_ledIntensity ? s_ledIntensity->value() : 0));
 
-    setCheck(check_bareSubstrateEnable, controls.value("bareSubstrateEnable").toBool(check_bareSubstrateEnable ? check_bareSubstrateEnable->isChecked() : false));
-    const bool grayMode = controls.value("bareSubstrateGrayMode").toBool(radio_bareSubstrateGray ? radio_bareSubstrateGray->isChecked() : true);
-    setRadio(radio_bareSubstrateGray, grayMode);
-    setRadio(radio_bareSubstrateColor, !grayMode);
-    setSlider(s_bareSubstrateGrayA, controls.value("bareSubstrateGrayA").toInt(s_bareSubstrateGrayA ? s_bareSubstrateGrayA->value() : 0));
-    setSlider(s_bareSubstrateGrayB, controls.value("bareSubstrateGrayB").toInt(s_bareSubstrateGrayB ? s_bareSubstrateGrayB->value() : 0));
-    setSlider(s_bareSubstrateColorSimilarity, controls.value("bareSubstrateColorSimilarity").toInt(s_bareSubstrateColorSimilarity ? s_bareSubstrateColorSimilarity->value() : 0));
-
-    setCheck(check_speckEnable, controls.value("speckEnable").toBool(check_speckEnable ? check_speckEnable->isChecked() : false));
-    setSlider(s_speckArea, controls.value("speckMinArea").toInt(s_speckArea ? s_speckArea->value() : 0));
-    if (s_speckArea && check_speckEnable) s_speckArea->setEnabled(check_speckEnable->isChecked());
-    const bool legacySmooth = !controls.contains("edgeSmoothEnable") && controls.contains("edgeSmoothRadius")
-        && controls.value("edgeSmoothRadius").toInt() > 0;
-    const int savedSmooth = controls.value("edgeSmoothRadius").toInt(s_edgeSmooth->value());
-    setSlider(s_edgeSmooth, savedSmooth > 0 || controls.contains("edgeSmoothEnable") ? savedSmooth : 8);
-    setCheck(check_edgeSmooth, controls.value("edgeSmoothEnable").toBool(legacySmooth));
-    setCheck(check_globalMesh, controls.value("globalMeshEnable").toBool(check_globalMesh ? check_globalMesh->isChecked() : false));
-    setSlider(s_globalMeshPitch, controls.value("globalMeshPitch").toInt(s_globalMeshPitch ? s_globalMeshPitch->value() : 8));
-    setSlider(s_globalMeshAngle, controls.value("globalMeshAngle").toInt(s_globalMeshAngle ? s_globalMeshAngle->value() : 0));
-    setSlider(s_globalMeshJitter, controls.value("globalMeshJitter").toInt(s_globalMeshJitter ? s_globalMeshJitter->value() : 0));
-    if (combo_globalMeshPolarity) combo_globalMeshPolarity->setCurrentIndex(qBound(0, controls.value("globalMeshPolarity").toInt(0), 1));
-    setSlider(s_globalMeshVariation, controls.value("globalMeshVariation").toInt(s_globalMeshVariation ? s_globalMeshVariation->value() : 0));
-    setSlider(s_globalMeshGrayMin, controls.value("globalMeshGrayMin").toInt(s_globalMeshGrayMin ? s_globalMeshGrayMin->value() : 0));
-    setSlider(s_globalMeshGrayMax, controls.value("globalMeshGrayMax").toInt(s_globalMeshGrayMax ? s_globalMeshGrayMax->value() : 100));
-    if (combo_globalMeshShape) combo_globalMeshShape->setCurrentIndex(qBound(0, controls.value("globalMeshShape").toInt(0), 3));
-    if (combo_globalMeshArrangement) combo_globalMeshArrangement->setCurrentIndex(qBound(0, controls.value("globalMeshArrangement").toInt(0), 3));
-
-    setCheck(check_edgeEnable, legacySmooth || controls.value("edgeEnable").toBool(true));
-    const QString edgeMode = controls.value("edgeMode").toString(QStringLiteral("stroke"));
-    setRadio(radio_edgeStroke, edgeMode == "stroke");
-    setRadio(radio_edgeEnhance, edgeMode != "stroke");
-    setSlider(s_edgeThresh, controls.value("edgeThreshMin").toInt(s_edgeThresh ? s_edgeThresh->value() : 0));
-    setSlider(s_edgeThreshMax, controls.value("edgeThreshMax").toInt(s_edgeThreshMax ? s_edgeThreshMax->value() : 0));
-    setSlider(s_autoInvert, controls.value("autoInvert").toInt(s_autoInvert ? s_autoInvert->value() : 0));
-    setCheck(check_useMetalEdge, controls.value("useMetalEdge").toBool(check_useMetalEdge ? check_useMetalEdge->isChecked() : false));
-    setCheck(check_exposeMetalEdge, controls.value("exposeMetalEdge").toBool(check_exposeMetalEdge ? check_exposeMetalEdge->isChecked() : true));
+    applyBoardShapeToUI(root.contains("boardShape")
+        ? BoardShapeConfig::fromJson(root.value("boardShape").toObject())
+        : BoardShapeConfig());
 
     m_edgePrefilterEnabled = experimental.value("edgePrefilterEnabled").toBool(m_edgePrefilterEnabled);
     m_edgePrefilterKernelSize = experimental.value("edgePrefilterKernelSize").toInt(m_edgePrefilterKernelSize);
@@ -2776,7 +5370,6 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
     m_dpEnabled = experimental.value("dpEnabled").toBool(m_dpEnabled);
     m_dpTolerance = experimental.value("dpTolerance").toDouble(m_dpTolerance);
     m_dpLineWidth = experimental.value("dpLineWidth").toInt(m_dpLineWidth);
-    setSlider(s_edgeWidth, experimental.value("edgeWidth").toInt(s_edgeWidth ? s_edgeWidth->value() : 1));
     m_edgeCorner = qBound(0, experimental.value("edgeCorner").toInt(m_edgeCorner), 100);
 
     m_ledStrips.clear();
@@ -2799,8 +5392,33 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
 
     m_regions.clear(m_origin.size()); m_regions.items = regions;
     m_knownGlobals = globalRegionParameters();
+
+    // 同步正面文档
+    m_sides[0].origin = m_origin;
+    m_sides[0].tempImagePath = m_tempImagePath;
+    m_sides[0].controls = frontState;
+    m_sides[0].regions = m_regions;
+
+    // 恢复背面文档（若为双面艺术画工程）
+    if (m_artMode == ArtMode::DoubleSided && !m_sides[1].origin.isNull()) {
+        const QJsonObject backObj = root.value("backSide").toObject();
+        m_sides[1].controls = sideControlsFromJson(backObj.value("controls").toObject(), SideControlState());
+        QVector<Regions::Region> backRegions;
+        if (backObj.contains("regions") && Regions::Model::fromJson(backObj.value("regions"), m_sides[1].origin.size(), backRegions)) {
+            m_sides[1].regions.clear(m_sides[1].origin.size());
+            m_sides[1].regions.items = backRegions;
+        } else {
+            m_sides[1].regions.clear(m_sides[1].origin.size());
+        }
+        m_sides[1].rawCopper = QImage();
+        m_sides[1].previewComposite = QImage();
+        m_sides[1].exportLayers.clear();
+    }
+
     m_isApplyingArgs = false;
-    refreshRegionUI(); updateProcess();
+    updateModeUIState();
+    refreshRegionUI();
+    renderBothSidesIfSharedChanged();
 }
 
 bool MainWindow::saveProjectToBlg(const QString& blgPath) {
@@ -2812,9 +5430,11 @@ bool MainWindow::saveProjectToBlg(const QString& blgPath) {
         return false;
     };
     initTempWorkspace();
+    saveActiveSideFromUI();
     syncArgsToJson();
 
-    if (m_origin.isNull()) return fail(QStringLiteral("源图为空"));
+    const QImage frontImg = m_sides[0].origin.isNull() ? m_origin : m_sides[0].origin;
+    if (frontImg.isNull()) return fail(QStringLiteral("源图为空"));
     // 暂存目录放在本实例的工作目录下，避免依赖系统临时目录的写权限。
     const QString stagePath = QDir(m_tempDirPath).filePath(
         QStringLiteral("stage_save_") + QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -2822,8 +5442,24 @@ bool MainWindow::saveProjectToBlg(const QString& blgPath) {
     auto cleanupStage = [&stagePath]() { QDir(stagePath).removeRecursively(); };
     const QString stageImagePath = QDir(stagePath).filePath("source.png");
     const QString stageArgsPath = QDir(stagePath).filePath("args.json");
-    if (!m_origin.save(stageImagePath, "PNG")) { cleanupStage(); return fail(QStringLiteral("暂存源图写入失败")); }
-    QJsonObject args = projectArgs(); args["imageFileName"] = "source.png";
+    if (!frontImg.save(stageImagePath, "PNG")) { cleanupStage(); return fail(QStringLiteral("暂存源图写入失败")); }
+
+    QJsonObject args = projectArgs();
+    args["imageFileName"] = "source.png";
+
+    QStringList archiveFiles;
+    archiveFiles << psSingleQuoted(stageImagePath) << psSingleQuoted(stageArgsPath);
+
+    if (isDoubleSidedMode() && !m_sides[1].origin.isNull()) {
+        const QString stageBackPath = QDir(stagePath).filePath("source_back.png");
+        if (!m_sides[1].origin.save(stageBackPath, "PNG")) {
+            cleanupStage();
+            return fail(QStringLiteral("暂存背面源图写入失败"));
+        }
+        args["backImageFileName"] = "source_back.png";
+        archiveFiles << psSingleQuoted(stageBackPath);
+    }
+
     QSaveFile file(stageArgsPath);
     if (!file.open(QIODevice::WriteOnly)) { cleanupStage(); return fail(QStringLiteral("参数文件打开失败")); }
     if (file.write(QJsonDocument(args).toJson(QJsonDocument::Compact)) < 0 || !file.commit()) { cleanupStage(); return fail(QStringLiteral("参数文件写入失败")); }
@@ -2832,8 +5468,8 @@ bool MainWindow::saveProjectToBlg(const QString& blgPath) {
     if (QFile::exists(zipTempPath)) QFile::remove(zipTempPath);
 
     const QString command = QString(
-        "$ErrorActionPreference='Stop'; Compress-Archive -LiteralPath @(%1, %2) -DestinationPath %3 -Force")
-        .arg(psSingleQuoted(stageImagePath), psSingleQuoted(stageArgsPath), psSingleQuoted(zipTempPath));
+        "$ErrorActionPreference='Stop'; Compress-Archive -LiteralPath @(%1) -DestinationPath %2 -Force")
+        .arg(archiveFiles.join(QStringLiteral(", ")), psSingleQuoted(zipTempPath));
 
     QProcess proc;
     proc.start("powershell", QStringList() << "-NoProfile" << "-Command" << command);
@@ -2942,16 +5578,72 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
     QVector<Regions::Region> regions;
     if (loaded.isNull() || !validateProjectArgs(root, loaded.size(), regions)) return false;
 
+    // 若为双面艺术画工程，尝试解包背面源图
+    QImage loadedBack;
+    if (root.value("artMode").toString() == QStringLiteral("double_sided") && root.contains("backImageFileName")) {
+        const QString backName = root["backImageFileName"].toString();
+        if (!backName.isEmpty() && !backName.contains('/') && !backName.contains('\\')) {
+            QString extractedBackPath;
+            for (const QString& path : extractedImages) {
+                if (QFileInfo(path).fileName().compare(backName, Qt::CaseInsensitive) == 0) {
+                    extractedBackPath = path;
+                    break;
+                }
+            }
+            if (!extractedBackPath.isEmpty()) {
+                QImageReader backReader(extractedBackPath);
+                backReader.setAutoTransform(true);
+                QImage backImg = backReader.read();
+                if (!backImg.isNull()) {
+                    backImg = backImg.convertToFormat(QImage::Format_RGB32);
+                    if (backImg.size() != loaded.size()) {
+                        backImg = backImg.scaled(loaded.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                         .convertToFormat(QImage::Format_RGB32);
+                    }
+                    loadedBack = backImg;
+                }
+            }
+        }
+    }
+
     // 解码和校验完成后才准备替换，失败不删除当前临时源图。
     const QString target = QDir(m_tempDirPath).filePath("source_" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".png");
     if (!loaded.save(target, "PNG")) return false;
-    QJsonObject applied = root; applied["imageFileName"] = QFileInfo(target).fileName();
+
+    QString targetBack;
+    if (!loadedBack.isNull()) {
+        targetBack = QDir(m_tempDirPath).filePath("source_back_" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".png");
+        if (!loadedBack.save(targetBack, "PNG")) {
+            QFile::remove(target);
+            return false;
+        }
+    }
+
+    QJsonObject applied = root;
+    applied["imageFileName"] = QFileInfo(target).fileName();
+    if (!targetBack.isEmpty()) applied["backImageFileName"] = QFileInfo(targetBack).fileName();
     QSaveFile file(m_tempArgsPath);
     if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(applied).toJson()) < 0 || !file.commit()) {
-        QFile::remove(target); return false;
+        QFile::remove(target);
+        if (!targetBack.isEmpty()) QFile::remove(targetBack);
+        return false;
     }
+
+    m_sides[0] = SideDocument();
+    m_sides[1] = SideDocument();
     m_origin = loaded; m_cachedRenderOrigin = QImage(); m_cachedRenderOriginSourceKey = 0;
+    updatePreviewEmptyState();
     m_tempImagePath = target; m_previewZoom = 1; m_previewPan = QPointF(); m_isPlacing = false; m_isPanningPreview = false;
+    m_sides[0].origin = loaded;
+    m_sides[0].tempImagePath = target;
+    m_sides[0].tempImageMTimeMs = fileStampMs(QFileInfo(target));
+    m_sides[0].tempImageSize = QFileInfo(target).size();
+    if (!loadedBack.isNull()) {
+        m_sides[1].origin = loadedBack;
+        m_sides[1].tempImagePath = targetBack;
+        m_sides[1].tempImageMTimeMs = fileStampMs(QFileInfo(targetBack));
+        m_sides[1].tempImageSize = QFileInfo(targetBack).size();
+    }
     btn_export->setEnabled(true); if (action_exportLayers) action_exportLayers->setEnabled(true);
     applyProjectArgs(applied, regions);
     cleanupTempImages(target);
@@ -2978,31 +5670,853 @@ void MainWindow::checkTempImageUpdated() {
 
     if (m_isApplyingArgs) return;
 
-    if (!loadImageFromPath(m_tempImagePath, true)) {
+    const bool ok = (isDoubleSidedMode() && m_previewSide == BoardSide::Back)
+        ? loadBackImageFromPath(m_tempImagePath, true, true)
+        : loadImageFromPath(m_tempImagePath, true);
+    if (!ok) {
         QMessageBox::warning(this, AppLang::tr("提示", "Notice"), AppLang::tr("检测到画图图片已变更，但重新载入失败。", "Detected Paint image change, but failed to reload."));
     }
 }
 
-void MainWindow::exportLayers() {
-    if (processedOrigin.isNull()) return;
+bool MainWindow::exportAllLayersToDirectory(const QString& directory) {
+    if (m_origin.isNull() || directory.isEmpty()) return false;
 
     if (m_fullResolutionGeneration != m_progressiveRenderController.currentGeneration()) {
         // 用户在渐进阶段点击导出时，先同步补齐当前参数对应的原图生产层。
         updateProcess();
     }
 
+    const QString finishType = currentSurfaceFinishKey();
+    const QString finishName = finishType.contains("沉金") ? "ENIG"
+                             : finishType.contains("OSP") ? "OSP"
+                             : "HASL";
+    const bool colorSilk = isColorSilkMode();
+    const BoardShapeConfig boardShape = currentBoardShape();
+
+    if (isDoubleSidedMode()) {
+        renderInactiveSideIfNeeded();
+        QMap<QString, QImage> allSix;
+        for (auto it = m_sides[0].exportLayers.constBegin(); it != m_sides[0].exportLayers.constEnd(); ++it)
+            allSix.insert(it.key(), it.value());
+        for (auto it = m_sides[1].exportLayers.constBegin(); it != m_sides[1].exportLayers.constEnd(); ++it)
+            allSix.insert(it.key(), it.value());
+        return m_layerGenerator.exportLayersToFiles(allSix, directory, finishName, QVector<LEDStrip>(), false, colorSilk, &boardShape);
+    }
+
+    return m_layerGenerator.exportLayersToFiles(m_layers, directory, finishName, m_ledStrips, true, colorSilk, &boardShape);
+}
+
+Eprj3ExportResult MainWindow::exportEprj3ToDirectory(const Eprj3ExportOptions& options) {
+    Eprj3ExportResult res;
+    if (m_origin.isNull()) {
+        res.errorMessage = AppLang::tr("请先导入图片后再导出 .eprj3 工程。", "Please load an image before exporting .eprj3.");
+        return res;
+    }
+
+    if (m_fullResolutionGeneration != m_progressiveRenderController.currentGeneration()) {
+        updateProcess();
+    }
+    if (isDoubleSidedMode()) {
+        renderInactiveSideIfNeeded();
+    }
+
+    Eprj3ExportInput in;
+    in.doubleSided = isDoubleSidedMode();
+    in.colorSilk = isColorSilkMode();
+    in.surfaceFinishKey = currentSurfaceFinishKey();
+    in.maskColorKey = currentMaskColorKey();
+    in.boardShape = currentBoardShape();
+    in.sourceSize = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+
+    in.topCopper = m_sides[0].rawCopper;
+    in.topMask   = m_sides[0].rawMask;
+    in.topSilk   = m_sides[0].rawSilk;
+
+    if (in.doubleSided) {
+        in.bottomCopper = m_sides[1].rawCopper;
+        in.bottomMask   = m_sides[1].rawMask;
+        in.bottomSilk   = m_sides[1].rawSilk;
+    } else {
+        in.bottomMask = m_sides[0].rawBottom;
+        in.ledStrips  = m_ledStrips;
+    }
+
+    return Eprj3Exporter::exportProject(in, options);
+}
+
+void MainWindow::exportEprj3Project() {
+    if (m_origin.isNull()) return;
+
+    const QSize refSize = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+    const double aspect = (refSize.height() > 0) ? (double(refSize.width()) / double(refSize.height())) : 1.0;
+    const bool hasImportedPhys = (m_boardPhysicalWidthMm > 0.5 && m_boardPhysicalHeightMm > 0.5);
+    const double defaultW = hasImportedPhys
+        ? m_boardPhysicalWidthMm
+        : ((aspect >= 1.0) ? 100.0 : std::round(100.0 * aspect * 10.0) / 10.0);
+    const double defaultH = hasImportedPhys
+        ? m_boardPhysicalHeightMm
+        : ((aspect >= 1.0) ? std::round((100.0 / aspect) * 10.0) / 10.0 : 100.0);
+
+    QSettings settings;
+    const QString savedDir = settings.value(QStringLiteral("eprj3/lastDir"), Eprj3Exporter::defaultProjectsDirectory()).toString();
+    const QString initialDir = QDir(savedDir).exists() ? savedDir : Eprj3Exporter::defaultProjectsDirectory();
+
+    QString defaultName = QStringLiteral("PCB_Art");
+    if (!m_sides[0].tempImagePath.isEmpty()) {
+        const QString base = QFileInfo(m_sides[0].tempImagePath).completeBaseName();
+        if (!base.isEmpty() && !base.startsWith(QStringLiteral("source"), Qt::CaseInsensitive)) {
+            defaultName = Eprj3Exporter::sanitizeProjectName(base);
+        }
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(AppLang::tr("导出嘉立创EDA工程 (.eprj3)", "Export JLCEDA Project (.eprj3)"));
+    dlg.setModal(true);
+    dlg.setMinimumWidth(480);
+
+    QVBoxLayout *lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+
+    QGridLayout *form = new QGridLayout;
+    form->setHorizontalSpacing(8);
+    form->setVerticalSpacing(8);
+
+    QLineEdit *editName = new QLineEdit(defaultName, &dlg);
+    form->addWidget(new QLabel(AppLang::tr("工程名称:", "Project Name:"), &dlg), 0, 0);
+    form->addWidget(editName, 0, 1, 1, 2);
+
+    QLineEdit *editDir = new QLineEdit(QDir::toNativeSeparators(initialDir), &dlg);
+    QPushButton *btnBrowse = new QPushButton(AppLang::tr("浏览...", "Browse..."), &dlg);
+    form->addWidget(new QLabel(AppLang::tr("保存目录:", "Save Folder:"), &dlg), 1, 0);
+    form->addWidget(editDir, 1, 1);
+    form->addWidget(btnBrowse, 1, 2);
+
+    QDoubleSpinBox *spinW = new QDoubleSpinBox(&dlg);
+    spinW->setRange(5.0, 500.0);
+    spinW->setDecimals(1);
+    spinW->setSuffix(QStringLiteral(" mm"));
+    spinW->setValue(defaultW);
+
+    QDoubleSpinBox *spinH = new QDoubleSpinBox(&dlg);
+    spinH->setRange(5.0, 500.0);
+    spinH->setDecimals(1);
+    spinH->setSuffix(QStringLiteral(" mm"));
+    spinH->setValue(defaultH);
+
+    QCheckBox *chkLockAspect = new QCheckBox(AppLang::tr("锁定纵横比", "Lock Aspect Ratio"), &dlg);
+    chkLockAspect->setChecked(true);
+
+    form->addWidget(new QLabel(AppLang::tr("板宽:", "Board Width:"), &dlg), 2, 0);
+    form->addWidget(spinW, 2, 1);
+    form->addWidget(chkLockAspect, 2, 2);
+
+    form->addWidget(new QLabel(AppLang::tr("板高:", "Board Height:"), &dlg), 3, 0);
+    form->addWidget(spinH, 3, 1);
+    lay->addLayout(form);
+
+    QCheckBox *chkSimplify = new QCheckBox(
+        AppLang::tr("轻度轮廓简化（减小文件体积，适合超大高分辨率图案）",
+                    "Light contour simplification (smaller file size for very high-res artwork)"),
+        &dlg);
+    chkSimplify->setChecked(false);
+    lay->addWidget(chkSimplify);
+
+    QLabel *summaryLbl = new QLabel(&dlg);
+    summaryLbl->setWordWrap(true);
+    summaryLbl->setStyleSheet(QStringLiteral("QLabel { color: #d0d0d0; font-size: 12px; padding: 8px; background: #232323; border: 1px solid #3c3c3c; border-radius: 6px; }"));
+    lay->addWidget(summaryLbl);
+
+    // 异步通过嘉立创 EDA CLI 检测当前是否为半离线（HALF_OFFLINE）或离线（OFFLINE）模式
+    auto detectedJlc = std::make_shared<JlcEdaCli::ModeInfo>();
+    auto detectedDone = std::make_shared<bool>(false);
+    QLabel *jlcDetectLbl = new QLabel(
+        AppLang::tr("嘉立创 CLI 检测：正在检测本地嘉立创 EDA 运行模式...",
+                    "JLCEDA CLI: Detecting local JLCEDA Pro run mode..."),
+        &dlg);
+    jlcDetectLbl->setWordWrap(true);
+    jlcDetectLbl->setOpenExternalLinks(true);
+    jlcDetectLbl->setStyleSheet(QStringLiteral("QLabel { color: #a8a8a8; font-size: 12px; padding: 6px 8px; background: #232323; border: 1px solid #383838; border-radius: 6px; }"));
+    lay->addWidget(jlcDetectLbl);
+
+    JlcEdaCli::detectModeAsync(&dlg, [jlcDetectLbl, detectedJlc, detectedDone](const JlcEdaCli::ModeInfo& info) {
+        *detectedJlc = info;
+        *detectedDone = true;
+        if (info.isHalfOffline()) {
+            jlcDetectLbl->setStyleSheet(QStringLiteral("QLabel { color: #a7d9b0; font-size: 12px; padding: 6px 8px; background: #242d26; border: 1px solid #354c3a; border-radius: 6px; }"));
+            jlcDetectLbl->setText(AppLang::tr(
+                "✓ 检测到嘉立创 EDA 专业版（半离线模式 HALF_OFFLINE）：导出后支持「一键导入进入 3D 预览」与「一键 PCB 打样直达下单页」。",
+                "✓ Detected JLCEDA Pro (HALF_OFFLINE): One-Click 3D Preview and One-Click PCB Ordering will be available after export."));
+        } else if (info.isOffline()) {
+            jlcDetectLbl->setStyleSheet(QStringLiteral("QLabel { color: #e6cc8a; font-size: 12px; padding: 6px 8px; background: #302b20; border: 1px solid #52462d; border-radius: 6px; }"));
+            jlcDetectLbl->setText(AppLang::tr(
+                "✓ 检测到嘉立创 EDA 专业版（离线模式 OFFLINE）：导出后支持「一键导入进入 3D 预览」，点「一键 PCB 打样」将自动临时切半离线获取下单页。",
+                "✓ Detected JLCEDA Pro (OFFLINE): One-Click 3D Preview works directly; One-Click PCB Order auto-switches to HALF_OFFLINE to get the order URL."));
+        } else if (info.bridgeConnected) {
+            jlcDetectLbl->setText(AppLang::tr(
+                "检测到嘉立创 EDA 当前为在线模式（%1），不启用本地 CLI 一键导入；导出后可在客户端手动打开 .eprj3。",
+                "Detected JLCEDA Pro in online mode (%1); local CLI one-click actions require HALF_OFFLINE or OFFLINE.").arg(info.mode));
+        } else if (info.cliFound) {
+            jlcDetectLbl->setText(AppLang::tr(
+                "已检测到本机安装了嘉立创 EDA 专业版，但尚未启动；导出完成后可一键启动客户端并使用 3D 预览与一键打样。",
+                "JLCEDA Pro is installed but not running; you can launch it with one click after export."));
+        } else {
+            jlcDetectLbl->setText(AppLang::tr(
+                "未检测到嘉立创 EDA 专业版 CLI（<a style='color:#9ecbff;' href='%1'>点此前往官网下载安装</a>，安装并设为半离线/离线模式后即可一键 3D 预览与一键打样）。",
+                "JLCEDA Pro CLI not detected (<a style='color:#9ecbff;' href='%1'>Download from official site</a>; set Half-Offline/Offline mode for one-click 3D & PCB ordering).")
+                .arg(JlcEdaCli::officialDownloadUrl()));
+        }
+    });
+
+    const BoardShapeConfig shape = currentBoardShape();
+    auto refreshSummary = [&]() {
+        const QString projName = Eprj3Exporter::sanitizeProjectName(editName->text());
+        const double wMm = spinW->value();
+        const double hMm = spinH->value();
+        const double shortMm = qMin(wMm, hMm);
+        const double rMm = (shape.cornerRadiusPct / 100.0) * shortMm;
+        const double holeMm = shape.holeEnabled ? (shape.holeDiameterPct / 100.0) * shortMm : 0.0;
+        const QString artDesc = isDoubleSidedMode()
+            ? AppLang::tr("双面艺术画（6 层）", "Double-Sided (6 layers)")
+            : AppLang::tr("透光艺术画（4 层 + 灯条文档线）", "Backlit (4 layers + LED doc lines)");
+        const QString silkDesc = isColorSilkMode()
+            ? AppLang::tr("彩色丝印（OBJ+BLOB，3D 设为 colorfulSilk + 白油沉金）", "Color Silkscreen (OBJ+BLOB, colorfulSilk + White/ENIG)")
+            : AppLang::tr("普通丝印（矢量轮廓）", "Normal Silkscreen (vector contours)");
+        const QString outlineDesc = shape.hasCustomOutline()
+            ? AppLang::tr("自定义 DXF 轮廓（%1 顶点）", "Custom DXF Outline (%1 pts)").arg(shape.customOutlineNorm.size())
+            : (shape.cornerRadiusPct > 0
+                ? AppLang::tr("圆角 R=%1 mm", "Corner R=%1 mm").arg(rMm, 0, 'f', 1)
+                : AppLang::tr("直角板框", "Sharp corners"));
+        const QString shapeDesc = shape.holeEnabled
+            ? AppLang::tr("%1，钥匙链孔 Ø%2 mm（%3）", "%1, Hole Ø%2 mm (%3)")
+                .arg(outlineDesc).arg(holeMm, 0, 'f', 1)
+                .arg(shape.holeMetalRing ? QStringLiteral("PTH 金属环") : QStringLiteral("NPTH 光孔"))
+            : AppLang::tr("%1，无开孔", "%1, No hole").arg(outlineDesc);
+        const QString outFile = QDir::toNativeSeparators(
+            QDir(QDir(editDir->text().trimmed()).filePath(projName)).filePath(projName + QStringLiteral(".eprj3")));
+        summaryLbl->setText(AppLang::tr(
+            "导出内容：%1 · %2\n板框外形：%3\n输出路径：%4",
+            "Contents: %1 · %2\nBoard Shape: %3\nOutput: %4")
+            .arg(artDesc, silkDesc, shapeDesc, outFile));
+    };
+
+    connect(btnBrowse, &QPushButton::clicked, &dlg, [&]() {
+        const QString d = QFileDialog::getExistingDirectory(&dlg, AppLang::tr("选择工程保存目录", "Select Project Parent Directory"), editDir->text());
+        if (!d.isEmpty()) {
+            editDir->setText(QDir::toNativeSeparators(d));
+            refreshSummary();
+        }
+    });
+    connect(spinW, QOverload<double>::of(&QDoubleSpinBox::valueChanged), &dlg, [&](double v) {
+        if (chkLockAspect->isChecked() && aspect > 0.0) {
+            QSignalBlocker b(spinH);
+            spinH->setValue(qBound(spinH->minimum(), v / aspect, spinH->maximum()));
+        }
+        refreshSummary();
+    });
+    connect(spinH, QOverload<double>::of(&QDoubleSpinBox::valueChanged), &dlg, [&](double v) {
+        if (chkLockAspect->isChecked() && aspect > 0.0) {
+            QSignalBlocker b(spinW);
+            spinW->setValue(qBound(spinW->minimum(), v * aspect, spinW->maximum()));
+        }
+        refreshSummary();
+    });
+    connect(editName, &QLineEdit::textChanged, &dlg, [&](const QString&) { refreshSummary(); });
+    connect(editDir, &QLineEdit::textChanged, &dlg, [&](const QString&) { refreshSummary(); });
+    refreshSummary();
+
+    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    box->button(QDialogButtonBox::Ok)->setText(AppLang::tr("导出工程", "Export Project"));
+    box->button(QDialogButtonBox::Cancel)->setText(AppLang::tr("取消", "Cancel"));
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(box);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    Eprj3ExportOptions opts;
+    opts.parentDirectory = editDir->text().trimmed();
+    opts.projectName = editName->text().trimmed();
+    opts.widthMm = spinW->value();
+    opts.heightMm = spinH->value();
+    opts.simplifyContours = chkSimplify->isChecked();
+
+    if (opts.parentDirectory.isEmpty()) return;
+    settings.setValue(QStringLiteral("eprj3/lastDir"), opts.parentDirectory);
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const Eprj3ExportResult res = exportEprj3ToDirectory(opts);
+    QApplication::restoreOverrideCursor();
+
+    if (res.ok) {
+        showEprj3ExportResultDialog(
+            res,
+            *detectedDone,
+            detectedJlc->exePath,
+            detectedJlc->bridgeConnected ? detectedJlc->mode : QString());
+    } else {
+        QMessageBox::warning(this, AppLang::tr("导出失败", "Export Failed"),
+                             res.errorMessage.isEmpty()
+                                 ? AppLang::tr("导出 .eprj3 工程时发生未知错误。", "Unknown error while exporting .eprj3 project.")
+                                 : res.errorMessage);
+    }
+}
+
+void MainWindow::showEprj3ExportResultDialog(const Eprj3ExportResult& res,
+                                             bool hasPreDetectedJlc,
+                                             const QString& preDetectedExe,
+                                             const QString& preDetectedMode)
+{
+    // 使用非模态持久窗口，点击“一键导入并进入 3D 预览”或“一键 PCB 打样”时绝不关闭本弹窗，也绝不隐藏本软件主窗口
+    auto *dlg = new QDialog(this, Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+    dlg->setObjectName(QStringLiteral("eprj3ResultDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    dlg->setModal(false);
+    dlg->setWindowTitle(AppLang::tr("导出 .eprj3 成功", ".eprj3 Export Succeeded"));
+    dlg->setMinimumWidth(520);
+
+    auto *root = new QVBoxLayout(dlg);
+    root->setContentsMargins(14, 14, 14, 14);
+    root->setSpacing(10);
+
+    auto *headline = new QLabel(
+        AppLang::tr("<b>嘉立创 EDA 专业版工程（.eprj3）已成功导出！</b>",
+                    "<b>JLCEDA Pro Project (.eprj3) Exported Successfully!</b>"),
+        dlg);
+    headline->setStyleSheet(QStringLiteral("QLabel { font-size: 14px; color: #f2f2f2; }"));
+    root->addWidget(headline);
+
+    auto *infoBox = new QLabel(
+        AppLang::tr(
+            "工程文件：%1\n"
+            "矢量图层：%2 个（共 %3 条轮廓环） · 彩色丝印贴图：%4 张",
+            "Project File: %1\n"
+            "Vector Layers: %2 (%3 contour loops) · Color Silkscreen Images: %4")
+            .arg(QDir::toNativeSeparators(res.eprj3FilePath))
+            .arg(res.vectorLayerCount)
+            .arg(res.totalSubpaths)
+            .arg(res.colorImageCount),
+        dlg);
+    infoBox->setWordWrap(true);
+    infoBox->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    infoBox->setStyleSheet(QStringLiteral(
+        "QLabel { color: #d4d4d4; font-size: 12px; padding: 8px 10px; background: #232323; border: 1px solid #3a3a3a; border-radius: 6px; }"));
+    root->addWidget(infoBox);
+
+    // 嘉立创 CLI 模式检测与快捷联动区（仅当检测到 HALF_OFFLINE 或 OFFLINE 时显示两大一键按钮）
+    auto *jlcGroup = new QGroupBox(AppLang::tr("嘉立创 EDA 快捷联动（CLI）", "JLCEDA Pro Quick Actions (CLI)"), dlg);
+    auto *jlcLay = new QVBoxLayout(jlcGroup);
+    jlcLay->setSpacing(8);
+
+    auto *jlcStatusLbl = new QLabel(dlg);
+    jlcStatusLbl->setWordWrap(true);
+    jlcStatusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    jlcStatusLbl->setOpenExternalLinks(true);
+    jlcStatusLbl->setStyleSheet(QStringLiteral("QLabel { color: #bdbdbd; font-size: 12px; }"));
+    jlcLay->addWidget(jlcStatusLbl);
+
+    auto *jlcBtnRow = new QHBoxLayout;
+    jlcBtnRow->setSpacing(8);
+
+    const bool isColorSilk = isColorSilkMode();
+
+    auto *btnOpen3D = new QPushButton(AppLang::tr("一键导入并进入 3D 预览", "One-Click Import & 3D Preview"), jlcGroup);
+    btnOpen3D->setObjectName(QStringLiteral("btnJlcOpen3D"));
+    btnOpen3D->setMinimumHeight(32);
+    btnOpen3D->setVisible(false);
+
+    auto *btnOrderPcb = new QPushButton(
+        isColorSilk
+            ? AppLang::tr("打开嘉立创 EDA（PCB 界面打样）", "Open in JLCEDA Pro (PCB View)")
+            : AppLang::tr("嘉立创一键 PCB 打样（直达下单页）", "One-Click JLCPCB Order (Open Web)"),
+        jlcGroup);
+    btnOrderPcb->setObjectName(QStringLiteral("btnJlcOrderPcb"));
+    btnOrderPcb->setProperty("accent", true);
+    btnOrderPcb->setMinimumHeight(32);
+    btnOrderPcb->setVisible(false);
+
+    auto *btnLaunchJlc = new QPushButton(AppLang::tr("一键启动嘉立创 EDA 专业版", "Launch JLCEDA Pro Client"), jlcGroup);
+    btnLaunchJlc->setObjectName(QStringLiteral("btnJlcLaunch"));
+    btnLaunchJlc->setProperty("accent", true);
+    btnLaunchJlc->setMinimumHeight(32);
+    btnLaunchJlc->setVisible(false);
+
+    auto *btnDownloadJlc = new QPushButton(AppLang::tr("一键前往官网下载安装嘉立创 EDA 专业版", "Download JLCEDA Pro (Official Site)"), jlcGroup);
+    btnDownloadJlc->setObjectName(QStringLiteral("btnJlcDownload"));
+    btnDownloadJlc->setProperty("accent", true);
+    btnDownloadJlc->setMinimumHeight(32);
+    btnDownloadJlc->setVisible(false);
+
+    jlcBtnRow->addWidget(btnOpen3D);
+    jlcBtnRow->addWidget(btnOrderPcb);
+    jlcBtnRow->addWidget(btnLaunchJlc);
+    jlcBtnRow->addWidget(btnDownloadJlc);
+    jlcLay->addLayout(jlcBtnRow);
+
+    auto *jlcProgressBar = new QProgressBar(jlcGroup);
+    jlcProgressBar->setObjectName(QStringLiteral("jlcProgressBar"));
+    jlcProgressBar->setRange(0, 100);
+    jlcProgressBar->setValue(0);
+    jlcProgressBar->setTextVisible(true);
+    jlcProgressBar->setFormat(QStringLiteral("%p%"));
+    jlcProgressBar->setFixedHeight(18);
+    jlcProgressBar->hide();
+    jlcLay->addWidget(jlcProgressBar);
+
+    auto *jlcOpStatus = new QLabel(dlg);
+    jlcOpStatus->setWordWrap(true);
+    jlcOpStatus->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
+    jlcOpStatus->setOpenExternalLinks(true);
+    jlcOpStatus->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    jlcOpStatus->setStyleSheet(QStringLiteral(
+        "QLabel { color: #c8c8c8; font-size: 12px; padding: 6px 8px; background: #232323; border: 1px solid #3a3a3a; border-radius: 5px; }"));
+    jlcOpStatus->hide();
+    jlcLay->addWidget(jlcOpStatus);
+
+    root->addWidget(jlcGroup);
+
+    auto curInfo = std::make_shared<JlcEdaCli::ModeInfo>();
+    auto applyModeInfo = [dlg, jlcStatusLbl, btnOpen3D, btnOrderPcb, btnLaunchJlc, btnDownloadJlc, curInfo, isColorSilk](const JlcEdaCli::ModeInfo& info) {
+        *curInfo = info;
+        dlg->setProperty("jlcMode", info.mode);
+        dlg->setProperty("jlcCliFound", info.cliFound);
+        if (info.isHalfOfflineOrOffline()) {
+            btnOpen3D->setVisible(true);
+            btnOrderPcb->setVisible(true);
+            btnLaunchJlc->setVisible(false);
+            btnDownloadJlc->setVisible(false);
+            if (info.isHalfOffline()) {
+                jlcStatusLbl->setStyleSheet(QStringLiteral("QLabel { color: #a7d9b0; font-size: 12px; }"));
+                jlcStatusLbl->setText(AppLang::tr(
+                    "✓ 已检测到嘉立创 EDA 专业版（半离线模式 HALF_OFFLINE）。点击下方按钮后本软件窗口将保持开启不消失：",
+                    "✓ JLCEDA Pro detected (HALF_OFFLINE). PCB_lightgraph stays open when launching:"));
+            } else {
+                jlcStatusLbl->setStyleSheet(QStringLiteral("QLabel { color: #e6cc8a; font-size: 12px; }"));
+                jlcStatusLbl->setText(isColorSilk
+                    ? AppLang::tr(
+                        "✓ 已检测到嘉立创 EDA 专业版（离线模式 OFFLINE）。可直接打开 3D 预览或进入 PCB 界面手动「导出 → PCB/FPC 一键打样」：",
+                        "✓ JLCEDA Pro detected (OFFLINE). Open 3D Preview or PCB View directly to order via Export → PCB/FPC Order:")
+                    : AppLang::tr(
+                        "✓ 已检测到嘉立创 EDA 专业版（离线模式 OFFLINE）。支持一键导入进入 3D 预览；点「一键 PCB 打样」会自动临时切半离线获取下单页并恢复：",
+                        "✓ JLCEDA Pro detected (OFFLINE). 3D Preview works directly; One-Click PCB Order auto-switches to HALF_OFFLINE and restores afterwards:"));
+            }
+        } else {
+            btnOpen3D->setVisible(false);
+            btnOrderPcb->setVisible(false);
+            btnLaunchJlc->setVisible(info.cliFound && !info.bridgeConnected);
+            btnDownloadJlc->setVisible(!info.cliFound);
+            jlcStatusLbl->setStyleSheet(QStringLiteral("QLabel { color: #a8a8a8; font-size: 12px; }"));
+            if (info.bridgeConnected) {
+                jlcStatusLbl->setText(AppLang::tr(
+                    "当前嘉立创 EDA 为在线模式（%1），未启用本地 CLI 一键导入；请直接在客户端通过「文件 → 打开 → 工程」选择 .eprj3。",
+                    "JLCEDA Pro is in %1 mode (CLI buttons require HALF_OFFLINE or OFFLINE). Open the .eprj3 manually in JLCEDA Pro.").arg(info.mode));
+            } else if (info.cliFound) {
+                jlcStatusLbl->setText(AppLang::tr(
+                    "已检测到本机安装了嘉立创 EDA 专业版，但客户端尚未运行。点击下方按钮一键启动后将自动重连并解锁 3D 预览与一键打样：",
+                    "JLCEDA Pro is installed but not currently running. Click below to launch it and auto-connect:"));
+            } else {
+                jlcStatusLbl->setText(AppLang::tr(
+                    "未探测到嘉立创 EDA 专业版客户端（CLI 需要桌面客户端 v4.1.70 及以上并设为半离线/离线模式）。可点击下方按钮直接前往官网下载安装：",
+                    "JLCEDA Pro desktop client CLI not detected (requires v4.1.70+ in Half-Offline or Offline mode). Download from the official website:"));
+            }
+        }
+        dlg->adjustSize();
+    };
+
+    if (hasPreDetectedJlc) {
+        JlcEdaCli::ModeInfo pre;
+        pre.cliFound = !preDetectedExe.isEmpty();
+        pre.bridgeConnected = !preDetectedMode.isEmpty();
+        pre.exePath = preDetectedExe;
+        pre.mode = preDetectedMode.toUpper();
+        applyModeInfo(pre);
+    } else {
+        jlcStatusLbl->setText(AppLang::tr("正在通过嘉立创 CLI 检测运行模式...", "Detecting JLCEDA Pro CLI mode..."));
+        JlcEdaCli::detectModeAsync(dlg, applyModeInfo);
+    }
+
+    const QString eprj3Path = res.eprj3FilePath;
+    const QString projectDir = res.projectDir;
+    const QString maskColorKey = currentMaskColorKey();
+    const QString finishKey = currentSurfaceFinishKey();
+    const QString maskDisplay = combo_maskColor ? combo_maskColor->currentText() : maskColorKey;
+    const QString finishDisplay = combo_surfaceFinish ? combo_surfaceFinish->currentText() : finishKey;
+    auto activeVisibleSessionId = std::make_shared<QString>();
+
+    // 弹窗关闭时优雅释放 CLI 会话（不销毁嘉立创可见窗口，用户可继续在嘉立创内自由操作）
+    QObject::connect(dlg, &QDialog::finished, dlg, [curInfo, activeVisibleSessionId](int) {
+        if (!activeVisibleSessionId->isEmpty() && !curInfo->exePath.isEmpty()) {
+            JlcEdaCli::releaseSessionAsync(curInfo->exePath, *activeVisibleSessionId, false);
+            activeVisibleSessionId->clear();
+        }
+    });
+
+    QObject::connect(btnDownloadJlc, &QPushButton::clicked, dlg, [jlcOpStatus, dlg]() {
+        const QString url = JlcEdaCli::officialDownloadUrl();
+        if (qEnvironmentVariableIntValue("PCBLG_SUPPRESS_BROWSER_OPEN") != 1) {
+            QDesktopServices::openUrl(QUrl(url));
+        }
+        jlcOpStatus->setStyleSheet(QStringLiteral(
+            "QLabel { color: #a7d9b0; font-size: 12px; padding: 6px 8px; background: #242d26; border: 1px solid #354c3a; border-radius: 5px; }"));
+        jlcOpStatus->setText(AppLang::tr(
+            "已打开嘉立创 EDA 专业版官方下载页：<br><a style='color:#9ecbff;' href='%1'>%1</a><br>安装并开启半离线/离线模式后，点击下方「重新检测嘉立创 CLI」即可一键 3D 预览与打样。",
+            "Opened official JLCEDA Pro download page:<br><a style='color:#9ecbff;' href='%1'>%1</a><br>After installing & enabling Half-Offline/Offline mode, click Re-detect CLI.")
+            .arg(url.toHtmlEscaped()));
+        jlcOpStatus->show();
+        dlg->adjustSize();
+    });
+
+    QObject::connect(btnLaunchJlc, &QPushButton::clicked, dlg, [dlg, btnLaunchJlc, jlcOpStatus, curInfo, applyModeInfo]() {
+        if (curInfo->exePath.isEmpty()) return;
+        btnLaunchJlc->setEnabled(false);
+        QProcess::startDetached(curInfo->exePath, {});
+        jlcOpStatus->setStyleSheet(QStringLiteral(
+            "QLabel { color: #d0d0d0; font-size: 12px; padding: 6px 8px; background: #232323; border: 1px solid #3a3a3a; border-radius: 5px; }"));
+        jlcOpStatus->setText(AppLang::tr("正在启动嘉立创 EDA 专业版并等待 CLI 就绪...",
+                                         "Launching JLCEDA Pro and waiting for CLI bridge..."));
+        jlcOpStatus->show();
+        dlg->adjustSize();
+
+        auto tries = std::make_shared<int>(0);
+        auto *pollTimer = new QTimer(dlg);
+        pollTimer->setInterval(1500);
+        QObject::connect(pollTimer, &QTimer::timeout, dlg, [dlg, pollTimer, tries, btnLaunchJlc, jlcOpStatus, applyModeInfo]() {
+            (*tries)++;
+            JlcEdaCli::detectModeAsync(dlg, [dlg, pollTimer, tries, btnLaunchJlc, jlcOpStatus, applyModeInfo](const JlcEdaCli::ModeInfo& info) {
+                if (info.bridgeConnected) {
+                    pollTimer->stop();
+                    pollTimer->deleteLater();
+                    btnLaunchJlc->setEnabled(true);
+                    jlcOpStatus->hide();
+                    applyModeInfo(info);
+                } else if (*tries >= 14) {
+                    pollTimer->stop();
+                    pollTimer->deleteLater();
+                    btnLaunchJlc->setEnabled(true);
+                    jlcOpStatus->setText(AppLang::tr("等待 CLI 就绪超时，请确认嘉立创 EDA 已完成启动后点击下方「重新检测嘉立创 CLI」。",
+                                                     "Timed out waiting for JLCEDA Pro CLI; click Re-detect once the client finishes starting."));
+                    dlg->adjustSize();
+                }
+            });
+        });
+        pollTimer->start();
+    });
+
+    QObject::connect(btnOpen3D, &QPushButton::clicked, dlg, [dlg, btnOpen3D, btnOrderPcb, jlcProgressBar, jlcOpStatus, curInfo, eprj3Path, isColorSilk, maskColorKey, finishKey, activeVisibleSessionId]() {
+        if (!curInfo->isHalfOfflineOrOffline() || curInfo->exePath.isEmpty()) return;
+        dlg->setProperty("jlcOpBusy", true);
+        dlg->setProperty("jlcOp3dOk", QVariant());
+        btnOpen3D->setEnabled(false);
+        btnOrderPcb->setEnabled(false);
+        jlcProgressBar->setRange(0, 100);
+        jlcProgressBar->setValue(8);
+        jlcProgressBar->show();
+        jlcOpStatus->setStyleSheet(QStringLiteral(
+            "QLabel { color: #d0d0d0; font-size: 12px; padding: 6px 8px; background: #232323; border: 1px solid #3a3a3a; border-radius: 5px; }"));
+        jlcOpStatus->setText(AppLang::tr("正在通过嘉立创 CLI 导入工程并打开 3D 预览（本软件界面保持开启）...",
+                                         "Importing project and opening 3D Preview in JLCEDA Pro..."));
+        jlcOpStatus->show();
+        dlg->adjustSize();
+
+        JlcEdaCli::openIn3DPreviewAsync(
+            curInfo->exePath,
+            eprj3Path,
+            *activeVisibleSessionId,
+            isColorSilk,
+            maskColorKey,
+            finishKey,
+            dlg,
+            [jlcProgressBar, jlcOpStatus](int pct, const QString& msg) {
+                jlcProgressBar->setValue(qBound(0, pct, 100));
+                jlcOpStatus->setText(msg);
+            },
+            [dlg, btnOpen3D, btnOrderPcb, jlcProgressBar, jlcOpStatus, isColorSilk, activeVisibleSessionId](const JlcEdaCli::ActionResult& ar) {
+                dlg->setProperty("jlcOpBusy", false);
+                dlg->setProperty("jlcOp3dOk", ar.ok);
+                dlg->setProperty("jlcSilkSyncedIn3D", ar.silkSyncedIn3D);
+                dlg->setProperty("jlcOpError", ar.error);
+                if (ar.ok && !ar.sessionId.isEmpty()) {
+                    *activeVisibleSessionId = ar.sessionId;
+                    dlg->setProperty("jlcSessionId", ar.sessionId);
+                }
+                btnOpen3D->setEnabled(true);
+                btnOrderPcb->setEnabled(true);
+                if (ar.ok) {
+                    jlcProgressBar->setValue(100);
+                    jlcOpStatus->setStyleSheet(QStringLiteral(
+                        "QLabel { color: #a7d9b0; font-size: 12px; padding: 6px 8px; background: #242d26; border: 1px solid #354c3a; border-radius: 5px; }"));
+                    QString extra;
+                    if (isColorSilk) {
+                        extra = ar.silkSyncedIn3D
+                            ? AppLang::tr("<br>• 已自动将嘉立创 3D 预览的「丝印工艺」切换为<b>彩色丝印</b>。",
+                                          "<br>• Automatically switched JLCEDA 3D Preview Silkscreen Technology to <b>Colorful Silk Screen</b>.")
+                            : AppLang::tr("<br>• 提示：如嘉立创 3D 预览右侧仍显示「标准丝印」，请在右侧属性面板将「丝印工艺」改为<b>彩色丝印</b>。",
+                                          "<br>• Tip: If JLCEDA 3D right panel still shows Standard Silk Screen, switch Silkscreen Technology to <b>Colorful Silk Screen</b>.");
+                    }
+                    jlcOpStatus->setText(AppLang::tr(
+                        "✓ 已在嘉立创 EDA 专业版中导入工程并进入 3D 预览！本软件界面保持开启，你也可随时点击右侧按钮一键打样。%1",
+                        "✓ Project opened in JLCEDA Pro 3D Preview! PCB_lightgraph remains open.%1").arg(extra));
+                } else {
+                    jlcProgressBar->hide();
+                    jlcOpStatus->setStyleSheet(QStringLiteral(
+                        "QLabel { color: #e6cc8a; font-size: 12px; padding: 6px 8px; background: #302b20; border: 1px solid #52462d; border-radius: 5px; }"));
+                    jlcOpStatus->setText(AppLang::tr("导入或进入 3D 预览失败：%1", "Failed to open 3D Preview: %1").arg(ar.error));
+                }
+                jlcOpStatus->updateGeometry();
+                dlg->adjustSize();
+                QTimer::singleShot(0, dlg, [dlg]() { dlg->adjustSize(); });
+            });
+    });
+
+    QObject::connect(btnOrderPcb, &QPushButton::clicked, dlg, [dlg, btnOpen3D, btnOrderPcb, jlcProgressBar, jlcOpStatus, curInfo, eprj3Path, isColorSilk, maskColorKey, maskDisplay, finishDisplay, activeVisibleSessionId]() {
+        if (!curInfo->isHalfOfflineOrOffline() || curInfo->exePath.isEmpty()) return;
+
+        // 下单前/下单页必选工艺核对提示
+        const QString silkTextZh = (maskColorKey == QStringLiteral("白色")) ? QStringLiteral("黑色字符/丝印") : QStringLiteral("白色字符/丝印");
+        const QString craftChecklistHtml = isColorSilk
+            ? AppLang::tr(
+                "<b style='color:#f2c97d;'>⚠ 下单网页必选核对：</b>一定一定要手动选中 <b>白色阻焊</b> + <b>沉金（ENIG）</b> + <b>彩色丝印（UV 彩印）</b>！",
+                "<b style='color:#f2c97d;'>⚠ Order Page Checklist:</b> You MUST select <b>White Solder Mask</b> + <b>ENIG Gold</b> + <b>Colorful Silkscreen</b>!")
+            : AppLang::tr(
+                "<b style='color:#f2c97d;'>⚠ 下单网页必选核对：</b>一定一定要手动选中 <b>%1阻焊</b> + <b>%2</b> + <b>%3</b>！",
+                "<b style='color:#f2c97d;'>⚠ Order Page Checklist:</b> You MUST select <b>%1 Solder Mask</b> + <b>%2</b> + matching silkscreen!")
+                .arg(maskDisplay, finishDisplay, silkTextZh);
+
+        // 彩色丝印：由于嘉立创 CLI 直达下单接口会静默卡住不弹确认框，直接打开并置顶嘉立创 EDA 的 PCB 编辑器界面，
+        // 并弹出引导对话框指导用户在嘉立创菜单点击「导出 -> PCB/FPC 一键打样」。
+        if (isColorSilk) {
+            dlg->setProperty("jlcOpBusy", true);
+            dlg->setProperty("jlcOpPcbOk", QVariant());
+            btnOpen3D->setEnabled(false);
+            btnOrderPcb->setEnabled(false);
+            jlcProgressBar->setRange(0, 100);
+            jlcProgressBar->setValue(10);
+            jlcProgressBar->show();
+            jlcOpStatus->setStyleSheet(QStringLiteral(
+                "QLabel { color: #d0d0d0; font-size: 12px; padding: 6px 8px; background: #232323; border: 1px solid #3a3a3a; border-radius: 5px; }"));
+            jlcOpStatus->setText(AppLang::tr("阶段 1/3：正在嘉立创 EDA 中打开 PCB 界面...",
+                                             "Stage 1/3: Opening PCB editor in JLCEDA Pro..."));
+            jlcOpStatus->show();
+            dlg->adjustSize();
+
+            JlcEdaCli::openInPcbEditorAsync(
+                curInfo->exePath,
+                eprj3Path,
+                *activeVisibleSessionId,
+                dlg,
+                [jlcProgressBar, jlcOpStatus](int pct, const QString& msg) {
+                    jlcProgressBar->setValue(qBound(0, pct, 100));
+                    jlcOpStatus->setText(msg);
+                },
+                [dlg, btnOpen3D, btnOrderPcb, jlcProgressBar, jlcOpStatus, craftChecklistHtml, activeVisibleSessionId](const JlcEdaCli::ActionResult& ar) {
+                    dlg->setProperty("jlcOpBusy", false);
+                    dlg->setProperty("jlcOpPcbOk", ar.ok);
+                    dlg->setProperty("jlcOpError", ar.error);
+                    if (ar.ok && !ar.sessionId.isEmpty()) {
+                        *activeVisibleSessionId = ar.sessionId;
+                        dlg->setProperty("jlcSessionId", ar.sessionId);
+                    }
+                    btnOpen3D->setEnabled(true);
+                    btnOrderPcb->setEnabled(true);
+                    if (ar.ok) {
+                        jlcProgressBar->setValue(100);
+                        jlcOpStatus->setStyleSheet(QStringLiteral(
+                            "QLabel { color: #a7d9b0; font-size: 12px; padding: 6px 8px; background: #242d26; border: 1px solid #354c3a; border-radius: 5px; }"));
+                        jlcOpStatus->setText(AppLang::tr(
+                            "✓ 已在嘉立创 EDA 专业版中打开 PCB 界面并置顶窗口！<br>"
+                            "▶ <b>下单操作</b>：请在嘉立创 EDA 顶部菜单点击「<b>导出 → PCB/FPC 一键打样</b>」，"
+                            "在弹出的彩色丝印提示中点「<b>是</b>」即可进入在线下单页。<br>%1",
+                            "✓ PCB editor opened and brought to front in JLCEDA Pro!<br>"
+                            "▶ <b>Next step</b>: Click <b>Export → One-click PCB/FPC Order</b> in JLCEDA Pro's top menu, "
+                            "then click <b>Yes</b> on the colorful silkscreen prompt.<br>%1")
+                            .arg(craftChecklistHtml));
+                        jlcOpStatus->updateGeometry();
+                        dlg->adjustSize();
+                        QTimer::singleShot(0, dlg, [dlg]() { dlg->adjustSize(); });
+
+                        if (qEnvironmentVariableIntValue("PCBLG_SKIP_ORDER_CONFIRM") != 1) {
+                            QMessageBox guide(dlg);
+                            guide.setIcon(QMessageBox::Information);
+                            guide.setWindowTitle(AppLang::tr("彩色丝印打样引导", "Color Silkscreen PCB Order Guide"));
+                            guide.setText(AppLang::tr(
+                                "已在嘉立创 EDA 中为你打开本工程的 PCB 界面！\n\n"
+                                "请按以下步骤完成彩色丝印 PCB 下单：\n"
+                                "  1. 在嘉立创 EDA 顶部菜单依次点击：【导出 → PCB/FPC 一键打样】\n"
+                                "  2. 弹出彩色丝印确认提示时，手动点击【是】生成彩色丝印生产文件\n"
+                                "  3. 跳转进入在线下单网页后，务必手动改选以下三项工艺：\n"
+                                "     • 阻焊颜色：白色（彩色丝印必须使用白色阻焊）\n"
+                                "     • 表面处理工艺：沉金（ENIG）\n"
+                                "     • 丝印工艺：彩色丝印（UV 彩印）\n\n"
+                                "（注意：嘉立创默认会选中绿色阻焊 + 喷锡，务必手动改选上述三项后再下单！）",
+                                "Your project's PCB view is now open in JLCEDA Pro!\n\n"
+                                "Follow these steps to place your Color Silkscreen PCB order:\n"
+                                "  1. In JLCEDA Pro's top menu, click: Export → PCB/FPC Order\n"
+                                "  2. Click [Yes] when prompted to generate Colorful Silkscreen fabrication files\n"
+                                "  3. On the JLCPCB web order page, manually select:\n"
+                                "     • Solder Mask Color: White\n"
+                                "     • Surface Finish: ENIG (Immersion Gold)\n"
+                                "     • Silkscreen: Colorful Silkscreen\n\n"
+                                "(Note: Defaults to Green mask + HASL — always verify before checkout!)"));
+                            guide.addButton(AppLang::tr("我知道了", "Got It"), QMessageBox::AcceptRole);
+                            guide.exec();
+                        }
+                    } else {
+                        jlcProgressBar->hide();
+                        jlcOpStatus->setStyleSheet(QStringLiteral(
+                            "QLabel { color: #e6cc8a; font-size: 12px; padding: 6px 8px; background: #302b20; border: 1px solid #52462d; border-radius: 5px; }"));
+                        jlcOpStatus->setText(AppLang::tr(
+                            "打开嘉立创 EDA PCB 界面失败：%1",
+                            "Failed to open PCB view in JLCEDA Pro: %1").arg(ar.error));
+                        jlcOpStatus->updateGeometry();
+                        dlg->adjustSize();
+                        QTimer::singleShot(0, dlg, [dlg]() { dlg->adjustSize(); });
+                    }
+                });
+            return;
+        }
+
+        // 普通/非彩印模式：保持一键直达在线 PCB 下单网页流程
+        if (qEnvironmentVariableIntValue("PCBLG_SKIP_ORDER_CONFIRM") != 1) {
+            QMessageBox warn(dlg);
+            warn.setIcon(QMessageBox::Warning);
+            warn.setWindowTitle(AppLang::tr("下单前工艺必选提醒", "Important Craft Selection Reminder"));
+            warn.setText(AppLang::tr(
+                "进入嘉立创在线 PCB 下单网页后，请一定一定要手动检查并选中与本软件一致的工艺：\n\n"
+                "  1. 阻焊颜色：%1\n"
+                "  2. 表面处理工艺：%2\n"
+                "  3. 字符/丝印：%3\n\n"
+                "注意：嘉立创一键打样接口默认会勾选「绿色阻焊 + 有铅喷锡」，请务必手动改选为上述工艺后再提交订单！",
+                "On the JLCPCB online order page, you MUST manually select your matching PCB craft:\n\n"
+                "  1. Solder Mask Color: %1\n"
+                "  2. Surface Finish: %2\n\n"
+                "Note: JLCEDA's order API defaults to Green mask + HASL. Always verify before checkout!")
+                .arg(maskDisplay, finishDisplay, silkTextZh));
+            QPushButton* goBtn = warn.addButton(AppLang::tr("我已知晓，一键跳转下单页", "Got It — Proceed to Order Page"), QMessageBox::AcceptRole);
+            warn.addButton(AppLang::tr("取消", "Cancel"), QMessageBox::RejectRole);
+            warn.setDefaultButton(goBtn);
+            warn.exec();
+            if (warn.clickedButton() != goBtn) {
+                return;
+            }
+        }
+
+        dlg->setProperty("jlcOpBusy", true);
+        dlg->setProperty("jlcOpOrderOk", QVariant());
+        dlg->setProperty("jlcOrderUrl", QString());
+        btnOpen3D->setEnabled(false);
+        btnOrderPcb->setEnabled(false);
+        jlcProgressBar->setRange(0, 100);
+        jlcProgressBar->setValue(5);
+        jlcProgressBar->show();
+        jlcOpStatus->setStyleSheet(QStringLiteral(
+            "QLabel { color: #d0d0d0; font-size: 12px; padding: 6px 8px; background: #232323; border: 1px solid #3a3a3a; border-radius: 5px; }"));
+        jlcOpStatus->setText(AppLang::tr("阶段 1/4：正在准备调用嘉立创原生 Gerber 与一键 PCB 打样接口...",
+                                         "Stage 1/4: Preparing JLCEDA native Gerber & One-Click PCB Order API..."));
+        jlcOpStatus->show();
+        dlg->adjustSize();
+
+        JlcEdaCli::orderPcbOneClickAsync(
+            curInfo->exePath,
+            eprj3Path,
+            *activeVisibleSessionId,
+            isColorSilk,
+            dlg,
+            [jlcProgressBar, jlcOpStatus](int pct, const QString& msg) {
+                jlcProgressBar->setValue(qBound(0, pct, 100));
+                jlcOpStatus->setText(msg);
+            },
+            [dlg, btnOpen3D, btnOrderPcb, jlcProgressBar, jlcOpStatus, craftChecklistHtml](const JlcEdaCli::ActionResult& ar) {
+                dlg->setProperty("jlcOpBusy", false);
+                dlg->setProperty("jlcOpOrderOk", ar.ok);
+                dlg->setProperty("jlcOrderUrl", ar.orderUrl);
+                dlg->setProperty("jlcSwitchedMode", ar.switchedModeForOrder);
+                dlg->setProperty("jlcAutoConfirmedColorSilk", ar.autoConfirmedColorSilk);
+                dlg->setProperty("jlcOpError", ar.error);
+                btnOpen3D->setEnabled(true);
+                btnOrderPcb->setEnabled(true);
+                if (ar.ok && !ar.orderUrl.isEmpty()) {
+                    jlcProgressBar->setValue(100);
+                    if (qEnvironmentVariableIntValue("PCBLG_SUPPRESS_BROWSER_OPEN") != 1) {
+                        QDesktopServices::openUrl(QUrl(ar.orderUrl));
+                    }
+                    jlcOpStatus->setStyleSheet(QStringLiteral(
+                        "QLabel { color: #a7d9b0; font-size: 12px; padding: 6px 8px; background: #242d26; border: 1px solid #354c3a; border-radius: 5px; }"));
+                    QString notes;
+                    if (ar.switchedModeForOrder) {
+                        notes += AppLang::tr("（已自动临时切半离线获取链接并恢复原模式）", " (auto-switched to HALF_OFFLINE and restored)");
+                    }
+                    if (ar.autoConfirmedColorSilk) {
+                        notes += AppLang::tr("（已自动确认生成彩色丝印制造文件）", " (auto-confirmed colorful silkscreen files)");
+                    }
+                    jlcOpStatus->setText(AppLang::tr(
+                        "✓ 已在默认浏览器中直达嘉立创在线 PCB 下单网页！%1<br>%2<br>若浏览器未自动弹出，可点击：<a style='color:#9ecbff;' href='%3'>%3</a>",
+                        "✓ Opened JLCPCB online order page in your browser!%1<br>%2<br>Direct link: <a style='color:#9ecbff;' href='%3'>%3</a>")
+                        .arg(notes, craftChecklistHtml, ar.orderUrl.toHtmlEscaped()));
+                } else {
+                    jlcProgressBar->hide();
+                    jlcOpStatus->setStyleSheet(QStringLiteral(
+                        "QLabel { color: #e6cc8a; font-size: 12px; padding: 6px 8px; background: #302b20; border: 1px solid #52462d; border-radius: 5px; }"));
+                    jlcOpStatus->setText(AppLang::tr(
+                        "一键 PCB 打样未能跳转：%1",
+                        "One-click PCB order failed: %1").arg(ar.error));
+                }
+                jlcOpStatus->updateGeometry();
+                dlg->adjustSize();
+                QTimer::singleShot(0, dlg, [dlg]() { dlg->adjustSize(); });
+            });
+    });
+
+    // 底部按钮栏
+    auto *bottomRow = new QHBoxLayout;
+    bottomRow->setSpacing(8);
+    auto *btnOpenFolder = new QPushButton(AppLang::tr("打开所在文件夹", "Open Folder"), dlg);
+    auto *btnRedetect = new QPushButton(AppLang::tr("重新检测嘉立创 CLI", "Re-detect CLI"), dlg);
+    auto *btnClose = new QPushButton(AppLang::tr("关闭", "Close"), dlg);
+    bottomRow->addWidget(btnOpenFolder);
+    bottomRow->addWidget(btnRedetect);
+    bottomRow->addStretch(1);
+    bottomRow->addWidget(btnClose);
+    root->addLayout(bottomRow);
+
+    QObject::connect(btnOpenFolder, &QPushButton::clicked, dlg, [projectDir]() {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(projectDir));
+    });
+    QObject::connect(btnRedetect, &QPushButton::clicked, dlg, [dlg, jlcStatusLbl, applyModeInfo]() {
+        jlcStatusLbl->setText(AppLang::tr("正在重新检测嘉立创 CLI...", "Re-detecting JLCEDA CLI..."));
+        JlcEdaCli::detectModeAsync(dlg, applyModeInfo);
+    });
+    QObject::connect(btnClose, &QPushButton::clicked, dlg, &QDialog::accept);
+
+    dlg->adjustSize();
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void MainWindow::exportLayers() {
+    if (processedOrigin.isNull()) return;
+
     QString d = QFileDialog::getExistingDirectory(this, AppLang::tr("选择导出目录", "Select Export Directory"));
     if (d.isEmpty()) return;
 
-    const QString finishType = currentSurfaceFinishKey();
-    QString finishName = finishType.contains("沉金") ? "ENIG"
-                       : finishType.contains("OSP") ? "OSP"
-                       : "HASL";
-
-    bool success = m_layerGenerator.exportLayersToFiles(m_layers, d, finishName, m_ledStrips);
+    const bool success = exportAllLayersToDirectory(d);
 
     if (success) {
-        QMessageBox::information(this, AppLang::tr("导出成功", "Export Succeeded"), AppLang::tr("图纸已导出，灯条参考图为透明底色。", "Layers exported. LED reference layer has a transparent background."));
+        QString msg = isDoubleSidedMode()
+            ? (isColorSilkMode()
+                ? AppLang::tr("双面艺术画 6 层图纸已导出（正反丝印为彩色原图 PNG）。",
+                              "Double-sided 6 layers exported (Top/Bottom silkscreens saved as full-color PNGs).")
+                : AppLang::tr("双面艺术画 6 层图纸（正反铜层/阻焊/丝印）已导出。",
+                              "Double-sided 6 layers (Top/Bottom Copper, Mask, Silk) exported."))
+            : (isColorSilkMode()
+                ? AppLang::tr("图纸已导出（顶层丝印为彩色原图 PNG，灯条参考图为透明底色）。",
+                              "Layers exported (Top Silk saved as full-color PNG; LED reference has transparent background).")
+                : AppLang::tr("图纸已导出，灯条参考图为透明底色。",
+                              "Layers exported. LED reference layer has a transparent background."));
+        if (currentBoardShape().isActive()) {
+            msg += AppLang::tr("\n同时已导出矢量板框与开孔文件：板框与开孔(Board_Outline).dxf 与参考图 PNG。",
+                               "\nVector board outline & hole files also exported: 板框与开孔(Board_Outline).dxf and reference PNG.");
+        }
+        QMessageBox::information(this, AppLang::tr("导出成功", "Export Succeeded"), msg);
 
         // 求 star 弹窗：导出成功后引导用户去 GitHub 支持
         QMessageBox starBox(this);
@@ -3010,18 +6524,18 @@ void MainWindow::exportLayers() {
         starBox.setWindowTitle(AppLang::tr("导出成功 🎉", "Export Succeeded 🎉"));
         starBox.setText(AppLang::tr(
             "图纸已成功导出！\n\n"
-            "如果「PCB_lightgraph」帮到了你，\n"
+            "如果「%1」帮到了你，\n"
             "欢迎到 GitHub 点一个 Star 支持作者 ⭐\n\n"
-            "https://github.com/tomatorigid/PCB_lightgraph",
+            "%2",
             "Layers exported successfully!\n\n"
-            "If PCB_lightgraph helped you,\n"
+            "If %1 helped you,\n"
             "please consider giving it a Star on GitHub ⭐\n\n"
-            "https://github.com/tomatorigid/PCB_lightgraph"));
+            "%2").arg(AppInfo::name(), AppInfo::githubUrl()));
         QPushButton *starBtn = starBox.addButton(AppLang::tr("去 GitHub 点个 Star ⭐", "Star on GitHub ⭐"), QMessageBox::AcceptRole);
         starBox.addButton(AppLang::tr("下次再说", "Maybe Later"), QMessageBox::RejectRole);
         starBox.exec();
         if (starBox.clickedButton() == starBtn) {
-            QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/tomatorigid/PCB_lightgraph")));
+            QDesktopServices::openUrl(QUrl(AppInfo::githubUrl()));
         }
     } else {
         QMessageBox::warning(this, AppLang::tr("导出失败", "Export Failed"), AppLang::tr("导出过程中发生错误，请检查目录权限。", "An error occurred during export. Please check directory permissions."));
@@ -3037,38 +6551,50 @@ float MainWindow::distanceToSegment(QPoint p, QPoint v, QPoint w) {
 }
 void MainWindow::resizeEvent(QResizeEvent *event) {
     QMainWindow::resizeEvent(event);
-    if (!m_previewComposite.isNull()) {
+    const QImage active2D = current2DDisplayComposite();
+    if (!active2D.isNull()) {
         clampPreviewPan();
-        updateCompositePreview(m_previewComposite);
+        updateCompositePreview(active2D);
     } else if (!processedOrigin.isNull()) {
         updateProcess();
     }
 
     // 窗口尺寸变化只重绘当前可见阶段，不触发新的图像处理。
-    if (l_copper && m_previewLayers.contains("Top_Copper")) {
-        updateLayerPreview(
-            l_copper,
-            m_previewLayers["Top_Copper"],
-            m_layerPreviewStates[l_copper]);
+    for (auto it = m_layerPreviewKeys.constBegin(); it != m_layerPreviewKeys.constEnd(); ++it) {
+        QLabel* lbl = it.key();
+        const QString key = it.value();
+        if (lbl && lbl->isVisible() && m_previewLayers.contains(key)) {
+            updateLayerPreview(lbl, m_previewLayers[key], m_layerPreviewStates[lbl]);
+        }
     }
-    if (l_mask && m_previewLayers.contains("Top_Mask")) {
-        updateLayerPreview(
-            l_mask,
-            m_previewLayers["Top_Mask"],
-            m_layerPreviewStates[l_mask]);
+    if (m_tutorial && m_tutorial->isActive()) {
+        m_tutorial->refreshGeometryAndStatus();
     }
-    if (l_silk && m_previewLayers.contains("Top_Silk")) {
-        updateLayerPreview(
-            l_silk,
-            m_previewLayers["Top_Silk"],
-            m_layerPreviewStates[l_silk]);
-    }
-    if (l_bottom && m_previewLayers.contains("Bottom_Mask")) {
-        updateLayerPreview(
-            l_bottom,
-            m_previewLayers["Bottom_Mask"],
-            m_layerPreviewStates[l_bottom]);
-    }
+}
+
+void MainWindow::showEvent(QShowEvent *event) {
+    QMainWindow::showEvent(event);
+    if (m_firstShowHandled) return;
+    m_firstShowHandled = true;
+
+    const bool skipWelcome = (qEnvironmentVariableIntValue("PCBLG_SKIP_WELCOME") == 1);
+    const bool skipTutorial = (qEnvironmentVariableIntValue("PCBLG_SKIP_TUTORIAL") == 1);
+    const bool needWelcome = !skipWelcome && QSettings().value(QStringLiteral("ui/showWelcome"), true).toBool();
+    const bool needTutorial = !skipTutorial && !TutorialGuideController::isFirstRunCompleted();
+    if (!needWelcome && !needTutorial) return;
+
+    QTimer::singleShot(280, this, [this, needWelcome, needTutorial]() {
+        if (!isVisible()) return;
+        if (needWelcome) {
+            showWelcomeDialog(false);
+        }
+        if (!isVisible()) return;
+        if (needTutorial && !TutorialGuideController::isFirstRunCompleted()) {
+            // 首次自动弹出时即记录已展示，确保“只出现第一次”，并锁定为“透光艺术画 + 普通丝印”
+            TutorialGuideController::setFirstRunCompleted(true);
+            startTutorial(true, 0, true);
+        }
+    });
 }
 
 void MainWindow::openPaintEditor() {

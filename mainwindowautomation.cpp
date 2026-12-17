@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include "pcb3dpreviewwidget.h"
+#include "tutorialguide.h"
 #include "gpurenderbackend.h"
 #include "automationui.h"
 #include "mcpserver.h"
@@ -23,6 +25,7 @@
 #include <QSettings>
 #include <QSet>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <cmath>
 
@@ -38,18 +41,40 @@ QRectF previewRect(QLabel* label, const QSize& size, double zoom, QPointF pan) {
 
 void MainWindow::setupAutomation() {
     setObjectName(QStringLiteral("workbench"));
+    if (m_btnPreview2D) m_btnPreview2D->setObjectName(QStringLiteral("previewMode2D"));
+    if (m_btnPreview3D) m_btnPreview3D->setObjectName(QStringLiteral("previewMode3D"));
+    if (m_btnSideFront) m_btnSideFront->setObjectName(QStringLiteral("previewSideFront"));
+    if (m_btnSideBack) m_btnSideBack->setObjectName(QStringLiteral("previewSideBack"));
+    if (m_btn3DReset) m_btn3DReset->setObjectName(QStringLiteral("preview3DReset"));
+    if (m_btn3DLighting) m_btn3DLighting->setObjectName(QStringLiteral("btn3DLighting"));
+    if (m_pcb3dWidget) m_pcb3dWidget->setObjectName(QStringLiteral("preview.3d"));
+    if (combo_artMode) combo_artMode->setObjectName(QStringLiteral("artMode"));
+    if (combo_silkMode) combo_silkMode->setObjectName(QStringLiteral("silkMode"));
+    if (m_btnReplaceBackImage) m_btnReplaceBackImage->setObjectName(QStringLiteral("replaceBackImage"));
+    if (m_groupBoardShape) m_groupBoardShape->setObjectName(QStringLiteral("groupBoardShape"));
+    if (s_cornerRadius) s_cornerRadius->setObjectName(QStringLiteral("cornerRadius"));
+    if (check_holeEnable) check_holeEnable->setObjectName(QStringLiteral("holeEnable"));
+    if (combo_holePreset) combo_holePreset->setObjectName(QStringLiteral("holePreset"));
+    if (s_holePosX) s_holePosX->setObjectName(QStringLiteral("holePosX"));
+    if (s_holePosY) s_holePosY->setObjectName(QStringLiteral("holePosY"));
+    if (s_holeDiameter) s_holeDiameter->setObjectName(QStringLiteral("holeDiameter"));
+    if (check_holeMetalRing) check_holeMetalRing->setObjectName(QStringLiteral("holeMetalRing"));
+    if (s_holeRingWidth) s_holeRingWidth->setObjectName(QStringLiteral("holeRingWidth"));
     combo_surfaceFinish->setObjectName(QStringLiteral("surfaceFinish"));
     combo_maskColor->setObjectName(QStringLiteral("maskColor"));
     l_composite->setObjectName(QStringLiteral("preview.composite"));
     s_gold->setObjectName(QStringLiteral("goldThreshold"));
     s_silk->setObjectName(QStringLiteral("silkThreshold"));
     s_trans->setObjectName(QStringLiteral("transThreshold"));
+    if (s_copperDepth) s_copperDepth->setObjectName(QStringLiteral("copperDepthThreshold"));
     s_speckArea->setObjectName(QStringLiteral("speckMinArea"));
     check_speckEnable->setObjectName(QStringLiteral("speckEnable"));
     check_expandPreviews->setObjectName(QStringLiteral("expandPreviews"));
     if (s_edgeSmooth) s_edgeSmooth->setObjectName(QStringLiteral("edgeSmoothRadius"));
     if (radio_edgeStroke) radio_edgeStroke->setObjectName(QStringLiteral("edgeStroke"));
     if (radio_edgeEnhance) radio_edgeEnhance->setObjectName(QStringLiteral("edgeEnhance"));
+    if (s_edgeThresh) s_edgeThresh->setObjectName(QStringLiteral("edgeStrongThreshold"));
+    if (s_edgeThreshMax) s_edgeThreshMax->setObjectName(QStringLiteral("edgeWeakThreshold"));
     if (check_useMetalEdge) check_useMetalEdge->setObjectName(QStringLiteral("useMetalEdge"));
     if (check_exposeMetalEdge) check_exposeMetalEdge->setObjectName(QStringLiteral("exposeMetalEdge"));
     if (s_edgeWidth) s_edgeWidth->setObjectName(QStringLiteral("edgeWidth"));
@@ -84,6 +109,14 @@ void MainWindow::setupAutomation() {
         it.key()->setObjectName(QStringLiteral("preview.")+it.value());
     if (action_antialias) action_antialias->setObjectName(QStringLiteral("antialiasDisplay"));
     if (action_mcpSettings) action_mcpSettings->setObjectName(QStringLiteral("mcpSettingsOpen"));
+    if (btn_exportEprj3) btn_exportEprj3->setObjectName(QStringLiteral("btnExportEprj3"));
+    if (action_exportEprj3) action_exportEprj3->setObjectName(QStringLiteral("actionExportEprj3"));
+    if (m_tutorialAction) m_tutorialAction->setObjectName(QStringLiteral("actionTutorial"));
+    if (m_tutorialColorDoubleAction) m_tutorialColorDoubleAction->setObjectName(QStringLiteral("actionTutorialColorDouble"));
+    if (m_3dLightingAction) m_3dLightingAction->setObjectName(QStringLiteral("action3DLighting"));
+    if (m_btnAutoLed) m_btnAutoLed->setObjectName(QStringLiteral("btnAutoLed"));
+    if (check_lightEnable) check_lightEnable->setObjectName(QStringLiteral("lightEnable"));
+    if (s_autoSense) s_autoSense->setObjectName(QStringLiteral("autoLedSense"));
     m_automationUi = new AutomationUi(this);
     m_mcpServer = new McpServer(this);
     configureMcp();
@@ -230,9 +263,25 @@ QLabel* MainWindow::automationPreviewLabel(const QString& view) const {
 }
 
 QJsonObject MainWindow::automationPreviewState(const QString& view) const {
+    if (view.compare(QStringLiteral("3d"), Qt::CaseInsensitive) == 0
+        || ((view.isEmpty() || view.compare(QStringLiteral("composite"), Qt::CaseInsensitive) == 0)
+            && m_previewMode == PreviewMode::Mode3D && m_pcb3dWidget)) {
+        return QJsonObject{
+            {"ok", true}, {"view", QStringLiteral("3d")},
+            {"previewMode", QStringLiteral("3d")},
+            {"previewSide", m_previewSide == BoardSide::Back ? QStringLiteral("back") : QStringLiteral("front")},
+            {"sourceSize", dimensions(m_origin.size())},
+            {"viewport", dimensions(m_pcb3dWidget ? m_pcb3dWidget->size() : QSize())},
+            {"visible", m_pcb3dWidget && m_pcb3dWidget->isVisible()},
+            {"hasBoard", m_pcb3dWidget && m_pcb3dWidget->hasBoard()},
+            {"yaw", m_pcb3dWidget ? double(m_pcb3dWidget->yaw()) : 0.0},
+            {"pitch", m_pcb3dWidget ? double(m_pcb3dWidget->pitch()) : 0.0},
+            {"distance", m_pcb3dWidget ? double(m_pcb3dWidget->distance()) : 0.0}
+        };
+    }
     QLabel* label = automationPreviewLabel(view);
     if (!label) return failure(QStringLiteral("Unknown preview"));
-    const QImage image = label == l_composite ? m_previewComposite : m_previewLayers.value(m_layerPreviewKeys.value(label));
+    const QImage image = label == l_composite ? current2DDisplayComposite() : m_previewLayers.value(m_layerPreviewKeys.value(label));
     const double zoom = label == l_composite ? m_previewZoom : m_layerPreviewStates.value(label).zoom;
     const QPointF pan = label == l_composite ? m_previewPan : m_layerPreviewStates.value(label).pan;
     QJsonObject result{{"ok", true}, {"view", view}, {"sourceSize", dimensions(m_origin.size())},
@@ -289,6 +338,43 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
                 {"edgeMin",thresholds[Regions::EdgeMin]}, {"edgeMax",thresholds[Regions::EdgeMax]}});
         }
         return {{"ok",true},{"imageLoaded",!m_origin.isNull()},{"sourceSize",dimensions(m_origin.size())},
+            {"artMode", isDoubleSidedMode() ? QStringLiteral("double_sided") : QStringLiteral("backlit")},
+            {"silkMode", isColorSilkMode() ? QStringLiteral("color") : QStringLiteral("normal")},
+            {"previewMode", m_previewMode == PreviewMode::Mode3D ? QStringLiteral("3d") : QStringLiteral("2d")},
+            {"previewSide", m_previewSide == BoardSide::Back ? QStringLiteral("back") : QStringLiteral("front")},
+            {"boardShape", currentBoardShape().toJson()},
+            {"camera3D", QJsonObject{{"yaw", m_pcb3dWidget ? double(m_pcb3dWidget->yaw()) : 0.0},
+                                     {"pitch", m_pcb3dWidget ? double(m_pcb3dWidget->pitch()) : 0.0},
+                                     {"distance", m_pcb3dWidget ? double(m_pcb3dWidget->distance()) : 0.0}}},
+            {"lighting3D", [this]() {
+                const auto ls = m_pcb3dWidget ? m_pcb3dWidget->lightingSettings() : Pcb3DPreviewWidget::LightingSettings{};
+                return QJsonObject{
+                    {"keyIntensityPct", ls.keyIntensityPct},
+                    {"fillIntensityPct", ls.fillIntensityPct},
+                    {"rimIntensityPct", ls.rimIntensityPct},
+                    {"lightAzimuthDeg", ls.lightAzimuthDeg},
+                    {"lightElevationDeg", ls.lightElevationDeg},
+                    {"colorTempK", ls.colorTempK},
+                    {"ambientIntensityPct", ls.ambientIntensityPct},
+                    {"envIntensityPct", ls.envIntensityPct},
+                    {"envRotationDeg", ls.envRotationDeg},
+                    {"ambientTempK", ls.ambientTempK},
+                    {"metalReflectPct", ls.metalReflectPct},
+                    {"metalGlossPct", ls.metalGlossPct},
+                    {"maskReflectPct", ls.maskReflectPct},
+                    {"maskGlossPct", ls.maskGlossPct},
+                    {"silkReflectPct", ls.silkReflectPct},
+                    {"silkGlossPct", ls.silkGlossPct},
+                    {"bareReflectPct", ls.bareReflectPct},
+                    {"bareGlossPct", ls.bareGlossPct},
+                    {"ledBacklightGainPct", ls.ledBacklightGainPct},
+                    {"autoDimOnLed", ls.autoDimOnLed},
+                    {"autoDimLevelPct", ls.autoDimLevelPct},
+                    {"exposurePct", ls.exposurePct},
+                    {"reliefStrengthPct", ls.reliefStrengthPct},
+                    {"bgBrightnessPct", ls.bgBrightnessPct}
+                };
+            }()},
             {"projectArchiveError",property("projectArchiveError").toString()},
             {"edge", QJsonObject{{"enabled",edgeEnabled},{"strokeMode",strokeMode},{"useMetal",metal},
                 {"strokeCornerEffective",edgeEnabled && strokeMode && metal},
@@ -321,17 +407,150 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
                                   {"device", ImageProcessor::gpuDeviceName()},
                                   {"error", GpuRenderBackend::lastError()}}},
             {"fullResolutionCurrent",m_fullResolutionGeneration == m_progressiveRenderController.currentGeneration()},
+            {"leds", QJsonObject{
+                {"enabled", !isDoubleSidedMode() && check_lightEnable && check_lightEnable->isChecked()},
+                {"count", m_ledStrips.size()},
+                {"back3DCount", m_pcb3dWidget ? m_pcb3dWidget->backLedStripCount() : 0}
+            }},
+            {"tutorial", [this]() {
+                QJsonArray checksArr;
+                if (m_tutorial) {
+                    for (const auto& c : m_tutorial->currentStepChecks()) {
+                        checksArr.append(QJsonObject{{"label", c.label}, {"done", c.done}, {"optional", c.optional}});
+                    }
+                }
+                return QJsonObject{
+                    {"active", m_tutorial && m_tutorial->isActive()},
+                    {"completed", TutorialGuideController::isFirstRunCompleted()},
+                    {"track", m_tutorialTrack == TutorialTrack::ColorDoubleSided ? QStringLiteral("color_double_sided") : QStringLiteral("basic_backlit")},
+                    {"cardScale", m_tutorial ? m_tutorial->cardScale() : 1.0},
+                    {"stepIndex", m_tutorial ? m_tutorial->currentStepIndex() : 0},
+                    {"stepCount", m_tutorial ? m_tutorial->stepCount() : 0},
+                    {"stepId", m_tutorial ? m_tutorial->currentStepId() : QString()},
+                    {"canAdvance", !m_tutorial || m_tutorial->canAdvanceCurrentStep()},
+                    {"starterModeLocked", isTutorialBasicModeLocked()},
+                    {"checks", checksArr}
+                };
+            }()},
             {"enig",QJsonObject{{"selected",enig},{"exposedPixels",double(m_enigPixels)}, {"totalPixels",double(m_enigTotalPixels)},
                 {"percent",enig && m_enigTotalPixels ? QJsonValue(100.0*double(m_enigPixels)/double(m_enigTotalPixels)) : QJsonValue()},
                 {"authoritative",enig && m_enigAuthoritative},{"denominator","imageArea"}}}};
     }
     if (name == "preview_state") return automationPreviewState(args.value("view").toString("composite"));
+    if (name == "tutorial_control") {
+        if (!m_tutorial) setupTutorial();
+        const QString action = args.value("action").toString();
+        if (action == QStringLiteral("start_basic")) {
+            startTutorial(true, args.value("stepIndex").toInt(0), args.value("lockBasicMode").toBool(false));
+        } else if (action == QStringLiteral("start_color_double")) {
+            startColorDoubleSidedTutorial(args.value("stepIndex").toInt(0));
+        } else if (action == QStringLiteral("set_scale")) {
+            m_tutorial->setCardScale(args.value("scale").toDouble(1.0), args.value("persist").toBool(false));
+        } else if (action == QStringLiteral("goto")) {
+            m_tutorial->goToStep(args.value("stepIndex").toInt(0));
+        } else if (action == QStringLiteral("resize_window")) {
+            resize(args.value("width").toInt(width()), args.value("height").toInt(height()));
+            QApplication::processEvents();
+        } else {
+            return failure("Unknown tutorial_control action");
+        }
+        return QJsonObject{
+            {"ok", true},
+            {"cardScale", m_tutorial->cardScale()},
+            {"stepId", m_tutorial->currentStepId()},
+            {"stepIndex", m_tutorial->currentStepIndex()},
+            {"canAdvance", m_tutorial->canAdvanceCurrentStep()}
+        };
+    }
+    if (name == "lighting3d_set") {
+        if (!m_pcb3dWidget) return failure("3D preview unavailable");
+        auto ls = args.value("reset").toBool(false) ? Pcb3DPreviewWidget::LightingSettings{} : m_pcb3dWidget->lightingSettings();
+        auto setInt = [&](const char* key, int& field) {
+            if (args.contains(QString::fromLatin1(key))) field = args.value(QString::fromLatin1(key)).toInt(field);
+        };
+        setInt("keyIntensityPct", ls.keyIntensityPct);
+        setInt("fillIntensityPct", ls.fillIntensityPct);
+        setInt("rimIntensityPct", ls.rimIntensityPct);
+        setInt("lightAzimuthDeg", ls.lightAzimuthDeg);
+        setInt("lightElevationDeg", ls.lightElevationDeg);
+        setInt("colorTempK", ls.colorTempK);
+        setInt("ambientIntensityPct", ls.ambientIntensityPct);
+        setInt("envIntensityPct", ls.envIntensityPct);
+        setInt("envRotationDeg", ls.envRotationDeg);
+        setInt("ambientTempK", ls.ambientTempK);
+        setInt("metalReflectPct", ls.metalReflectPct);
+        setInt("metalGlossPct", ls.metalGlossPct);
+        setInt("maskReflectPct", ls.maskReflectPct);
+        setInt("maskGlossPct", ls.maskGlossPct);
+        setInt("silkReflectPct", ls.silkReflectPct);
+        setInt("silkGlossPct", ls.silkGlossPct);
+        setInt("bareReflectPct", ls.bareReflectPct);
+        setInt("bareGlossPct", ls.bareGlossPct);
+        setInt("ledBacklightGainPct", ls.ledBacklightGainPct);
+        setInt("autoDimLevelPct", ls.autoDimLevelPct);
+        setInt("exposurePct", ls.exposurePct);
+        setInt("reliefStrengthPct", ls.reliefStrengthPct);
+        setInt("bgBrightnessPct", ls.bgBrightnessPct);
+        if (args.contains("autoDimOnLed")) ls.autoDimOnLed = args.value("autoDimOnLed").toBool(ls.autoDimOnLed);
+        m_pcb3dWidget->setLightingSettings(ls);
+        if (args.value("persist").toBool(false)) {
+            saveCurrent3DLightingSettings();
+        }
+        const auto cur = m_pcb3dWidget->lightingSettings();
+        return QJsonObject{
+            {"ok", true},
+            {"lighting3D", QJsonObject{
+                {"keyIntensityPct", cur.keyIntensityPct},
+                {"fillIntensityPct", cur.fillIntensityPct},
+                {"rimIntensityPct", cur.rimIntensityPct},
+                {"lightAzimuthDeg", cur.lightAzimuthDeg},
+                {"lightElevationDeg", cur.lightElevationDeg},
+                {"colorTempK", cur.colorTempK},
+                {"ambientIntensityPct", cur.ambientIntensityPct},
+                {"envIntensityPct", cur.envIntensityPct},
+                {"envRotationDeg", cur.envRotationDeg},
+                {"ambientTempK", cur.ambientTempK},
+                {"metalReflectPct", cur.metalReflectPct},
+                {"metalGlossPct", cur.metalGlossPct},
+                {"maskReflectPct", cur.maskReflectPct},
+                {"maskGlossPct", cur.maskGlossPct},
+                {"silkReflectPct", cur.silkReflectPct},
+                {"silkGlossPct", cur.silkGlossPct},
+                {"bareReflectPct", cur.bareReflectPct},
+                {"bareGlossPct", cur.bareGlossPct},
+                {"ledBacklightGainPct", cur.ledBacklightGainPct},
+                {"autoDimOnLed", cur.autoDimOnLed},
+                {"autoDimLevelPct", cur.autoDimLevelPct},
+                {"exposurePct", cur.exposurePct},
+                {"reliefStrengthPct", cur.reliefStrengthPct},
+                {"bgBrightnessPct", cur.bgBrightnessPct}
+            }}
+        };
+    }
     if (QApplication::activeModalWidget()) return failure("Close the active modal dialog before operating the project or preview");
     if (name == "project_open") {
         if (m_automationUi->busy()) return failure("Wait for slider animation to finish");
         const QString path = args.value("path").toString();
         if (path.isEmpty() || !QFileInfo(path).isFile()) return failure("Input file does not exist");
-        const bool ok = path.endsWith(".pcblg", Qt::CaseInsensitive) ? importProjectFromBlg(path) : loadImageFromPath(path, false);
+        if (path.endsWith(".pcblg", Qt::CaseInsensitive)) {
+            const bool ok = importProjectFromBlg(path);
+            return ok ? QJsonObject{{"ok",true},{"sourceSize",dimensions(m_origin.size())}} : failure("Unable to load project");
+        }
+        const QString silkArg = args.value("silkMode").toString();
+        if (silkArg == QStringLiteral("color")) setSilkMode(SilkMode::Color);
+        else if (silkArg == QStringLiteral("normal")) setSilkMode(SilkMode::Normal);
+
+        const QString artArg = args.value("artMode").toString();
+        const QString backPath = args.value("backPath").toString();
+        if (artArg == QStringLiteral("double_sided") || !backPath.isEmpty()) {
+            if (backPath.isEmpty() || !QFileInfo(backPath).isFile()) return failure("Double-sided mode requires existing backPath");
+            const bool ok = loadDoubleSidedImages(path, backPath);
+            return ok ? QJsonObject{{"ok",true},{"sourceSize",dimensions(m_origin.size())},{"artMode",QStringLiteral("double_sided")}} : failure("Unable to load double-sided images");
+        }
+        if (artArg == QStringLiteral("backlit") && isDoubleSidedMode()) {
+            setArtMode(ArtMode::Backlit, false);
+        }
+        const bool ok = loadImageFromPath(path, false);
         return ok ? QJsonObject{{"ok",true},{"sourceSize",dimensions(m_origin.size())}} : failure("Unable to load image/project");
     }
     if (name == "project_save") {
@@ -344,15 +563,160 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         const QString directory = args.value("directory").toString();
         if (m_origin.isNull() || directory.isEmpty() || m_automationUi->busy()) return failure("Image and output directory required; wait for animations");
         if (!QDir().mkpath(directory)) return failure("Cannot create output directory");
-        if (m_fullResolutionGeneration != m_progressiveRenderController.currentGeneration()) updateProcess();
-        const QString finish = currentSurfaceFinishKey();
-        return m_layerGenerator.exportLayersToFiles(m_layers,directory,finish.contains(QStringLiteral("沉金")) ? "ENIG" : finish.contains("OSP") ? "OSP" : "HASL",m_ledStrips)
+        return exportAllLayersToDirectory(directory)
             ? QJsonObject{{"ok",true},{"directory",QDir(directory).absolutePath()}} : failure("Export failed");
     }
+    if (name == "eprj3_export") {
+        const QString directory = args.value("directory").toString();
+        if (m_origin.isNull() || directory.isEmpty() || m_automationUi->busy()) return failure("Image and output directory required; wait for animations");
+        if (!QDir().mkpath(directory)) return failure("Cannot create output directory");
+
+        const QSize refSize = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+        const double aspect = (refSize.height() > 0) ? (double(refSize.width()) / double(refSize.height())) : 1.0;
+        double wMm = args.value("widthMm").toDouble(0.0);
+        double hMm = args.value("heightMm").toDouble(0.0);
+        if (wMm <= 0.0 && hMm <= 0.0) {
+            if (aspect >= 1.0) { wMm = 100.0; hMm = 100.0 / aspect; }
+            else               { hMm = 100.0; wMm = 100.0 * aspect; }
+        } else if (wMm > 0.0 && hMm <= 0.0) {
+            hMm = wMm / aspect;
+        } else if (hMm > 0.0 && wMm <= 0.0) {
+            wMm = hMm * aspect;
+        }
+
+        Eprj3ExportOptions opts;
+        opts.parentDirectory = directory;
+        opts.projectName = args.value("projectName").toString(QStringLiteral("PCB_Art"));
+        opts.widthMm = wMm;
+        opts.heightMm = hMm;
+        opts.simplifyContours = args.value("simplifyContours").toBool(false);
+
+        const Eprj3ExportResult res = exportEprj3ToDirectory(opts);
+        if (!res.ok) return failure(res.errorMessage.isEmpty() ? QStringLiteral("eprj3 export failed") : res.errorMessage);
+        if (args.value("showResultDialog").toBool(false)) {
+            showEprj3ExportResultDialog(res);
+        }
+        return QJsonObject{
+            {"ok", true},
+            {"projectDir", res.projectDir},
+            {"eprj3FilePath", res.eprj3FilePath},
+            {"epcb2FilePath", res.epcb2FilePath},
+            {"widthMm", opts.widthMm},
+            {"heightMm", opts.heightMm},
+            {"vectorLayerCount", res.vectorLayerCount},
+            {"colorImageCount", res.colorImageCount},
+            {"totalSubpaths", res.totalSubpaths}
+        };
+    }
     const QString view = args.value("view").toString("composite");
+    if (name == "preview_screenshot" && view.compare(QStringLiteral("eprj3_dialog"), Qt::CaseInsensitive) == 0) {
+        QDialog *edlg = findChild<QDialog*>(QStringLiteral("eprj3ResultDialog"));
+        if (!edlg || !edlg->isVisible()) return failure("eprj3ResultDialog is not open");
+        QApplication::processEvents();
+        QImage capture = edlg->grab().toImage();
+        const double width = args.value("maxWidth").toDouble(1600);
+        if (!std::isfinite(width) || width < 1 || width > 8192 || std::floor(width) != width) return failure("maxWidth must be an integer in 1..8192");
+        if (capture.width() > width) capture = capture.scaledToWidth(int(width), Qt::SmoothTransformation);
+        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); capture.save(&buffer, "PNG");
+        const QString path = args.value("path").toString();
+        if (!path.isEmpty() && !capture.save(path, "PNG")) return failure("Cannot save screenshot");
+        auto *btn3d = edlg->findChild<QPushButton*>(QStringLiteral("btnJlcOpen3D"));
+        auto *btnOrd = edlg->findChild<QPushButton*>(QStringLiteral("btnJlcOrderPcb"));
+        auto *btnDl = edlg->findChild<QPushButton*>(QStringLiteral("btnJlcDownload"));
+        auto *btnLaunch = edlg->findChild<QPushButton*>(QStringLiteral("btnJlcLaunch"));
+        return {{"content",QJsonArray{QJsonObject{{"type","image"},{"mimeType","image/png"},{"data",QString::fromLatin1(bytes.toBase64())}},
+            QJsonObject{{"type","text"},{"text",QString::fromUtf8(QJsonDocument(QJsonObject{
+                {"ok",true},{"size",dimensions(capture.size())},
+                {"mainWindowVisible", isVisible() && !isMinimized()},
+                {"dialogVisible", edlg->isVisible()},
+                {"jlcMode", edlg->property("jlcMode").toString()},
+                {"jlcCliFound", edlg->property("jlcCliFound").toBool()},
+                {"btnJlcOpen3DVisible", btn3d && btn3d->isVisible()},
+                {"btnJlcOrderPcbVisible", btnOrd && btnOrd->isVisible()},
+                {"btnJlcDownloadVisible", btnDl && btnDl->isVisible()},
+                {"btnJlcLaunchVisible", btnLaunch && btnLaunch->isVisible()},
+                {"jlcOpBusy", edlg->property("jlcOpBusy").toBool()},
+                {"jlcOp3dOk", edlg->property("jlcOp3dOk").isValid() ? QJsonValue(edlg->property("jlcOp3dOk").toBool()) : QJsonValue()},
+                {"jlcOpOrderOk", edlg->property("jlcOpOrderOk").isValid() ? QJsonValue(edlg->property("jlcOpOrderOk").toBool()) : QJsonValue()},
+                {"jlcOrderUrl", edlg->property("jlcOrderUrl").toString()},
+                {"jlcSwitchedMode", edlg->property("jlcSwitchedMode").toBool()},
+                {"jlcOpError", edlg->property("jlcOpError").toString()}
+            }).toJson(QJsonDocument::Compact))}}}}};
+    }
+    if (name == "preview_screenshot" && view.compare(QStringLiteral("dialog3d"), Qt::CaseInsensitive) == 0) {
+        if (!m_3dLightingDialog || !m_3dLightingDialog->isVisible()) return failure("3D lighting dialog is not open");
+        if (args.contains("tabIndex")) {
+            if (auto *tw = m_3dLightingDialog->findChild<QTabWidget*>(QStringLiteral("tab3DLighting"))) {
+                tw->setCurrentIndex(args.value("tabIndex").toInt(0));
+            }
+        }
+        QApplication::processEvents();
+        QImage capture = m_3dLightingDialog->grab().toImage();
+        const double width = args.value("maxWidth").toDouble(1600);
+        if (!std::isfinite(width) || width < 1 || width > 8192 || std::floor(width) != width) return failure("maxWidth must be an integer in 1..8192");
+        if (capture.width() > width) capture = capture.scaledToWidth(int(width), Qt::SmoothTransformation);
+        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); capture.save(&buffer, "PNG");
+        const QString path = args.value("path").toString();
+        if (!path.isEmpty() && !capture.save(path, "PNG")) return failure("Cannot save screenshot");
+        return {{"content",QJsonArray{QJsonObject{{"type","image"},{"mimeType","image/png"},{"data",QString::fromLatin1(bytes.toBase64())}},
+            QJsonObject{{"type","text"},{"text",QString::fromUtf8(QJsonDocument(QJsonObject{{"ok",true},{"size",dimensions(capture.size())}}).toJson(QJsonDocument::Compact))}}}}};
+    }
+    if (name == "preview_screenshot" && view.compare(QStringLiteral("window"), Qt::CaseInsensitive) == 0) {
+        QApplication::processEvents();
+        QImage capture = this->grab().toImage();
+        const double width = args.value("maxWidth").toDouble(1600);
+        if (!std::isfinite(width) || width < 1 || width > 8192 || std::floor(width) != width) return failure("maxWidth must be an integer in 1..8192");
+        if (capture.width() > width) capture = capture.scaledToWidth(int(width), Qt::SmoothTransformation);
+        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); capture.save(&buffer, "PNG");
+        const QString path = args.value("path").toString();
+        if (!path.isEmpty() && !capture.save(path, "PNG")) return failure("Cannot save screenshot");
+        return {{"content",QJsonArray{QJsonObject{{"type","image"},{"mimeType","image/png"},{"data",QString::fromLatin1(bytes.toBase64())}},
+            QJsonObject{{"type","text"},{"text",QString::fromUtf8(QJsonDocument(QJsonObject{{"ok",true},{"size",dimensions(capture.size())}}).toJson(QJsonDocument::Compact))}}}}};
+    }
+    if (name == "preview_screenshot"
+        && (view.compare(QStringLiteral("3d"), Qt::CaseInsensitive) == 0
+            || ((view.isEmpty() || view.compare(QStringLiteral("composite"), Qt::CaseInsensitive) == 0)
+                && m_previewMode == PreviewMode::Mode3D))) {
+        if (m_origin.isNull()) return failure("Load an image first");
+        if (!m_pcb3dWidget) return failure("3D preview unavailable");
+        if (m_previewMode != PreviewMode::Mode3D) setPreviewMode(PreviewMode::Mode3D);
+        if (args.contains("yaw") || args.contains("pitch") || args.contains("distance")) {
+            m_pcb3dWidget->setCameraAngles(
+                float(args.value("yaw").toDouble(m_pcb3dWidget->yaw())),
+                float(args.value("pitch").toDouble(m_pcb3dWidget->pitch())),
+                float(args.value("distance").toDouble(m_pcb3dWidget->distance())));
+        }
+        sync3DPreview(false);
+        QApplication::processEvents();
+        QImage capture = m_pcb3dWidget->grabFramebuffer();
+        const double width = args.value("maxWidth").toDouble(1600);
+        if (!std::isfinite(width) || width < 1 || width > 8192 || std::floor(width) != width) return failure("maxWidth must be an integer in 1..8192");
+        if (capture.width() > width) capture = capture.scaledToWidth(int(width), Qt::SmoothTransformation);
+        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); capture.save(&buffer, "PNG");
+        const QString path = args.value("path").toString();
+        if (!path.isEmpty() && !capture.save(path, "PNG")) return failure("Cannot save screenshot");
+        return {{"content",QJsonArray{QJsonObject{{"type","image"},{"mimeType","image/png"},{"data",QString::fromLatin1(bytes.toBase64())}},
+            QJsonObject{{"type","text"},{"text",QString::fromUtf8(QJsonDocument(QJsonObject{{"ok",true},{"size",dimensions(capture.size())},{"preview",automationPreviewState("3d")}}).toJson(QJsonDocument::Compact))}}}}};
+    }
+    if (name == "preview_pointer" && view.compare(QStringLiteral("3d"), Qt::CaseInsensitive) == 0) {
+        if (!m_pcb3dWidget || !m_pcb3dWidget->isVisible()) return failure("Switch to 3D preview first");
+        const double x = args.value("x").toDouble(-1), y = args.value("y").toDouble(-1);
+        if (!std::isfinite(x) || !std::isfinite(y) || !m_pcb3dWidget->rect().contains(QPoint(int(x), int(y)))) return failure("Pointer is outside 3D viewport");
+        const QString phase = args.value("phase").toString(), buttonName = args.value("button").toString("left");
+        const Qt::MouseButton button = buttonName == "middle" ? Qt::MiddleButton : buttonName == "right" ? Qt::RightButton : Qt::LeftButton;
+        auto send3D = [&](QEvent::Type type, Qt::MouseButton changed, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, QPointF(x, y), QPointF(m_pcb3dWidget->mapToGlobal(QPoint(int(x), int(y)))), changed, buttons, Qt::NoModifier);
+            QApplication::sendEvent(m_pcb3dWidget, &event);
+        };
+        if (phase == "press") send3D(QEvent::MouseButtonPress, button, button);
+        else if (phase == "move") send3D(QEvent::MouseMove, Qt::NoButton, button);
+        else if (phase == "release") send3D(QEvent::MouseButtonRelease, button, Qt::NoButton);
+        else return failure("Unknown pointer phase");
+        return {{"ok", true}};
+    }
     QLabel* label = automationPreviewLabel(view);
     if (!label) return failure("Unknown preview");
-    const QImage image = label == l_composite ? m_previewComposite : m_previewLayers.value(m_layerPreviewKeys.value(label));
+    const QImage image = label == l_composite ? current2DDisplayComposite() : m_previewLayers.value(m_layerPreviewKeys.value(label));
     if (image.isNull()) return failure("Load an image first");
     if (name == "preview_screenshot") {
         if (!label->isVisible()) return failure("Expand the preview before taking a viewport screenshot");
@@ -386,7 +750,7 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         animation->setStartValue(0.0); animation->setEndValue(1.0); animation->setDuration(int(duration)); animation->setEasingCurve(QEasingCurve::InOutCubic);
         connect(animation,&QVariantAnimation::valueChanged,this,[this,label,image,oldZoom,target,oldPan,targetPan](const QVariant& value) {
             const double t=value.toDouble();
-            if (label==l_composite) { m_previewZoom=oldZoom+(target-oldZoom)*t; m_previewPan=oldPan+(targetPan-oldPan)*t; updateCompositePreview(m_previewComposite); }
+            if (label==l_composite) { m_previewZoom=oldZoom+(target-oldZoom)*t; m_previewPan=oldPan+(targetPan-oldPan)*t; updateCompositePreview(current2DDisplayComposite()); }
             else { PreviewState& state=m_layerPreviewStates[label]; state.zoom=oldZoom+(target-oldZoom)*t; state.pan=oldPan+(targetPan-oldPan)*t; updateLayerPreview(label,m_previewLayers.value(m_layerPreviewKeys.value(label)),state); }
         });
         connect(animation,&QVariantAnimation::finished,this,[this,label,animation](){ if (m_previewAnimations.value(label)==animation) m_previewAnimations.remove(label); animation->deleteLater(); });

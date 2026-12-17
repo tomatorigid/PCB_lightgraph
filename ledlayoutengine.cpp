@@ -3,11 +3,10 @@
 #include <algorithm>
 #include <QPainter>
 #include <QDebug>
-#include <QMap>
 
 namespace {
 static float cross2d(const QPointF& a, const QPointF& b, const QPointF& c) {
-    return (b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x());
+    return float((b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x()));
 }
 
 static bool onSegment(const QPointF& a, const QPointF& b, const QPointF& p) {
@@ -16,10 +15,10 @@ static bool onSegment(const QPointF& a, const QPointF& b, const QPointF& p) {
 }
 
 static bool segmentsIntersect(const QPointF& a1, const QPointF& a2, const QPointF& b1, const QPointF& b2) {
-    float d1 = cross2d(a1, a2, b1);
-    float d2 = cross2d(a1, a2, b2);
-    float d3 = cross2d(b1, b2, a1);
-    float d4 = cross2d(b1, b2, a2);
+    const float d1 = cross2d(a1, a2, b1);
+    const float d2 = cross2d(a1, a2, b2);
+    const float d3 = cross2d(b1, b2, a1);
+    const float d4 = cross2d(b1, b2, a2);
 
     if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
         ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
@@ -34,132 +33,392 @@ static bool segmentsIntersect(const QPointF& a1, const QPointF& a2, const QPoint
     return false;
 }
 
-static float segmentToSegmentDistance(const QPoint& a1, const QPoint& a2, const QPoint& b1, const QPoint& b2) {
-    QPointF af1(a1), af2(a2), bf1(b1), bf2(b2);
-    if (segmentsIntersect(af1, af2, bf1, bf2)) {
-        return 0.0f;
-    }
-
-    float d1 = LEDLayoutEngine::distanceToSegment(a1, b1, b2);
-    float d2 = LEDLayoutEngine::distanceToSegment(a2, b1, b2);
-    float d3 = LEDLayoutEngine::distanceToSegment(b1, a1, a2);
-    float d4 = LEDLayoutEngine::distanceToSegment(b2, a1, a2);
+static float segmentToSegmentDistance(const QPointF& a1, const QPointF& a2, const QPointF& b1, const QPointF& b2) {
+    if (segmentsIntersect(a1, a2, b1, b2)) return 0.0f;
+    const float d1 = LEDLayoutEngine::distanceToSegmentF(float(a1.x()), float(a1.y()), float(b1.x()), float(b1.y()), float(b2.x()), float(b2.y()));
+    const float d2 = LEDLayoutEngine::distanceToSegmentF(float(a2.x()), float(a2.y()), float(b1.x()), float(b1.y()), float(b2.x()), float(b2.y()));
+    const float d3 = LEDLayoutEngine::distanceToSegmentF(float(b1.x()), float(b1.y()), float(a1.x()), float(a1.y()), float(a2.x()), float(a2.y()));
+    const float d4 = LEDLayoutEngine::distanceToSegmentF(float(b2.x()), float(b2.y()), float(a1.x()), float(a1.y()), float(a2.x()), float(a2.y()));
     return std::min(std::min(d1, d2), std::min(d3, d4));
 }
+
+static bool pointInsideSafeBoard(const BoardShapeConfig& cfg, double x, double y, int w, int h, double marginPx) {
+    if (x < marginPx || x > double(w - 1) - marginPx || y < marginPx || y > double(h - 1) - marginPx) {
+        return false;
+    }
+    if (!cfg.isActive()) return true;
+    const double shortSide = double(qMin(w, h));
+    const double cornerR = (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide;
+    if (cornerR > 0.5) {
+        const double sdf = BoardShape::roundedRectSdf(x, y, double(w), double(h), cornerR);
+        if (sdf > -marginPx) return false;
+    }
+    if (cfg.holeEnabled) {
+        const BoardShape::PixelGeometry geom = BoardShape::resolvePixelGeometry(cfg, QSize(w, h), false);
+        const double exclR = qMax(geom.holeRadius, geom.ringOuterRadius) + marginPx;
+        const double dx = x - geom.holeCenter.x();
+        const double dy = y - geom.holeCenter.y();
+        if (dx * dx + dy * dy < exclR * exclR) return false;
+    }
+    return true;
 }
 
-LEDLayoutEngine::LEDLayoutEngine() {
+static QColor normalizeLedFilamentColor(double avgR, double avgG, double avgB) {
+    QColor c(qBound(0, int(std::round(avgR)), 255),
+             qBound(0, int(std::round(avgG)), 255),
+             qBound(0, int(std::round(avgB)), 255));
+    int h = 0, s = 0, v = 0;
+    c.getHsv(&h, &s, &v);
+    if (s < 28) {
+        // 中性/白色区域默认暖金白光 LED，使点亮前后在白丝印上也有清晰可辨的透光暖感
+        return QColor(255, 224, 158);
+    }
+    // 适度提亮与保色，使细灯条颜色接近真实发光 LED
+    const int boostedS = qBound(85, int(std::round(s * 1.12)), 245);
+    const int boostedV = qBound(228, v, 255);
+    return QColor::fromHsv(h, boostedS, boostedV);
 }
+} // namespace
 
-LEDLayoutEngine::~LEDLayoutEngine() {
+LEDLayoutEngine::LEDLayoutEngine() = default;
+LEDLayoutEngine::~LEDLayoutEngine() = default;
+
+float LEDLayoutEngine::distanceToSegmentF(float px, float py, float vx, float vy, float wx, float wy) {
+    const float dx = wx - vx;
+    const float dy = wy - vy;
+    const float l2 = dx * dx + dy * dy;
+    if (l2 <= 1e-6f) {
+        const float ex = px - vx;
+        const float ey = py - vy;
+        return std::sqrt(ex * ex + ey * ey);
+    }
+    const float t = qBound(0.0f, ((px - vx) * dx + (py - vy) * dy) / l2, 1.0f);
+    const float projX = vx + t * dx;
+    const float projY = vy + t * dy;
+    const float ex = px - projX;
+    const float ey = py - projY;
+    return std::sqrt(ex * ex + ey * ey);
 }
-
 
 float LEDLayoutEngine::distanceToSegment(QPoint p, QPoint v, QPoint w) {
-    float l2 = std::pow(v.x() - w.x(), 2) + std::pow(v.y() - w.y(), 2);
-    if (l2 == 0.0) {
-        return std::sqrt(std::pow(p.x() - v.x(), 2) + std::pow(p.y() - v.y(), 2));
-    }
-    float t = std::max(0.0f, std::min(1.0f,
-        (float)((p.x() - v.x()) * (w.x() - v.x()) +
-               (p.y() - v.y()) * (w.y() - v.y())) / l2));
-    QPoint proj(v.x() + t * (w.x() - v.x()), v.y() + t * (w.y() - v.y()));
-    return std::sqrt(std::pow(p.x() - proj.x(), 2) + std::pow(p.y() - proj.y(), 2));
+    return distanceToSegmentF(float(p.x()), float(p.y()), float(v.x()), float(v.y()), float(w.x()), float(w.y()));
+}
+
+float LEDLayoutEngine::computeBacklightAttenuation(float distancePx, float radiusPx) {
+    if (radiusPx <= 0.0f || distancePx >= radiusPx) return 0.0f;
+    if (distancePx <= 0.0f) return 1.0f;
+    // 线性范围衰减：灯条中心处强度为 1.0，随距离线性递减至半径边界处 0.0，
+    // 让「灯光半径」与「中心强度」滑杆的变化效果直观均匀、边界利落
+    return qBound(0.0f, 1.0f - (distancePx / radiusPx), 1.0f);
 }
 
 QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
     const QImage& srcImage,
     int targetCount,
-    int ledRadius) {
+    int ledRadius)
+{
+    return autoSuggestLEDs(srcImage, QImage(), QImage(), targetCount, ledRadius, BoardShapeConfig());
+}
 
+QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
+    const QImage& srcImage,
+    const QImage& bottomMask,
+    const QImage& copperMask,
+    int targetCount,
+    int ledRadius,
+    const BoardShapeConfig& boardShape)
+{
     QVector<LEDStrip> result;
+    if (srcImage.isNull() || targetCount <= 0) return result;
 
-    if (srcImage.isNull() || targetCount <= 0) {
-        return result;
-    }
+    const int w = srcImage.width();
+    const int h = srcImage.height();
+    if (w <= 2 || h <= 2) return result;
 
-    int w = srcImage.width();
-    int h = srcImage.height();
+    const int kCount = qBound(1, targetCount, 12);
+    const double shortSide = double(qMin(w, h));
+    const double edgeMargin = qMax(4.0, shortSide * 0.032);
 
-    // 定义色彩桶结构
-    QMap<int, ColorBucket> buckets;
+    // 1. 下采样构建透光权重样本网格（最长边 <= 200，保证毫秒级响应且完全确定性）
+    const int maxGrid = 200;
+    const int longSide = qMax(w, h);
+    const int step = qMax(1, int(std::ceil(double(longSide) / double(maxGrid))));
+    const int gw = (w + step - 1) / step;
+    const int gh = (h + step - 1) / step;
 
-    // 1. 采样：寻找彩色区域
-    for (int y = 0; y < h; y += 15) {
-        for (int x = 0; x < w; x += 15) {
-            QColor c = srcImage.pixelColor(x, y);
-            if (c.value() > 80) {
-                // 饱和度低判定为灰色区 (-1)，否则按色相分桶
-                int bucketIdx = (c.saturation() < 30) ? -1 : (c.hue() / 30);
-                buckets[bucketIdx].points.append(QPoint(x, y));
-                buckets[bucketIdx].totalBrightness += c.value();
-            }
-        }
-    }
+    const bool hasBottom = !bottomMask.isNull() && bottomMask.size() == srcImage.size();
+    const bool hasCopper = !copperMask.isNull() && copperMask.size() == srcImage.size();
 
-    // 2. 桶排序逻辑
-    struct RankedBucket {
-        int id;
-        long long weight;
+    struct Sample {
+        float x = 0.0f;
+        float y = 0.0f;
+        float weight = 0.0f;
+        float r = 255.0f;
+        float g = 248.0f;
+        float b = 230.0f;
+        int cluster = -1;
     };
-    QList<RankedBucket> ranked;
 
-    QMapIterator<int, ColorBucket> it(buckets);
-    while (it.hasNext()) {
-        it.next();
-        RankedBucket rb;
-        rb.id = it.key();
-        rb.weight = it.value().totalBrightness;
-        ranked.append(rb);
+    QVector<float> gridWeights(gw * gh, 0.0f);
+    QVector<Sample> samples;
+    samples.reserve((gw * gh) / 3);
+
+    auto collectSamples = [&](bool requireTransmissive) {
+        samples.clear();
+        std::fill(gridWeights.begin(), gridWeights.end(), 0.0f);
+        for (int gy = 0; gy < gh; ++gy) {
+            const int sy = qMin(h - 1, gy * step + step / 2);
+            const QRgb* sRow = reinterpret_cast<const QRgb*>(srcImage.constScanLine(sy));
+            const QRgb* bRow = hasBottom ? reinterpret_cast<const QRgb*>(bottomMask.constScanLine(sy)) : nullptr;
+            const QRgb* cRow = hasCopper ? reinterpret_cast<const QRgb*>(copperMask.constScanLine(sy)) : nullptr;
+            for (int gx = 0; gx < gw; ++gx) {
+                const int sx = qMin(w - 1, gx * step + step / 2);
+                if (!pointInsideSafeBoard(boardShape, double(sx), double(sy), w, h, edgeMargin)) continue;
+
+                const bool bottomOpen = !bRow || ((bRow[sx] & 0xFFu) > 128u);
+                const bool copperFree = !cRow || ((cRow[sx] & 0xFFu) <= 128u);
+                if (requireTransmissive && !(bottomOpen && copperFree)) continue;
+
+                const QColor c = QColor::fromRgb(sRow[sx]);
+                const int val = c.value();
+                if (!requireTransmissive && val < 70) continue;
+
+                const float lum = float(val) / 255.0f;
+                const float sat = float(c.saturation()) / 255.0f;
+                const float wt = (0.40f + 0.60f * lum) * (1.0f + 0.30f * sat);
+                gridWeights[gy * gw + gx] = wt;
+
+                Sample sp;
+                sp.x = float(sx);
+                sp.y = float(sy);
+                sp.weight = wt;
+                sp.r = float(c.red());
+                sp.g = float(c.green());
+                sp.b = float(c.blue());
+                samples.append(sp);
+            }
+        }
+    };
+
+    collectSamples(hasBottom || hasCopper);
+    if (samples.size() < 6) {
+        // 若透光开窗极少，则回退到板内亮区保证仍能合理给出参考灯条
+        collectSamples(false);
+    }
+    if (samples.isEmpty()) return result;
+
+    // 2. 确定性最远点加权初始化（优先落在高密度透光块中心）
+    QVector<QPointF> centers;
+    centers.reserve(kCount);
+
+    int firstIdx = 0;
+    float bestDensity = -1.0f;
+    for (int i = 0; i < samples.size(); ++i) {
+        const int gx = qBound(0, int(samples[i].x) / step, gw - 1);
+        const int gy = qBound(0, int(samples[i].y) / step, gh - 1);
+        float localSum = 0.0f;
+        for (int dy = -2; dy <= 2; ++dy) {
+            const int yy = gy + dy;
+            if (yy < 0 || yy >= gh) continue;
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int xx = gx + dx;
+                if (xx < 0 || xx >= gw) continue;
+                localSum += gridWeights[yy * gw + xx];
+            }
+        }
+        if (localSum > bestDensity) {
+            bestDensity = localSum;
+            firstIdx = i;
+        }
+    }
+    centers.append(QPointF(samples[firstIdx].x, samples[firstIdx].y));
+
+    const double minSeedDist = qMax(14.0, shortSide * 0.09);
+    for (int k = 1; k < kCount; ++k) {
+        int bestIdx = -1;
+        double bestScore = -1.0;
+        for (int i = 0; i < samples.size(); ++i) {
+            double minD2 = 1e30;
+            for (const QPointF& c : centers) {
+                const double dx = double(samples[i].x) - c.x();
+                const double dy = double(samples[i].y) - c.y();
+                const double d2 = dx * dx + dy * dy;
+                if (d2 < minD2) minD2 = d2;
+            }
+            if (minD2 < minSeedDist * minSeedDist) continue;
+            const double score = minD2 * double(samples[i].weight);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx < 0) break;
+        centers.append(QPointF(samples[bestIdx].x, samples[bestIdx].y));
     }
 
-    std::sort(ranked.begin(), ranked.end(),
-        [](const RankedBucket& a, const RankedBucket& b) {
-            return a.weight > b.weight;
-        });
+    const int actualK = centers.size();
+    if (actualK <= 0) return result;
 
-    // 3. 按颜色重要性布灯
-    int added = 0;
-    for (const auto& rb : ranked) {
-        if (added >= targetCount) break;
-
-        QPoint bestPos;
-        int maxV = -1;
-        QColor bestCol = Qt::white;
-
-        for (const QPoint& p : buckets[rb.id].points) {
-            QColor c = srcImage.pixelColor(p.x(), p.y());
-            if (c.value() > maxV) {
-                // 检查灯光覆盖范围（胶囊体）不重叠
-                bool tooClose = false;
-                QPoint candidateStart(p.x(), qMax(0, p.y() - 25));
-                QPoint candidateEnd(p.x(), qMin(h - 1, p.y() + 25));
-                for (const auto& s : result) {
-                    float segDist = segmentToSegmentDistance(candidateStart, candidateEnd, s.start, s.end);
-                    int existingRadius = (s.radius > 0) ? s.radius : ledRadius;
-                    float minAllowed = static_cast<float>(qMax(1, ledRadius) + qMax(1, existingRadius));
-                    if (segDist < minAllowed) {
-                        tooClose = true;
-                        break;
-                    }
+    // 3. 加权 K-Means 迭代细化，使灯条均匀覆盖各个主要透光区
+    for (int iter = 0; iter < 8; ++iter) {
+        QVector<double> sumX(actualK, 0.0), sumY(actualK, 0.0), sumW(actualK, 0.0);
+        for (Sample& sp : samples) {
+            int bestC = 0;
+            double bestD2 = 1e30;
+            for (int c = 0; c < actualK; ++c) {
+                const double dx = double(sp.x) - centers[c].x();
+                const double dy = double(sp.y) - centers[c].y();
+                const double d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestC = c;
                 }
-                if (!tooClose) {
-                    maxV = c.value();
-                    bestPos = p;
-                    bestCol = c;
+            }
+            sp.cluster = bestC;
+            sumX[bestC] += double(sp.x) * double(sp.weight);
+            sumY[bestC] += double(sp.y) * double(sp.weight);
+            sumW[bestC] += double(sp.weight);
+        }
+        for (int c = 0; c < actualK; ++c) {
+            if (sumW[c] > 1e-6) {
+                centers[c] = QPointF(sumX[c] / sumW[c], sumY[c] / sumW[c]);
+            }
+        }
+    }
+
+    // 4. 逐簇计算 2D PCA 主轴方向，拟合细长贴片灯条并采样高饱和发光色
+    struct ClusterStats {
+        int id = 0;
+        double totalW = 0.0;
+        int count = 0;
+        double cx = 0.0, cy = 0.0;
+        double cxx = 0.0, cxy = 0.0, cyy = 0.0;
+        double sumR = 0.0, sumG = 0.0, sumB = 0.0, colorW = 0.0;
+    };
+
+    QVector<ClusterStats> stats(actualK);
+    for (int c = 0; c < actualK; ++c) stats[c].id = c;
+
+    for (const Sample& sp : samples) {
+        if (sp.cluster < 0 || sp.cluster >= actualK) continue;
+        ClusterStats& st = stats[sp.cluster];
+        const double wt = double(sp.weight);
+        st.totalW += wt;
+        st.count += 1;
+        st.cx += double(sp.x) * wt;
+        st.cy += double(sp.y) * wt;
+        const double cw = wt * (0.4 + 0.6 * (std::max({sp.r, sp.g, sp.b}) / 255.0));
+        st.sumR += double(sp.r) * cw;
+        st.sumG += double(sp.g) * cw;
+        st.sumB += double(sp.b) * cw;
+        st.colorW += cw;
+    }
+    for (ClusterStats& st : stats) {
+        if (st.totalW > 1e-6) {
+            st.cx /= st.totalW;
+            st.cy /= st.totalW;
+        }
+    }
+    for (const Sample& sp : samples) {
+        if (sp.cluster < 0 || sp.cluster >= actualK) continue;
+        ClusterStats& st = stats[sp.cluster];
+        const double dx = double(sp.x) - st.cx;
+        const double dy = double(sp.y) - st.cy;
+        const double wt = double(sp.weight);
+        st.cxx += wt * dx * dx;
+        st.cxy += wt * dx * dy;
+        st.cyy += wt * dy * dy;
+    }
+
+    std::sort(stats.begin(), stats.end(), [](const ClusterStats& a, const ClusterStats& b) {
+        return a.totalW > b.totalW;
+    });
+
+    const double minHalfLen = qMax(8.0, shortSide * 0.045);
+    const double maxHalfLen = qMax(minHalfLen + 4.0, shortSide * 0.165);
+    const float minStripClearance = float(qMax(10.0, shortSide * 0.045));
+
+    for (const ClusterStats& st : stats) {
+        if (result.size() >= kCount) break;
+        if (st.count < 3 || st.totalW <= 1e-6) continue;
+
+        const double vxx = st.cxx / st.totalW;
+        const double vxy = st.cxy / st.totalW;
+        const double vyy = st.cyy / st.totalW;
+
+        // 2x2 对称协方差矩阵的最大特征值与主特征向量
+        const double trace = vxx + vyy;
+        const double diff = vxx - vyy;
+        const double disc = std::sqrt(qMax(0.0, diff * diff + 4.0 * vxy * vxy));
+        const double lambdaMax = 0.5 * (trace + disc);
+
+        double ux = 1.0, uy = 0.0;
+        if (disc > 1e-4) {
+            const double angle = 0.5 * std::atan2(2.0 * vxy, diff);
+            ux = std::cos(angle);
+            uy = std::sin(angle);
+        } else {
+            // 近圆形区域按板子长边方向放置细灯条
+            if (h > w) { ux = 0.0; uy = 1.0; }
+        }
+
+        // 若质心因凹形透光区落在了不安全位置，吸附到本簇最近的有效样本点
+        double centerX = st.cx;
+        double centerY = st.cy;
+        if (!pointInsideSafeBoard(boardShape, centerX, centerY, w, h, edgeMargin)) {
+            double bestD2 = 1e30;
+            for (const Sample& sp : samples) {
+                if (sp.cluster != st.id) continue;
+                const double dx = double(sp.x) - st.cx;
+                const double dy = double(sp.y) - st.cy;
+                const double d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    centerX = double(sp.x);
+                    centerY = double(sp.y);
                 }
             }
         }
 
-        if (maxV != -1) {
-            LEDStrip s;
-            s.start = QPoint(bestPos.x(), qMax(0, bestPos.y() - 25));
-            s.end = QPoint(bestPos.x(), qMin(h - 1, bestPos.y() + 25));
-            s.radius = ledRadius;
-            s.color = bestCol;
-            result.append(s);
-            added++;
+        // 结合主轴标准差确定细灯条半长，并按安全板框向内裁剪
+        const double halfLen = qBound(minHalfLen, 1.30 * std::sqrt(qMax(0.0, lambdaMax)), maxHalfLen);
+        auto trimEndpoint = [&](double sign) -> QPointF {
+            double len = halfLen;
+            for (int tries = 0; tries < 10; ++tries) {
+                const double ex = centerX + sign * ux * len;
+                const double ey = centerY + sign * uy * len;
+                if (pointInsideSafeBoard(boardShape, ex, ey, w, h, edgeMargin)) {
+                    return QPointF(ex, ey);
+                }
+                len *= 0.78;
+            }
+            return QPointF(qBound(edgeMargin, centerX, double(w - 1) - edgeMargin),
+                           qBound(edgeMargin, centerY, double(h - 1) - edgeMargin));
+        };
+
+        const QPointF p0 = trimEndpoint(-1.0);
+        const QPointF p1 = trimEndpoint(+1.0);
+
+        bool overlaps = false;
+        for (const LEDStrip& existing : result) {
+            const float dist = segmentToSegmentDistance(p0, p1, QPointF(existing.start), QPointF(existing.end));
+            if (dist < minStripClearance) {
+                overlaps = true;
+                break;
+            }
         }
+        if (overlaps) continue;
+
+        LEDStrip strip;
+        strip.start = QPoint(qBound(0, int(std::round(p0.x())), w - 1),
+                             qBound(0, int(std::round(p0.y())), h - 1));
+        strip.end   = QPoint(qBound(0, int(std::round(p1.x())), w - 1),
+                             qBound(0, int(std::round(p1.y())), h - 1));
+        strip.radius = ledRadius;
+        strip.color = (st.colorW > 1e-6)
+            ? normalizeLedFilamentColor(st.sumR / st.colorW, st.sumG / st.colorW, st.sumB / st.colorW)
+            : QColor(255, 246, 226);
+        result.append(strip);
     }
 
     return result;
@@ -168,8 +427,8 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
 QImage LEDLayoutEngine::generateLEDPreviewImage(
     int width,
     int height,
-    const QVector<LEDStrip>& ledStrips) {
-
+    const QVector<LEDStrip>& ledStrips)
+{
     QImage imgLED_Preview(width, height, QImage::Format_RGB32);
     imgLED_Preview.fill(Qt::black);
 
@@ -177,14 +436,9 @@ QImage LEDLayoutEngine::generateLEDPreviewImage(
     pLED.setRenderHint(QPainter::Antialiasing);
 
     for (const auto& s : ledStrips) {
-        qreal ledLineWidth = qBound<qreal>(1.0, width / 700.0, 3.0);
+        const qreal ledLineWidth = qBound<qreal>(1.5, width / 550.0, 3.5);
         pLED.setPen(QPen(s.color, ledLineWidth, Qt::SolidLine, Qt::RoundCap));
         pLED.drawLine(s.start, s.end);
-
-        QPen ledDash(QColor(s.color.red(), s.color.green(), s.color.blue(), 180),
-                     width / 150.0, Qt::DashLine);
-        pLED.setPen(ledDash);
-        pLED.drawEllipse(s.end, s.radius, s.radius);
     }
     pLED.end();
 
@@ -199,133 +453,106 @@ void LEDLayoutEngine::renderCompositeWithLEDs(
     const QImage& bottomMask,
     bool showOverlay,
     int centerAlpha,
-    bool forceShowOutlines) {
-
+    bool forceShowOutlines)
+{
     if (composite.isNull()) return;
-
-    // If overlay is disabled and outlines are not forced, do nothing
     if (!showOverlay && !forceShowOutlines) return;
-
     if (ledStrips.isEmpty() || ledRadius <= 0) return;
 
-    int w = composite.width();
-    int h = composite.height();
+    const int w = composite.width();
+    const int h = composite.height();
 
-    // Accumulators
-    QVector<int> aAcc(w * h);
-    QVector<int> rAcc(w * h);
-    QVector<int> gAcc(w * h);
-    QVector<int> bAcc(w * h);
+    if (centerAlpha > 0) {
+        QVector<float> aAcc(w * h, 0.0f);
+        QVector<float> rAcc(w * h, 0.0f);
+        QVector<float> gAcc(w * h, 0.0f);
+        QVector<float> bAcc(w * h, 0.0f);
 
-    // Accumulate per-strip light contribution
-    for (const auto& s : ledStrips) {
-        int minx = qMax(0, qMin(s.start.x(), s.end.x()) - ledRadius);
-        int maxx = qMin(w - 1, qMax(s.start.x(), s.end.x()) + ledRadius);
-        int miny = qMax(0, qMin(s.start.y(), s.end.y()) - ledRadius);
-        int maxy = qMin(h - 1, qMax(s.start.y(), s.end.y()) + ledRadius);
+        const float intensityNorm = qBound(0.0f, float(centerAlpha) / 255.0f, 1.0f);
+        const float radF = float(ledRadius);
 
-        for (int y = miny; y <= maxy; ++y) {
-            for (int x = minx; x <= maxx; ++x) {
-                // distance to segment
-                float l2 = std::pow(s.start.x() - s.end.x(), 2) + std::pow(s.start.y() - s.end.y(), 2);
-                float d = 0.0f;
-                if (l2 == 0.0f) {
-                    d = std::sqrt(std::pow(x - s.end.x(), 2) + std::pow(y - s.end.y(), 2));
-                } else {
-                    float t = std::max(0.0f, std::min(1.0f,
-                        (float)((x - s.start.x()) * (s.end.x() - s.start.x()) +
-                               (y - s.start.y()) * (s.end.y() - s.start.y())) / l2));
-                    QPoint proj(s.start.x() + t * (s.end.x() - s.start.x()), s.start.y() + t * (s.end.y() - s.start.y()));
-                    d = std::sqrt(std::pow(x - proj.x(), 2) + std::pow(y - proj.y(), 2));
+        for (const auto& s : ledStrips) {
+            const int minx = qMax(0, qMin(s.start.x(), s.end.x()) - ledRadius);
+            const int maxx = qMin(w - 1, qMax(s.start.x(), s.end.x()) + ledRadius);
+            const int miny = qMax(0, qMin(s.start.y(), s.end.y()) - ledRadius);
+            const int maxy = qMin(h - 1, qMax(s.start.y(), s.end.y()) + ledRadius);
+            const float sx = float(s.start.x()), sy = float(s.start.y());
+            const float ex = float(s.end.x()), ey = float(s.end.y());
+            const float cr = float(s.color.red());
+            const float cg = float(s.color.green());
+            const float cb = float(s.color.blue());
+
+            for (int y = miny; y <= maxy; ++y) {
+                const int rowOff = y * w;
+                for (int x = minx; x <= maxx; ++x) {
+                    const float d = distanceToSegmentF(float(x), float(y), sx, sy, ex, ey);
+                    if (d >= radF) continue;
+                    const float atten = computeBacklightAttenuation(d, radF) * intensityNorm;
+                    if (atten <= 0.004f) continue;
+
+                    const int idx = rowOff + x;
+                    aAcc[idx] += atten;
+                    rAcc[idx] += cr * atten;
+                    gAcc[idx] += cg * atten;
+                    bAcc[idx] += cb * atten;
                 }
+            }
+        }
 
-                if (d >= ledRadius) continue;
+        // 仅在底层开窗且顶层无铜的透光区域清晰透出背光，严禁向阻焊/铜皮渗出雾状光晕
+        for (int y = 0; y < h; ++y) {
+            QRgb *lineComp = reinterpret_cast<QRgb*>(composite.scanLine(y));
+            const QRgb *lineCopper = copperMask.isNull() ? nullptr : reinterpret_cast<const QRgb*>(copperMask.constScanLine(y));
+            const QRgb *lineBottom = bottomMask.isNull() ? nullptr : reinterpret_cast<const QRgb*>(bottomMask.constScanLine(y));
+            const int rowOff = y * w;
 
-                float factor = std::pow(1.0f - (d / (float)ledRadius), 1.8f);
-                int addAlpha = qBound(0, (int)std::round(centerAlpha * factor), 255);
-                if (addAlpha <= 0) continue;
+            for (int x = 0; x < w; ++x) {
+                const int idx = rowOff + x;
+                const float totalW = aAcc[idx];
+                if (totalW <= 0.004f) continue;
 
-                int idx = y * w + x;
-                aAcc[idx] += addAlpha;
-                rAcc[idx] += s.color.red() * addAlpha;
-                gAcc[idx] += s.color.green() * addAlpha;
-                bAcc[idx] += s.color.blue() * addAlpha;
+                bool blocked = false;
+                if (lineCopper) blocked = (qGray(lineCopper[x]) > 128);
+                if (lineBottom) blocked = blocked || (qGray(lineBottom[x]) < 128);
+                if (blocked) continue;
+
+                const float invW = 1.0f / totalW;
+                const float ovR = qBound(0.0f, rAcc[idx] * invW, 255.0f);
+                const float ovG = qBound(0.0f, gAcc[idx] * invW, 255.0f);
+                const float ovB = qBound(0.0f, bAcc[idx] * invW, 255.0f);
+
+                const float af = qBound(0.0f, totalW, 1.0f);
+                const float baseR = float(qRed(lineComp[x]));
+                const float baseG = float(qGreen(lineComp[x]));
+                const float baseB = float(qBlue(lineComp[x]));
+
+                // 透射混合：保持画稿边缘锐利清晰，透光处明亮通透
+                const int newR = qBound(0, int(std::round(baseR * (1.0f - af * 0.85f) + ovR * (af * 0.92f))), 255);
+                const int newG = qBound(0, int(std::round(baseG * (1.0f - af * 0.85f) + ovG * (af * 0.92f))), 255);
+                const int newB = qBound(0, int(std::round(baseB * (1.0f - af * 0.85f) + ovB * (af * 0.92f))), 255);
+                lineComp[x] = qRgb(newR, newG, newB);
             }
         }
     }
 
-    // Blend accumulated light into composite respecting blocking masks
-    for (int y = 0; y < h; ++y) {
-        QRgb *lineComp = (QRgb *)composite.scanLine(y);
-        const QRgb *lineCopper = copperMask.isNull() ? nullptr : (const QRgb *)copperMask.constScanLine(y);
-        const QRgb *lineBottom = bottomMask.isNull() ? nullptr : (const QRgb *)bottomMask.constScanLine(y);
+    // 2D 辅助指示：仅在勾选 overlay 时绘制清晰的细灯条位置标线（无发雾光晕）
+    if (showOverlay || forceShowOutlines) {
+        QPainter p(&composite);
+        p.setRenderHint(QPainter::Antialiasing);
+        const qreal lineW = qBound<qreal>(2.0, double(w) / 360.0, 5.0);
+        const qreal capR = lineW * 0.75;
 
-        for (int x = 0; x < w; ++x) {
-            int idx = y * w + x;
-            if (aAcc[idx] <= 0) continue;
-
-            int totalAlpha = qMin(255, aAcc[idx]);
-
-            bool blocked = false;
-            if (lineCopper) blocked = (qGray(lineCopper[x]) > 128);
-            if (lineBottom) blocked = blocked || (qGray(lineBottom[x]) < 128);
-
-            if (blocked) continue; // light is blocked at this pixel
-
-            // compute average overlay color weighted by alpha
-            float invA = 1.0f / (float)aAcc[idx];
-            int ovR = (int)std::round(rAcc[idx] * invA);
-            int ovG = (int)std::round(gAcc[idx] * invA);
-            int ovB = (int)std::round(bAcc[idx] * invA);
-
-            int baseR = qRed(lineComp[x]);
-            int baseG = qGreen(lineComp[x]);
-            int baseB = qBlue(lineComp[x]);
-
-            float af = totalAlpha / 255.0f;
-            int newR = qBound(0, (int)std::round(ovR * af + baseR * (1.0f - af)), 255);
-            int newG = qBound(0, (int)std::round(ovG * af + baseG * (1.0f - af)), 255);
-            int newB = qBound(0, (int)std::round(ovB * af + baseB * (1.0f - af)), 255);
-
-            lineComp[x] = qRgb(newR, newG, newB);
+        for (const auto& s : ledStrips) {
+            // 细深色描边增强对比，确保灯条在浅色丝印上也一目了然
+            p.setPen(QPen(QColor(22, 22, 24, 210), lineW + 2.0, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(s.start, s.end);
+            p.setPen(QPen(s.color, lineW, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(s.start, s.end);
+            // 两端微型焊盘端点
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(210, 200, 170, 230));
+            p.drawEllipse(QPointF(s.start), capR, capR);
+            p.drawEllipse(QPointF(s.end), capR, capR);
         }
     }
-
-    // Draw dashed capsule outlines and the LED lines (always drawn when overlay toggled)
-    QPainter p(&composite);
-    p.setRenderHint(QPainter::Antialiasing);
-    // ensure same-type arguments for qMax (use double/qreal)
-    QPen dashPen(QColor(255, 255, 255, 180), qMax(1.0, static_cast<double>(w) / 300.0), Qt::DashLine);
-
-    for (const auto& s : ledStrips) {
-        // capsule: draw rounded rect between start and end
-        QPointF a = s.start;
-        QPointF b = s.end;
-        QRectF rect(QPointF(qMin(a.x(), b.x()), qMin(a.y(), b.y())), QPointF(qMax(a.x(), b.x()), qMax(a.y(), b.y())));
-        rect.adjust(-ledRadius, -ledRadius, ledRadius, ledRadius);
-        // angle to rotate capsule
-        float dx = b.x() - a.x();
-        float dy = b.y() - a.y();
-        float length = std::sqrt(dx*dx + dy*dy);
-
-        p.save();
-        p.translate((a.x()+b.x())/2.0, (a.y()+b.y())/2.0);
-        const double RAD2DEG = 57.29577951308232;
-        float angle = std::atan2(dy, dx) * RAD2DEG;
-        p.rotate(angle);
-
-        // dashed outline
-        p.setPen(dashPen);
-        QRectF r(-length/2.0 - ledRadius, -ledRadius, length + ledRadius*2.0, ledRadius*2.0);
-        p.drawRoundedRect(r, ledRadius, ledRadius);
-
-        // LED main line: keep thin, independent from scattering radius
-        qreal lineWidth = qBound<qreal>(1.0, w / 700.0, 3.0);
-        QPen linePen(s.color, lineWidth, Qt::SolidLine, Qt::RoundCap);
-        p.setPen(linePen);
-        p.drawLine(QPointF(-length/2.0, 0), QPointF(length/2.0, 0));
-
-        p.restore();
-    }
 }
-

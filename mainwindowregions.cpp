@@ -72,6 +72,13 @@ bool MainWindow::validateProjectArgs(const QJsonObject& root, const QSize& size,
         for (const QString& name : {QString("startX"), QString("startY"), QString("endX"), QString("endY"), QString("radius"), QString("r"), QString("g"), QString("b"), QString("a")})
             if (strip.contains(name) && !validInteger(strip[name])) return false;
     }
+    if (root.contains("artMode") && root["artMode"].toString() != QStringLiteral("backlit")
+        && root["artMode"].toString() != QStringLiteral("double_sided")) return false;
+    if (root.contains("silkMode") && root["silkMode"].toString() != QStringLiteral("normal")
+        && root["silkMode"].toString() != QStringLiteral("color")) return false;
+    if (root.contains("backImageFileName") && !root["backImageFileName"].isString()) return false;
+    if (root.contains("backSide") && !root["backSide"].isObject()) return false;
+    if (root.contains("boardShape") && (!root["boardShape"].isObject() || !BoardShapeConfig::validateJson(root["boardShape"].toObject()))) return false;
     return Model::fromJson(root.value("regions"), size, regions);
 }
 
@@ -568,6 +575,8 @@ void MainWindow::refreshRegionUI() {
         m_localEdgeExposeMetal->setVisible(edge.useMetal);
         m_localEdgeWidthRow->setVisible(edge.useMetal && edge.mode == 0);
     }
+    const bool colorSilk = isColorSilkMode();
+    const bool doubleSided = isDoubleSidedMode();
     for (int p = 0; p < ParameterCount; ++p) {
         if (selected) {
             QSignalBlocker sliderBlocker(m_localRegionSliders[p]); const int value = effective(globals, *selected)[p];
@@ -575,10 +584,16 @@ void MainWindow::refreshRegionUI() {
             m_localRegionSliders[p]->property("valueLabel").value<QLabel*>()->setText(regionValueText(p, value));
         }
         bool show = true;
+        if (p == Trans && doubleSided) show = false;
         if (p >= BareMin && p <= BareSimilarity) show = check_bareSubstrateEnable->isChecked() &&
             (p == BareSimilarity ? radio_bareSubstrateColor->isChecked() : radio_bareSubstrateGray->isChecked());
         if (p == EdgeMin || p == EdgeMax) show = edgeActive;
         m_localRegionRows[p]->setVisible(show);
+        if (p == Silk) {
+            m_localRegionSliders[p]->setEnabled(!colorSilk);
+            if (QLabel* lbl = m_localRegionSliders[p]->property("valueLabel").value<QLabel*>())
+                lbl->setEnabled(!colorSilk);
+        }
     }
     if (m_meshEnabled) {
         const Region* meshRegion = m_regions.current();
@@ -586,9 +601,12 @@ void MainWindow::refreshRegionUI() {
         QSignalBlocker b0(m_meshEnabled), b1(m_meshShape), b2(m_meshArrangement);
         QSignalBlocker b3(m_meshPitch), b4(m_meshAngle), b5(m_meshJitter), b6(m_meshGrayMin), b7(m_meshGrayMax), b8(m_meshPolarity), b9(m_meshVariation);
         if (meshRegion) {
-            if (m_meshExclude) m_meshExclude->setChecked(meshRegion->mesh.excludeMesh);
+            if (m_meshExclude) {
+                m_meshExclude->setChecked(meshRegion->mesh.excludeMesh);
+                m_meshExclude->setEnabled(!colorSilk);
+            }
             m_meshEnabled->setChecked(meshRegion->mesh.enabled);
-            m_meshEnabled->setEnabled(!meshRegion->mesh.excludeMesh);
+            m_meshEnabled->setEnabled(!colorSilk && !meshRegion->mesh.excludeMesh);
             m_meshShape->setCurrentIndex(qBound(0, meshRegion->mesh.shape, 3));
             m_meshArrangement->setCurrentIndex(qBound(0, meshRegion->mesh.arrangement, 3));
             if (m_meshPolarity) m_meshPolarity->setCurrentIndex(qBound(0, meshRegion->mesh.polarity, 1));
@@ -598,9 +616,14 @@ void MainWindow::refreshRegionUI() {
             m_meshJitter->setValue(qBound(-100, meshRegion->mesh.jitter, 100));
             m_meshGrayMin->setValue(qBound(0, meshRegion->mesh.grayMin, 100));
             m_meshGrayMax->setValue(qBound(0, meshRegion->mesh.grayMax, 100));
-            m_meshDetail->setVisible(meshRegion->mesh.enabled && !meshRegion->mesh.excludeMesh);
+            m_meshDetail->setVisible(!colorSilk && meshRegion->mesh.enabled && !meshRegion->mesh.excludeMesh);
+            m_meshDetail->setEnabled(!colorSilk);
         } else {
-            if (m_meshExclude) m_meshExclude->setChecked(false);
+            if (m_meshExclude) {
+                m_meshExclude->setChecked(false);
+                m_meshExclude->setEnabled(!colorSilk);
+            }
+            m_meshEnabled->setEnabled(!colorSilk);
             m_meshDetail->hide();
         }
         for (QSlider* ms : {m_meshPitch, m_meshAngle, m_meshJitter, m_meshGrayMin, m_meshGrayMax, m_meshVariation})
@@ -619,9 +642,9 @@ void MainWindow::refreshRegionUI() {
     m_autoSegment->setEnabled(image && m_autoSegmentJob.isNull() && m_regionJob.isNull());
     int autoCount = 0; bool autoAllOn = true;
     for (const Region& r : m_regions.items) if (r.autoCreated) { ++autoCount; if (!r.mesh.enabled) autoAllOn = false; }
-    m_autoMeshToggle->setVisible(autoCount > 0);
+    m_autoMeshToggle->setVisible(autoCount > 0 && !colorSilk);
     m_autoMeshToggle->setText(autoAllOn ? AppLang::tr("关闭全部自动区域网点", "Disable All Auto-Region Halftone") : AppLang::tr("开启全部自动区域网点", "Enable All Auto-Region Halftone"));
-    m_autoMeshToggle->setEnabled(autoCount > 0);
+    m_autoMeshToggle->setEnabled(autoCount > 0 && !colorSilk);
     m_regionUndo->setEnabled(m_regions.undoCount()); m_regionRedo->setEnabled(m_regions.redoCount());
     if (m_regionEditing) l_composite->setCursor(m_regionTool == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
     else l_composite->unsetCursor();
@@ -736,7 +759,7 @@ void MainWindow::updateGesturePath() {
     m_gesturePath = path;
 }
 bool MainWindow::handleRegionEvent(QLabel* label, QEvent* event) {
-    if (!m_regionEditing || m_origin.isNull()) return false;
+    if (!m_regionEditing || m_origin.isNull() || isViewing2DBacklitBack()) return false;
     if (event->type() == QEvent::UngrabMouse && (m_gestureActive || m_regionSelectPanning)) { cancelRegionGesture(); return false; }
     if (event->type() == QEvent::MouseButtonPress) {
         auto mouse = static_cast<QMouseEvent*>(event);
@@ -804,7 +827,7 @@ void MainWindow::scheduleRegionOverlay() {
 }
 void MainWindow::refreshRegionPreviews() {
     if (!m_regionUIReady || m_origin.isNull()) return;
-    if (l_composite->isVisible()) updateCompositePreview(m_previewComposite);
+    if (l_composite->isVisible()) updateCompositePreview(current2DDisplayComposite());
     for (auto it = m_layerPreviewKeys.begin(); it != m_layerPreviewKeys.end(); ++it)
         if (it.key()->isVisible()) updateLayerPreview(it.key(), m_previewLayers.value(it.value()), m_layerPreviewStates[it.key()]);
 }

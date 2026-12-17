@@ -1,8 +1,10 @@
 #include "mainwindow.h"
+#include "appinfo.h"
 #include <QApplication>
 #include <QFont>
 #include <QSettings>
 #include <QScreen>
+#include <QSurfaceFormat>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include "fluentuiappearance.h"
 #endif
@@ -10,13 +12,22 @@
 int main(int argc, char *argv[])
 {
     // QSettings 需要组织/应用名（界面缩放等偏好持久化）
-    QCoreApplication::setOrganizationName(QStringLiteral("PCB_lightgraph"));
-    QCoreApplication::setApplicationName(QStringLiteral("PCB_lightgraph"));
+    QCoreApplication::setOrganizationName(AppInfo::name());
+    QCoreApplication::setApplicationName(AppInfo::name());
+    QCoreApplication::setApplicationVersion(AppInfo::versionString());
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // 高分屏缩放进位策略：保证 Fluent 风格在缩放屏上渲染锐利
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 #endif
+
+    // 为 3D PCB 预览配置默认 24 位深度缓冲与 4x MSAA，避免嵌入 QOpenGLWidget 时重建原生窗口
+    {
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setDepthBufferSize(24);
+        fmt.setSamples(4);
+        QSurfaceFormat::setDefaultFormat(fmt);
+    }
 
     QApplication a(argc, argv);
 

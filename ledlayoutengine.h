@@ -7,10 +7,11 @@
 #include <QPoint>
 #include <QMap>
 #include "ledstrip.h"
+#include "boardshape.h"
 
 /**
  * @brief LED 灯条布置引擎
- * 负责自动建议灯条位置和手动布置逻辑
+ * 负责基于透光区域（底层开窗 + 顶层无铜）的自动布灯与清晰透光渲染
  */
 class LEDLayoutEngine {
 public:
@@ -18,11 +19,7 @@ public:
     ~LEDLayoutEngine();
 
     /**
-     * @brief 自动建议灯条位置
-     * @param srcImage 处理后的图像
-     * @param targetCount 目标灯条数量
-     * @param ledRadius LED 散射半径
-     * @return 建议的灯条列表
+     * @brief 兼容旧接口：仅依据源图自动建议灯条位置
      */
     QVector<LEDStrip> autoSuggestLEDs(
         const QImage& srcImage,
@@ -31,9 +28,28 @@ public:
     );
 
     /**
+     * @brief 新版自动布灯：结合底层透光开窗、顶层铜遮挡与板框外形，
+     *        通过加权聚类 + 主轴 PCA 拟合细长灯条位置、方向、长度与发光色
+     */
+    QVector<LEDStrip> autoSuggestLEDs(
+        const QImage& srcImage,
+        const QImage& bottomMask,
+        const QImage& copperMask,
+        int targetCount,
+        int ledRadius,
+        const BoardShapeConfig& boardShape = BoardShapeConfig()
+    );
+
+    /**
      * @brief 计算点到线段的距离
      */
     static float distanceToSegment(QPoint p, QPoint v, QPoint w);
+    static float distanceToSegmentF(float px, float py, float vx, float vy, float wx, float wy);
+
+    /**
+     * @brief 物理薄板透射衰减曲线（紧致清晰，无雾状光晕）
+     */
+    static float computeBacklightAttenuation(float distancePx, float radiusPx);
 
     /**
      * @brief 获取 LED 预览图
@@ -45,7 +61,7 @@ public:
     );
 
     /**
-     * @brief 绘制带灯光效果的合成图
+     * @brief 绘制带清晰透光效果的 2D 合成图
      */
     void renderCompositeWithLEDs(
         QImage& composite,
@@ -57,13 +73,6 @@ public:
         int centerAlpha,
         bool forceShowOutlines
     );
-
-private:
-    struct ColorBucket {
-        QVector<QPoint> points;
-        long long totalBrightness;
-    };
 };
 
 #endif // LEDLAYOUTENGINE_H
-
