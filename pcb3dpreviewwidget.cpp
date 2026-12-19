@@ -983,46 +983,66 @@ void Pcb3DPreviewWidget::prepareFaceCpuTextures(const FaceInput& input, FaceGpuD
         }
     }
 
-    // Seamless rim-bleed guard for 3D cut-through hole & backlit back metal ring:
-    // Because 3D geometry physically cuts out the hole, filling the hole interior on the texture
+    // Seamless rim-bleed guard for 3D cut-through hole/slot & backlit back metal ring:
+    // Because 3D geometry physically cuts out the hole/slot, filling its interior on the texture
     // with the exact rim material prevents bilinear dark-halo fringing at 10x macro zoom.
     if (m_boardShape.holeEnabled) {
-        const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, targetSize, isBackFace);
+        const QSize baseArt = input.artSize.isValid() && !input.artSize.isEmpty()
+            ? input.artSize
+            : (m_artSize.isValid() && !m_artSize.isEmpty() ? m_artSize : targetSize);
+        BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, baseArt, isBackFace);
+        if (pg.width > 0 && pg.height > 0 && (pg.width != w || pg.height != h)) {
+            const double sx = double(w) / double(pg.width);
+            const double sy = double(h) / double(pg.height);
+            const double sAvg = 0.5 * (sx + sy);
+            pg.holeCenter = QPointF(pg.holeCenter.x() * sx, pg.holeCenter.y() * sy);
+            pg.holeRadius *= sAvg;
+            pg.ringOuterRadius *= sAvg;
+            pg.slotHalfSpan *= (pg.slotVertical ? sy : sx);
+            pg.width = w;
+            pg.height = h;
+        }
         const double hcx = pg.holeCenter.x();
         const double hcy = pg.holeCenter.y();
-        const double hr2 = pg.holeRadius * pg.holeRadius;
-        const double rr2 = pg.ringOuterRadius * pg.ringOuterRadius;
+        const double halfSpanX = pg.slotVertical ? 0.0 : pg.slotHalfSpan;
+        const double halfSpanY = pg.slotVertical ? pg.slotHalfSpan : 0.0;
         const uchar mr = uchar(m_metalColor.red());
         const uchar mg = uchar(m_metalColor.green());
         const uchar mb = uchar(m_metalColor.blue());
-        const int y0 = qMax(0, int(std::floor(hcy - pg.ringOuterRadius - 2.0)));
-        const int y1 = qMin(h - 1, int(std::ceil(hcy + pg.ringOuterRadius + 2.0)));
-        const int x0 = qMax(0, int(std::floor(hcx - pg.ringOuterRadius - 2.0)));
-        const int x1 = qMin(w - 1, int(std::ceil(hcx + pg.ringOuterRadius + 2.0)));
+        const int y0 = qMax(0, int(std::floor(hcy - pg.ringOuterRadius - halfSpanY - 2.0)));
+        const int y1 = qMin(h - 1, int(std::ceil(hcy + pg.ringOuterRadius + halfSpanY + 2.0)));
+        const int x0 = qMax(0, int(std::floor(hcx - pg.ringOuterRadius - halfSpanX - 2.0)));
+        const int x1 = qMin(w - 1, int(std::ceil(hcx + pg.ringOuterRadius + halfSpanX + 2.0)));
         for (int y = y0; y <= y1; ++y) {
             uchar *aRow = albedo.scanLine(y);
             uchar *mRow = matImg.scanLine(y);
             float *hRow = heightUm.data() + size_t(y) * size_t(w);
-            const double dy = (double(y) + 0.5) - hcy;
+            const double py = double(y) + 0.5;
             for (int x = x0; x <= x1; ++x) {
-                const double dx = (double(x) + 0.5) - hcx;
-                const double d2 = dx * dx + dy * dy;
+                const double px = double(x) + 0.5;
+                const double d = BoardShape::holeCenterDist(pg, px, py);
                 const int o = x * 4;
-                if (d2 <= rr2 && pg.metalRing) {
+                if (d <= pg.ringOuterRadius && pg.metalRing) {
                     // Both metal ring & hole interior (cut away by 3D mesh) get clean metallic finish
-                    if (d2 < hr2 || input.isBacklitBack) {
+                    if (d < pg.holeRadius || input.isBacklitBack) {
                         aRow[o + 0] = mr; aRow[o + 1] = mg; aRow[o + 2] = mb; aRow[o + 3] = 255;
                         mRow[o + 0] = 210;
                         mRow[o + 2] = 255;
                         hRow[x] = exposedMetalUm;
                     }
-                } else if (d2 < hr2) {
-                    // NPTH: pull color/height from just outside the hole rim so GL_LINEAR has zero dark fringe
-                    const double d = std::sqrt(d2);
-                    const double ux = (d > 1e-4) ? (dx / d) : 1.0;
-                    const double uy = (d > 1e-4) ? (dy / d) : 0.0;
-                    const int sx = qBound(0, int(std::round(hcx + ux * (pg.holeRadius + 1.5))), w - 1);
-                    const int sy = qBound(0, int(std::round(hcy + uy * (pg.holeRadius + 1.5))), h - 1);
+                } else if (d < pg.holeRadius) {
+                    // NPTH: pull color/height from just outside the hole/slot rim so GL_LINEAR has zero dark fringe
+                    double axisX = hcx, axisY = hcy;
+                    if (pg.slotHalfSpan > 1e-4) {
+                        if (pg.slotVertical) axisY = qBound(hcy - pg.slotHalfSpan, py, hcy + pg.slotHalfSpan);
+                        else                 axisX = qBound(hcx - pg.slotHalfSpan, px, hcx + pg.slotHalfSpan);
+                    }
+                    const double rdx = px - axisX;
+                    const double rdy = py - axisY;
+                    const double ux = (d > 1e-4) ? (rdx / d) : (pg.slotVertical ? 1.0 : 0.0);
+                    const double uy = (d > 1e-4) ? (rdy / d) : (pg.slotVertical ? 0.0 : 1.0);
+                    const int sx = qBound(0, int(std::round(axisX + ux * (pg.holeRadius + 1.5))), w - 1);
+                    const int sy = qBound(0, int(std::round(axisY + uy * (pg.holeRadius + 1.5))), h - 1);
                     const uchar *sa = albedo.constScanLine(sy) + sx * 4;
                     const uchar *sm = matImg.constScanLine(sy) + sx * 4;
                     aRow[o + 0] = sa[0]; aRow[o + 1] = sa[1]; aRow[o + 2] = sa[2]; aRow[o + 3] = 255;
@@ -1081,6 +1101,12 @@ void Pcb3DPreviewWidget::setBoardData(
         return;
     }
 
+    const QSize newArtSize = (front.artSize.isValid() && !front.artSize.isEmpty()) ? front.artSize : front.albedo.size();
+    if (m_artSize != newArtSize) {
+        m_artSize = newArtSize;
+        m_geometryDirty = true;
+    }
+
     const float newAspect = float(front.albedo.width()) / float(qMax(1, front.albedo.height()));
     if (std::abs(newAspect - m_aspect) > 1e-4f || !m_hasBoard) {
         m_aspect = qBound(0.15f, newAspect, 6.5f);
@@ -1107,6 +1133,7 @@ void Pcb3DPreviewWidget::setBoardData(
         fallbackBack.isBacklitBack = true;
         fallbackBack.albedo = QImage(qMax(1, front.albedo.width() / 4), qMax(1, front.albedo.height() / 4), QImage::Format_RGB32);
         fallbackBack.albedo.fill(maskColor);
+        fallbackBack.artSize = newArtSize;
         prepareFaceCpuTextures(fallbackBack, m_backFace, true);
     }
 
@@ -1425,8 +1452,11 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
 
     const bool useCustomPoly = m_boardShape.hasCustomOutline();
     const bool hasHole = m_boardShape.holeEnabled;
+    const bool useEarClipPoly = useCustomPoly
+        || (hasHole && m_boardShape.holeExternalTab)
+        || (hasHole && m_boardShape.holeShape == BoardShapeConfig::Slot);
     float hx = 0.0f, hy = 0.0f, hr = 0.0f;
-    if (hasHole) {
+    if (hasHole && !useEarClipPoly) {
         hr = qBound(0.008f, (qBound(2, m_boardShape.holeDiameterPct, 25) / 200.0f) * (2.0f * shortHalf), shortHalf * 0.45f);
         const float uHole = qBound(0, m_boardShape.holePosXPct, 100) / 100.0f;
         const float vHole = qBound(0, m_boardShape.holePosYPct, 100) / 100.0f;
@@ -1434,26 +1464,24 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
         hx = qBound(-W + pad, -W + uHole * (2.0f * W), W - pad);
         hy = qBound(-H + pad,  H - vHole * (2.0f * H), H - pad);
 
-        if (!useCustomPoly) {
-            // Pull inward toward origin only if custom hole position would break out of a large rounded corner
-            const double minWall = double(hr) + 0.004 * double(2.0f * shortHalf);
-            auto safeMargin = [&](float x, float y) -> double {
-                return -BoardShape::roundedRectSdf(double(x + W), double(H - y), double(2.0f * W), double(2.0f * H), double(R));
-            };
-            if (safeMargin(hx, hy) < minWall) {
-                float lo = 0.0f, hi = 1.0f;
-                for (int it = 0; it < 18; ++it) {
-                    const float mid = 0.5f * (lo + hi);
-                    if (safeMargin(hx * mid, hy * mid) >= minWall) lo = mid;
-                    else hi = mid;
-                }
-                hx *= lo;
-                hy *= lo;
+        // Pull inward toward origin only if custom hole position would break out of a large rounded corner
+        const double minWall = double(hr) + 0.004 * double(2.0f * shortHalf);
+        auto safeMargin = [&](float x, float y) -> double {
+            return -BoardShape::roundedRectSdf(double(x + W), double(H - y), double(2.0f * W), double(2.0f * H), double(R));
+        };
+        if (safeMargin(hx, hy) < minWall) {
+            float lo = 0.0f, hi = 1.0f;
+            for (int it = 0; it < 18; ++it) {
+                const float mid = 0.5f * (lo + hi);
+                if (safeMargin(hx * mid, hy * mid) >= minWall) lo = mid;
+                else hi = mid;
             }
+            hx *= lo;
+            hy *= lo;
         }
     }
 
-    // 简单多边形耳切三角剖分（支持任意凹凸 DXF 外轮廓 + 通过桥边镂空圆形钥匙链孔）
+    // 简单多边形耳切三角剖分（支持任意凹凸 DXF 外轮廓、外置挂耳以及镂空圆孔/长条圆角开槽）
     auto signedArea2 = [](const QVector<QVector2D>& poly) -> double {
         double a = 0.0;
         const int n = poly.size();
@@ -1526,12 +1554,21 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
     QVector<QVector2D> customFacePoly;
     QVector<int> customFaceTris;
 
-    if (useCustomPoly) {
-        // 自定义 DXF 多边形板框（确保 CCW 绕序）
-        outerPts.reserve(m_boardShape.customOutlineNorm.size());
-        for (const QPointF& np : m_boardShape.customOutlineNorm) {
-            const float wx = -W + float(np.x()) * (2.0f * W);
-            const float wy =  H - float(np.y()) * (2.0f * H);
+    if (useEarClipPoly) {
+        const QSize refArtSize = (m_artSize.isValid() && !m_artSize.isEmpty())
+            ? m_artSize
+            : (m_frontFace.texSize.isValid() && !m_frontFace.texSize.isEmpty()
+                ? m_frontFace.texSize
+                : QSize(1000, qMax(100, int(std::round(1000.0f / qMax(0.15f, m_aspect))))));
+        const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, refArtSize, false);
+        const QPolygonF unifiedPoly = BoardShape::buildUnifiedOutlinePolygon(m_boardShape, refArtSize, false);
+        const double invW = (pg.width > 0) ? (1.0 / double(pg.width)) : 0.001;
+        const double invH = (pg.height > 0) ? (1.0 / double(pg.height)) : 0.001;
+
+        outerPts.reserve(unifiedPoly.size());
+        for (const QPointF& pp : unifiedPoly) {
+            const float wx = -W + float(pp.x() * invW) * (2.0f * W);
+            const float wy =  H - float(pp.y() * invH) * (2.0f * H);
             const QVector2D pt(wx, wy);
             if (outerPts.isEmpty() || (pt - outerPts.last()).lengthSquared() > 1e-8f) {
                 outerPts.append(pt);
@@ -1552,37 +1589,61 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
 
         customFacePoly = outerPts;
         if (hasHole) {
-            const int holeSegs = 48;
-            innerPts.reserve(holeSegs);
-            innerNorms.reserve(holeSegs);
-            QVector<QVector2D> holeCw;
-            holeCw.reserve(holeSegs);
-            for (int k = 0; k < holeSegs; ++k) {
-                const float a = float(2.0 * M_PI * k / holeSegs);
-                const float dx = std::cos(a);
-                const float dy = std::sin(a);
-                innerPts.append(QVector2D(hx + hr * dx, hy + hr * dy));
-                innerNorms.append(QVector2D(-dx, -dy));
-                // 桥接耳切时内孔需顺时针绕序
-                const float acw = float(-2.0 * M_PI * k / holeSegs);
-                holeCw.append(QVector2D(hx + hr * std::cos(acw), hy + hr * std::sin(acw)));
+            const QPolygonF holePxPoly = BoardShape::buildHolePolygon(pg, 48);
+            QVector<QVector2D> holeCcw;
+            holeCcw.reserve(holePxPoly.size());
+            for (const QPointF& hp : holePxPoly) {
+                const float wx = -W + float(hp.x() * invW) * (2.0f * W);
+                const float wy =  H - float(hp.y() * invH) * (2.0f * H);
+                const QVector2D pt(wx, wy);
+                if (holeCcw.isEmpty() || (pt - holeCcw.last()).lengthSquared() > 1e-8f) {
+                    holeCcw.append(pt);
+                }
             }
-            // 找孔最右点 (k=0) 与外轮廓距离最近的顶点搭桥合并为单多边形
-            int bestOut = 0;
-            float bestD2 = std::numeric_limits<float>::max();
-            const QVector2D hRight = holeCw[0];
-            for (int i = 0; i < outerPts.size(); ++i) {
-                const float d2 = (outerPts[i] - hRight).lengthSquared();
-                if (d2 < bestD2) { bestD2 = d2; bestOut = i; }
+            if (holeCcw.size() > 1 && (holeCcw.first() - holeCcw.last()).lengthSquared() < 1e-8f) {
+                holeCcw.removeLast();
             }
-            QVector<QVector2D> merged;
-            merged.reserve(outerPts.size() + holeCw.size() + 2);
-            for (int i = 0; i <= bestOut; ++i) merged.append(outerPts[i]);
-            for (int k = 0; k < holeCw.size(); ++k) merged.append(holeCw[k]);
-            merged.append(holeCw[0]);
-            merged.append(outerPts[bestOut]);
-            for (int i = bestOut + 1; i < outerPts.size(); ++i) merged.append(outerPts[i]);
-            customFacePoly = merged;
+            if (signedArea2(holeCcw) < 0.0) {
+                std::reverse(holeCcw.begin(), holeCcw.end());
+            }
+            if (holeCcw.size() >= 3) {
+                innerPts = holeCcw;
+                innerNorms.reserve(innerPts.size());
+                for (int k = 0; k < innerPts.size(); ++k) {
+                    const QVector2D e = innerPts[(k + 1) % innerPts.size()] - innerPts[k];
+                    // innerPts 为 CCW，指向孔内部中心的法线为 (-e.y, e.x)
+                    QVector2D n(-e.y(), e.x());
+                    innerNorms.append(n.lengthSquared() > 1e-10f ? n.normalized() : QVector2D(1.0f, 0.0f));
+                }
+
+                // 搭桥用顺时针序列
+                QVector<QVector2D> holeCw = holeCcw;
+                std::reverse(holeCw.begin(), holeCw.end());
+
+                int bestOut = 0;
+                int bestHole = 0;
+                float bestD2 = std::numeric_limits<float>::max();
+                for (int i = 0; i < outerPts.size(); ++i) {
+                    for (int k = 0; k < holeCw.size(); ++k) {
+                        const float d2 = (outerPts[i] - holeCw[k]).lengthSquared();
+                        if (d2 < bestD2) {
+                            bestD2 = d2;
+                            bestOut = i;
+                            bestHole = k;
+                        }
+                    }
+                }
+                QVector<QVector2D> merged;
+                merged.reserve(outerPts.size() + holeCw.size() + 2);
+                for (int i = 0; i <= bestOut; ++i) merged.append(outerPts[i]);
+                for (int step = 0; step < holeCw.size(); ++step) {
+                    merged.append(holeCw[(bestHole + step) % holeCw.size()]);
+                }
+                merged.append(holeCw[bestHole]);
+                merged.append(outerPts[bestOut]);
+                for (int i = bestOut + 1; i < outerPts.size(); ++i) merged.append(outerPts[i]);
+                customFacePoly = merged;
+            }
         }
         customFaceTris = earClipTriangulate(customFacePoly);
     } else if (hasHole) {
@@ -1653,7 +1714,7 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
 
     // 1. Front face (+Z, CCW)
     m_frontStart = int(verts.size());
-    if (useCustomPoly) {
+    if (useEarClipPoly) {
         for (int i = 0; i + 2 < customFaceTris.size(); i += 3) {
             verts.push_back(makeFrontVert(customFacePoly[customFaceTris[i]]));
             verts.push_back(makeFrontVert(customFacePoly[customFaceTris[i + 1]]));
@@ -1682,7 +1743,7 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
 
     // 2. Back face (-Z, CCW when viewed from -Z)
     m_backStart = int(verts.size());
-    if (useCustomPoly) {
+    if (useEarClipPoly) {
         for (int i = 0; i + 2 < customFaceTris.size(); i += 3) {
             verts.push_back(makeBackVert(customFacePoly[customFaceTris[i]]));
             verts.push_back(makeBackVert(customFacePoly[customFaceTris[i + 2]]));
@@ -1724,7 +1785,7 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
         // Straight sides use sharp flat facet normal; rounded corners use smooth radial normal
         QVector2D n0 = outerNorms[i];
         QVector2D n1 = outerNorms[j];
-        if (useCustomPoly || R <= 1e-4f || QVector2D::dotProduct(n0, n1) < 0.7f) {
+        if (useEarClipPoly || R <= 1e-4f || QVector2D::dotProduct(n0, n1) < 0.7f) {
             QVector2D d = p1 - p0;
             QVector2D flatN(d.y(), -d.x());
             if (flatN.lengthSquared() > 1e-8f) {

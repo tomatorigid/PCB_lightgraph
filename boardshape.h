@@ -27,6 +27,11 @@ struct BoardShapeConfig {
         Custom = 8
     };
 
+    enum HoleShape {
+        Circle = 0,
+        Slot = 1
+    };
+
     // 圆角半径：占短边 min(W,H) 的百分比（0..50，0=直角，50=完整半圆/圆形）
     int cornerRadiusPct = 0;
 
@@ -40,10 +45,13 @@ struct BoardShapeConfig {
 
     // 钥匙链孔参数（坐标均以正面左上角为原点定义，背面自动水平镜像对齐）
     bool holeEnabled = false;
+    int holeShape = Circle;    // Circle=圆孔，Slot=居中长条形圆角开槽（适合穿挂绳/条带）
     int holePreset = TopCenter;
     int holePosXPct = 50;      // 0..100 (% of width)
     int holePosYPct = 10;      // 0..100 (% of height)
-    int holeDiameterPct = 6;   // 2..25 (% of short side)
+    int holeDiameterPct = 6;   // 2..25 (% of short side；开槽模式下为槽宽/高度)
+    int holeSlotLengthPct = 18;// 6..45 (% of short side；开槽总长度，含两端圆角)
+    bool holeExternalTab = false; // true=外置挂耳（从主板外缘向外凸出一块实体挂孔/槽，不遮挡原图画面）
     bool holeMetalRing = true; // true=PTH 金属包边环（沉金/OSP/喷锡），false=NPTH 无金属光孔
     int holeRingWidthPct = 2;  // 1..10 (% of short side)
 
@@ -58,10 +66,13 @@ struct BoardShapeConfig {
     bool operator==(const BoardShapeConfig& o) const {
         if (cornerRadiusPct != o.cornerRadiusPct
             || holeEnabled != o.holeEnabled
+            || holeShape != o.holeShape
             || holePreset != o.holePreset
             || holePosXPct != o.holePosXPct
             || holePosYPct != o.holePosYPct
             || holeDiameterPct != o.holeDiameterPct
+            || holeSlotLengthPct != o.holeSlotLengthPct
+            || holeExternalTab != o.holeExternalTab
             || holeMetalRing != o.holeMetalRing
             || holeRingWidthPct != o.holeRingWidthPct
             || std::abs(physicalWidthMm - o.physicalWidthMm) > 1e-4
@@ -87,15 +98,42 @@ struct BoardShapeConfig {
 namespace BoardShape {
 
 struct PixelGeometry {
-    int width = 0;
-    int height = 0;
+    int width = 0;           // 总画布宽（含外置挂耳扩边）
+    int height = 0;          // 总画布高（含外置挂耳扩边）
+    int artWidth = 0;        // 原图画作区宽
+    int artHeight = 0;       // 原图画作区高
+    int padLeft = 0;         // 外置挂耳在左侧扩出的像素（仅 LeftCenter 等左侧挂耳 > 0）
+    int padTop = 0;          // 外置挂耳在顶部扩出的像素
+    int padRight = 0;
+    int padBottom = 0;
     double cornerRadius = 0.0;
     bool holeEnabled = false;
-    QPointF holeCenter;      // 当前面坐标系下的圆心（若 mirrorX=true，已水平镜像到背面）
-    double holeRadius = 0.0;
+    int holeShape = BoardShapeConfig::Circle;
+    bool holeExternalTab = false;
+    bool slotVertical = false; // true=沿 Y 轴方向开槽（左右侧边），false=沿 X 轴水平开槽
+    QPointF holeCenter;      // 扩展后总画布坐标系下的孔/槽中心（若 mirrorX=true，已水平镜像到背面）
+    double holeRadius = 0.0; // 圆孔半径，或长条开槽的半宽/端头圆角半径
+    double slotHalfSpan = 0.0; // 长条开槽两端圆心到中心的半距（0 表示纯圆孔）
     bool metalRing = false;
     double ringOuterRadius = 0.0;
+    double tabOuterRadius = 0.0; // 外置挂耳外缘半圆半径
+    QPointF tabStemAnchor;   // 外置挂耳与主板连接茎在总画布中的中心锚点（确保无缝并集）
 };
+
+/**
+ * @brief 计算点 (px, py) 到钥匙链孔/长条开槽中心轴线的最短欧氏距离
+ */
+double holeCenterDist(const PixelGeometry& g, double px, double py);
+
+/**
+ * @brief 计算当前板框外形、圆角、开槽宽度、金属环与预设位置下，安全可用的最大开槽总长度百分比（相对短边 min(W,H)）
+ */
+int computeMaxSlotLengthPct(const BoardShapeConfig& cfg, const QSize& artSize);
+
+/**
+ * @brief 返回带“外置挂耳”扩展后的总像素画布尺寸（若未开启外置挂耳则等于 artSize）
+ */
+QSize expandedCanvasSize(const BoardShapeConfig& cfg, const QSize& artSize);
 
 /**
  * @brief 根据预设位置计算安全的钥匙链孔坐标（百分比 0..100），自动避开圆角边缘
@@ -107,11 +145,11 @@ void computePresetHolePercent(
     int& outYPct);
 
 /**
- * @brief 将百分比配置解析为像素几何（mirrorX=true 用于双面背面或水平镜像背面）
+ * @brief 将百分比配置解析为像素几何（size 为原图画作区尺寸；mirrorX=true 用于双面背面或水平镜像背面）
  */
 PixelGeometry resolvePixelGeometry(
     const BoardShapeConfig& cfg,
-    const QSize& size,
+    const QSize& artSize,
     bool mirrorX = false);
 
 /**
@@ -120,8 +158,24 @@ PixelGeometry resolvePixelGeometry(
 double roundedRectSdf(double x, double y, double w, double h, double r);
 
 /**
- * @brief 将圆角外裁剪、钥匙链孔开孔与可选金属包边环应用到四层未反色生产图与 2D 合成图
+ * @brief 构造板框外轮廓 CCW 多边形（支持圆角矩形、DXF/PNG 异形轮廓，以及外置挂耳自动与主板外轮廓融合）
+ */
+QPolygonF buildUnifiedOutlinePolygon(
+    const BoardShapeConfig& cfg,
+    const QSize& artSize,
+    bool mirrorX = false);
+
+/**
+ * @brief 构造孔/长条圆角开槽的闭合多边形（用于 3D 镂空、路径裁剪与 DXF 导出）
+ */
+QPolygonF buildHolePolygon(
+    const PixelGeometry& g,
+    int segs = 48);
+
+/**
+ * @brief 将圆角外裁剪、钥匙链孔/槽开孔、外置挂耳扩边与可选金属包边环应用到四层未反色生产图与 2D 合成图
  * @param colorSilk 彩色丝印模式下，丝印层为原图彩色，外圆角与孔内输出透明（ARGB32）
+ * @param tabFillColor 外置挂耳区域的阻焊展示颜色（若无效则回退 bgColor）
  */
 void applyToRenderedLayers(
     const BoardShapeConfig& cfg,
@@ -133,41 +187,48 @@ void applyToRenderedLayers(
     QImage& imgMask,
     QImage& imgSilk,
     QImage& imgBottom,
-    QImage& imgComp);
+    QImage& imgComp,
+    const QColor& tabFillColor = QColor());
 
 /**
- * @brief 将圆角与贯通孔应用到 2D 合成展示图（用于透光艺术画背面预览等）
+ * @brief 将圆角、外置挂耳与贯通孔应用到 2D 合成展示图（用于透光艺术画背面预览等）
+ *        若 backComposite 尺寸已是扩展后尺寸，请传 rawArtSize，否则默认 backComposite.size() 为原图尺寸
  */
 void applyToBacklitBackComposite(
     const BoardShapeConfig& cfg,
     const QColor& metalColor,
     const QColor& bgColor,
-    QImage& backComposite);
+    QImage& backComposite,
+    const QSize& rawArtSize = QSize(),
+    const QColor& tabFillColor = QColor());
 
 /**
- * @brief 仅在 3D 表面贴图上叠加金属包边环（不往圆角外或 NPTH 孔内填充深色背景，杜绝 GL_LINEAR 采样黑边）
+ * @brief 仅在 3D 表面贴图上叠加外置挂耳扩边（如启用）与金属包边环（不往圆角外或 NPTH 孔内填充深色背景）
  */
 void stamp3DMetalRing(
     const BoardShapeConfig& cfg,
     bool mirrorX,
     const QColor& metalColor,
-    QImage& imgComp3D);
+    QImage& imgComp3D,
+    const QSize& rawArtSize = QSize(),
+    const QColor& tabFillColor = QColor());
 
 /**
- * @brief 仅将圆角外与孔内区域裁成 2D 背景色（用于灯光叠加后清理越界的虚线与光晕）
+ * @brief 仅将圆角外与孔/槽内区域裁成 2D 背景色（用于灯光叠加后清理越界的虚线与光晕）
  */
 void clipCompositeCutoutOnly(
     const BoardShapeConfig& cfg,
     bool mirrorX,
     const QColor& bgColor,
-    QImage& imgComp);
+    QImage& imgComp,
+    const QSize& rawArtSize = QSize());
 
 /**
- * @brief 生成板框与开孔参考图 PNG（与导出层同像素尺寸，含外圆角轮廓与钥匙链孔轮廓）
+ * @brief 生成板框与开孔参考图 PNG（含外圆角/异形/外置挂耳轮廓与钥匙链孔/槽轮廓）
  */
 QImage generateOutlineReferenceImage(
     const BoardShapeConfig& cfg,
-    const QSize& size);
+    const QSize& artSize);
 
 /**
  * @brief 从 ASCII DXF 文件解析最大闭合外轮廓（支持 LWPOLYLINE 含凸度圆弧、POLYLINE/VERTEX、LINE、ARC、CIRCLE、SPLINE）

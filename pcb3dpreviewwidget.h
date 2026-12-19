@@ -47,6 +47,7 @@ public:
         bool colorSilk = false; // true=彩色丝印（非裸露金属处为 UV 彩色油墨覆层）
         bool isBacklitBack = false; // true=透光艺术画背面（仅底阻焊 + 裸露 FR4 开窗 + LED 透光）
         bool mirrorU = false;   // true=水平镜像 U（使透光背面与正面像素一一正对）
+        QSize artSize;          // 可选：原图画作区尺寸（启用外置挂耳扩边时用于精确解析板框坐标）
         bool valid = false;
     };
 
@@ -208,6 +209,7 @@ private:
     float m_halfW = 1.0f;
     float m_halfH = 1.0f;
     float m_halfT = 0.016f; // 1.6mm board relative to ~100mm long edge (2.0 world units)
+    QSize m_artSize;
     BoardShapeConfig m_boardShape;
 
     int m_frontStart = 0;

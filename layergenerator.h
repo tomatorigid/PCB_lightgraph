@@ -49,7 +49,8 @@ public:
         const QVector<LEDStrip>& ledStrips,
         bool exportLedReference = true,
         bool colorSilk = false,
-        const BoardShapeConfig* boardShape = nullptr
+        const BoardShapeConfig* boardShape = nullptr,
+        const QSize& sourceArtSize = QSize()
     );
 
     /**

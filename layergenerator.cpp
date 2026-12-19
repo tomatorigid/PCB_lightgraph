@@ -92,7 +92,8 @@ bool LayerGenerator::exportLayersToFiles(
     const QVector<LEDStrip>& ledStrips,
     bool exportLedReference,
     bool colorSilk,
-    const BoardShapeConfig* boardShape) {
+    const BoardShapeConfig* boardShape,
+    const QSize& sourceArtSize) {
 
     if (directory.isEmpty()) {
         return false;
@@ -137,9 +138,20 @@ bool LayerGenerator::exportLayersToFiles(
     // 2. 导出灯条参考层 (透明底色 RGBA，仅透光艺术画模式导出)
     int w = (layers.isEmpty()) ? 1024 : layers.first().width();
     int h = (layers.isEmpty()) ? 768 : layers.first().height();
+    const QSize artSize = (sourceArtSize.isValid() && !sourceArtSize.isEmpty()) ? sourceArtSize : QSize(w, h);
+    const BoardShape::PixelGeometry pg = (boardShape && boardShape->isActive())
+        ? BoardShape::resolvePixelGeometry(*boardShape, artSize, false)
+        : BoardShape::PixelGeometry{};
 
     if (exportLedReference) {
-        QImage imgLED_Export = generateLEDReferenceLayer(w, h, ledStrips);
+        QVector<LEDStrip> shiftedStrips = ledStrips;
+        if (pg.holeExternalTab && (pg.padLeft != 0 || pg.padTop != 0)) {
+            for (LEDStrip& s : shiftedStrips) {
+                s.start += QPoint(pg.padLeft, pg.padTop);
+                s.end += QPoint(pg.padLeft, pg.padTop);
+            }
+        }
+        QImage imgLED_Export = generateLEDReferenceLayer(w, h, shiftedStrips);
         QString ledPath = directory + "/LED_Placement_Reference.png";
 
         if (!imgLED_Export.save(ledPath)) {
@@ -148,14 +160,14 @@ bool LayerGenerator::exportLayersToFiles(
         }
     }
 
-    // 3. 若启用圆角或钥匙链孔，额外导出标准矢量板框 DXF（可直接导入嘉立创 EDA 边框层）与参考 PNG
-    if (boardShape && boardShape->isActive() && w > 0 && h > 0) {
+    // 3. 若启用圆角、开孔或异形板框，额外导出标准矢量板框 DXF（可直接导入嘉立创 EDA 边框层）与参考 PNG
+    if (boardShape && boardShape->isActive() && artSize.width() > 0 && artSize.height() > 0) {
         const QString dxfPath = directory + QStringLiteral("/板框与开孔(Board_Outline).dxf");
-        if (!BoardShape::exportOutlineDxf(*boardShape, QSize(w, h), dxfPath)) {
+        if (!BoardShape::exportOutlineDxf(*boardShape, artSize, dxfPath)) {
             qWarning() << "Failed to save board outline DXF:" << dxfPath;
             return false;
         }
-        const QImage outlineImg = BoardShape::generateOutlineReferenceImage(*boardShape, QSize(w, h));
+        const QImage outlineImg = BoardShape::generateOutlineReferenceImage(*boardShape, artSize);
         const QString outlinePngPath = directory + QStringLiteral("/板框与开孔参考(Board_Outline).png");
         if (outlineImg.isNull() || !outlineImg.save(outlinePngPath, "PNG")) {
             qWarning() << "Failed to save board outline PNG:" << outlinePngPath;

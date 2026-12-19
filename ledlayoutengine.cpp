@@ -56,9 +56,7 @@ static bool pointInsideSafeBoard(const BoardShapeConfig& cfg, double x, double y
     if (cfg.holeEnabled) {
         const BoardShape::PixelGeometry geom = BoardShape::resolvePixelGeometry(cfg, QSize(w, h), false);
         const double exclR = qMax(geom.holeRadius, geom.ringOuterRadius) + marginPx;
-        const double dx = x - geom.holeCenter.x();
-        const double dy = y - geom.holeCenter.y();
-        if (dx * dx + dy * dy < exclR * exclR) return false;
+        if (BoardShape::holeCenterDist(geom, x + geom.padLeft, y + geom.padTop) < exclR) return false;
     }
     return true;
 }
@@ -146,8 +144,15 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
     const int gw = (w + step - 1) / step;
     const int gh = (h + step - 1) / step;
 
-    const bool hasBottom = !bottomMask.isNull() && bottomMask.size() == srcImage.size();
-    const bool hasCopper = !copperMask.isNull() && copperMask.size() == srcImage.size();
+    const BoardShape::PixelGeometry maskGeom = BoardShape::resolvePixelGeometry(boardShape, QSize(w, h), false);
+    const bool bottomDirect = !bottomMask.isNull() && bottomMask.size() == srcImage.size();
+    const bool bottomPadded = !bottomDirect && !bottomMask.isNull()
+        && bottomMask.width() == maskGeom.width && bottomMask.height() == maskGeom.height;
+    const bool copperDirect = !copperMask.isNull() && copperMask.size() == srcImage.size();
+    const bool copperPadded = !copperDirect && !copperMask.isNull()
+        && copperMask.width() == maskGeom.width && copperMask.height() == maskGeom.height;
+    const bool hasBottom = bottomDirect || bottomPadded;
+    const bool hasCopper = copperDirect || copperPadded;
 
     struct Sample {
         float x = 0.0f;
@@ -169,14 +174,20 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
         for (int gy = 0; gy < gh; ++gy) {
             const int sy = qMin(h - 1, gy * step + step / 2);
             const QRgb* sRow = reinterpret_cast<const QRgb*>(srcImage.constScanLine(sy));
-            const QRgb* bRow = hasBottom ? reinterpret_cast<const QRgb*>(bottomMask.constScanLine(sy)) : nullptr;
-            const QRgb* cRow = hasCopper ? reinterpret_cast<const QRgb*>(copperMask.constScanLine(sy)) : nullptr;
+            const int bRowY = sy + (bottomPadded ? maskGeom.padTop : 0);
+            const int cRowY = sy + (copperPadded ? maskGeom.padTop : 0);
+            const QRgb* bRow = (hasBottom && bRowY >= 0 && bRowY < bottomMask.height())
+                ? reinterpret_cast<const QRgb*>(bottomMask.constScanLine(bRowY)) : nullptr;
+            const QRgb* cRow = (hasCopper && cRowY >= 0 && cRowY < copperMask.height())
+                ? reinterpret_cast<const QRgb*>(copperMask.constScanLine(cRowY)) : nullptr;
             for (int gx = 0; gx < gw; ++gx) {
                 const int sx = qMin(w - 1, gx * step + step / 2);
                 if (!pointInsideSafeBoard(boardShape, double(sx), double(sy), w, h, edgeMargin)) continue;
 
-                const bool bottomOpen = !bRow || ((bRow[sx] & 0xFFu) > 128u);
-                const bool copperFree = !cRow || ((cRow[sx] & 0xFFu) <= 128u);
+                const int bx = sx + (bottomPadded ? maskGeom.padLeft : 0);
+                const int cx = sx + (copperPadded ? maskGeom.padLeft : 0);
+                const bool bottomOpen = !bRow || ((bRow[qBound(0, bx, bottomMask.width() - 1)] & 0xFFu) > 128u);
+                const bool copperFree = !cRow || ((cRow[qBound(0, cx, copperMask.width() - 1)] & 0xFFu) <= 128u);
                 if (requireTransmissive && !(bottomOpen && copperFree)) continue;
 
                 const QColor c = QColor::fromRgb(sRow[sx]);

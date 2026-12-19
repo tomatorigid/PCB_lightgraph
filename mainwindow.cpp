@@ -21,6 +21,11 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QWheelEvent>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QRadioButton>
 #include <QButtonGroup>
 #include <QPainter>
@@ -77,6 +82,50 @@
 #include <QUuid>
 
 namespace {
+enum class DropFileKind {
+    Invalid,
+    Image,
+    Project
+};
+
+static DropFileKind classifyDroppedMime(const QMimeData* mime, QString& outPath) {
+    outPath.clear();
+    if (!mime || !mime->hasUrls()) return DropFileKind::Invalid;
+    const QList<QUrl> urls = mime->urls();
+    if (urls.size() != 1) return DropFileKind::Invalid;
+    const QUrl& url = urls.first();
+    if (!url.isLocalFile()) return DropFileKind::Invalid;
+    const QString localPath = url.toLocalFile();
+    const QFileInfo fi(localPath);
+    if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return DropFileKind::Invalid;
+    if (fi.suffix().compare(QStringLiteral("pcblg"), Qt::CaseInsensitive) == 0) {
+        outPath = fi.absoluteFilePath();
+        return DropFileKind::Project;
+    }
+    if (!QImageReader::imageFormat(localPath).isEmpty()) {
+        QImageReader reader(localPath);
+        if (reader.canRead()) {
+            outPath = fi.absoluteFilePath();
+            return DropFileKind::Image;
+        }
+    }
+    return DropFileKind::Invalid;
+}
+
+class NoWheelEventFilter final : public QObject {
+public:
+    explicit NoWheelEventFilter(QObject *parent = nullptr) : QObject(parent) {}
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::Wheel) {
+            // 阻止滑杆/下拉框拦截滚轮事件，让滚轮统一透传给外层参数面板 QScrollArea 上下滚动
+            event->ignore();
+            return true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 static QRectF calcPreviewRect(const QSize& labelSize, const QSize& imageSize, double zoom, const QPointF& pan) {
     if (!labelSize.isValid() || !imageSize.isValid() || imageSize.isEmpty()) return QRectF();
 
@@ -330,15 +379,20 @@ void MainWindow::setupUI() {
     l_composite->setAlignment(Qt::AlignCenter); // 关键：居中显示，方便计算偏移
     // Fluent 深色卡片样式（内联 QSS 会覆盖 QStyle 绘制，仅对纯容器控件使用）
     l_composite->setStyleSheet("QLabel { background-color: #232323; border-radius: 10px; }");
+    l_composite->setAcceptDrops(true);
     l_composite->installEventFilter(this);
 
     m_pcb3dWidget = new Pcb3DPreviewWidget;
+    m_pcb3dWidget->setAcceptDrops(true);
+    m_pcb3dWidget->installEventFilter(this);
 
     // 无图片时的预览区占位页：将原先的纯文字提示升级为醒目的居中“导入图片”按钮
     m_emptyPreviewPage = new QFrame;
     m_emptyPreviewPage->setObjectName(QStringLiteral("previewEmptyPage"));
     m_emptyPreviewPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_emptyPreviewPage->setMinimumSize(400, 400);
+    m_emptyPreviewPage->setAcceptDrops(true);
+    m_emptyPreviewPage->installEventFilter(this);
     m_emptyPreviewPage->setStyleSheet(QStringLiteral(
         "QFrame#previewEmptyPage { background-color: #232323; border-radius: 10px; }"));
     auto *emptyOuterLay = new QVBoxLayout(m_emptyPreviewPage);
@@ -347,7 +401,9 @@ void MainWindow::setupUI() {
 
     auto *emptyCard = new QFrame(m_emptyPreviewPage);
     emptyCard->setObjectName(QStringLiteral("previewEmptyCard"));
-    emptyCard->setMaximumWidth(400);
+    emptyCard->setMinimumWidth(380);
+    emptyCard->setMaximumWidth(520);
+    emptyCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     emptyCard->setStyleSheet(QStringLiteral(
         "QFrame#previewEmptyCard {"
         "  background-color: #2A2A2A;"
@@ -356,8 +412,7 @@ void MainWindow::setupUI() {
         "}"));
     auto *emptyCardLay = new QVBoxLayout(emptyCard);
     emptyCardLay->setContentsMargins(28, 26, 28, 26);
-    emptyCardLay->setSpacing(12);
-    emptyCardLay->setAlignment(Qt::AlignCenter);
+    emptyCardLay->setSpacing(14);
 
     m_btnEmptyImport = new QPushButton(emptyCard);
     m_btnEmptyImport->setObjectName(QStringLiteral("previewEmptyImportBtn"));
@@ -370,14 +425,19 @@ void MainWindow::setupUI() {
     m_emptyImportHintLabel = new QLabel(emptyCard);
     m_emptyImportHintLabel->setAlignment(Qt::AlignCenter);
     m_emptyImportHintLabel->setWordWrap(true);
+    m_emptyImportHintLabel->setMinimumWidth(320);
+    m_emptyImportHintLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
     m_emptyImportHintLabel->setStyleSheet(QStringLiteral(
-        "QLabel { color: #9E9E9E; font-size: 12px; background: transparent; border: none; }"));
+        "QLabel { color: #9E9E9E; font-size: 12px; padding: 2px 4px; background: transparent; border: none; }"));
     emptyCardLay->addWidget(m_emptyImportHintLabel);
 
-    emptyOuterLay->addWidget(emptyCard, 0, Qt::AlignHCenter);
+    emptyOuterLay->addWidget(emptyCard, 0, Qt::AlignCenter);
     emptyOuterLay->addStretch();
 
     m_previewStack = new QStackedWidget;
+    m_previewStack->setObjectName(QStringLiteral("previewStack"));
+    m_previewStack->setAcceptDrops(true);
+    m_previewStack->installEventFilter(this);
     m_previewStack->addWidget(l_composite);        // index 0: 2D
     m_previewStack->addWidget(m_pcb3dWidget);      // index 1: 3D
     m_previewStack->addWidget(m_emptyPreviewPage); // index 2: 无图片导入按钮占位
@@ -600,8 +660,11 @@ void MainWindow::setupUI() {
                     QSignalBlocker b(combo_holePreset);
                     combo_holePreset->setCurrentIndex(BoardShapeConfig::Custom);
                 }
-            } else if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
-                updateBoardShapePresetCoords();
+            } else {
+                updateSlotLengthRange();
+                if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+                    updateBoardShapePresetCoords();
+                }
             }
             invalidateOtherSideForBoardShape();
             if (m_origin.isNull()) {
@@ -637,6 +700,15 @@ void MainWindow::setupUI() {
     QVBoxLayout *holeLayout = new QVBoxLayout(m_holeDetailWidget);
     holeLayout->setContentsMargins(0, 4, 0, 0);
 
+    m_holeShapeLabel = new QLabel;
+    combo_holeShape = new QComboBox;
+    combo_holeShape->addItems({
+        QStringLiteral("圆形挂孔"),
+        QStringLiteral("长条圆角开槽（穿挂绳/条带）")
+    });
+    holeLayout->addWidget(m_holeShapeLabel);
+    holeLayout->addWidget(combo_holeShape);
+
     m_holePresetLabel = new QLabel;
     combo_holePreset = new QComboBox;
     combo_holePreset->addItems({
@@ -648,9 +720,14 @@ void MainWindow::setupUI() {
     holeLayout->addWidget(m_holePresetLabel);
     holeLayout->addWidget(combo_holePreset);
 
+    check_holeExternalTab = new QCheckBox;
+    check_holeExternalTab->setChecked(false);
+    holeLayout->addWidget(check_holeExternalTab);
+
     s_holePosX = createBoardShapeSlider(QStringLiteral("孔位 X (%)"), 0, 100, 50, holeLayout, true);
     s_holePosY = createBoardShapeSlider(QStringLiteral("孔位 Y (%)"), 0, 100, 10, holeLayout, true);
     s_holeDiameter = createBoardShapeSlider(QStringLiteral("孔径 (% 短边)"), 2, 25, 6, holeLayout, false);
+    s_holeSlotLength = createBoardShapeSlider(QStringLiteral("开槽长度 (% 短边)"), 6, 45, 18, holeLayout, false);
 
     check_holeMetalRing = new QCheckBox;
     check_holeMetalRing->setChecked(true);
@@ -666,27 +743,48 @@ void MainWindow::setupUI() {
     boardShapeContent->setMaximumHeight(0);
     boardShapeContent->hide();
 
-    connect(check_holeEnable, &QCheckBox::toggled, this, [this](bool on) {
+    connect(check_holeEnable, &QCheckBox::toggled, this, [this, invalidateOtherSideForBoardShape](bool on) {
         updateBoardShapeControlState();
         if (m_isApplyingArgs) return;
         if (on && combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
             updateBoardShapePresetCoords();
         }
+        invalidateOtherSideForBoardShape();
         renderBothSidesIfSharedChanged();
     });
-    connect(combo_holePreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (m_isApplyingArgs) return;
-        if (idx != BoardShapeConfig::Custom) {
-            updateBoardShapePresetCoords();
-        }
-        renderBothSidesIfSharedChanged();
-    });
-    connect(check_holeMetalRing, &QCheckBox::toggled, this, [this](bool) {
+    connect(combo_holeShape, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, invalidateOtherSideForBoardShape](int) {
         updateBoardShapeControlState();
         if (m_isApplyingArgs) return;
         if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
             updateBoardShapePresetCoords();
         }
+        invalidateOtherSideForBoardShape();
+        renderBothSidesIfSharedChanged();
+    });
+    connect(combo_holePreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, invalidateOtherSideForBoardShape](int idx) {
+        if (m_isApplyingArgs) return;
+        if (idx != BoardShapeConfig::Custom) {
+            updateBoardShapePresetCoords();
+        }
+        invalidateOtherSideForBoardShape();
+        renderBothSidesIfSharedChanged();
+    });
+    connect(check_holeExternalTab, &QCheckBox::toggled, this, [this, invalidateOtherSideForBoardShape](bool) {
+        updateBoardShapeControlState();
+        if (m_isApplyingArgs) return;
+        if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+            updateBoardShapePresetCoords();
+        }
+        invalidateOtherSideForBoardShape();
+        renderBothSidesIfSharedChanged();
+    });
+    connect(check_holeMetalRing, &QCheckBox::toggled, this, [this, invalidateOtherSideForBoardShape](bool) {
+        updateBoardShapeControlState();
+        if (m_isApplyingArgs) return;
+        if (combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
+            updateBoardShapePresetCoords();
+        }
+        invalidateOtherSideForBoardShape();
         renderBothSidesIfSharedChanged();
     });
     updateBoardShapeControlState();
@@ -1014,6 +1112,13 @@ void MainWindow::setupUI() {
     ctrlScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_controlScroll = ctrlScroll;
     ctrlScroll->installEventFilter(this); ctrlContainer->installEventFilter(this);
+    m_noWheelFilter = new NoWheelEventFilter(this);
+    for (QSlider* s : ctrlContainer->findChildren<QSlider*>()) {
+        s->installEventFilter(m_noWheelFilter);
+    }
+    for (QComboBox* c : ctrlContainer->findChildren<QComboBox*>()) {
+        c->installEventFilter(m_noWheelFilter);
+    }
     updateControlWidth();
     QScroller::grabGesture(ctrlScroll->viewport(), QScroller::TouchGesture); // 触摸屏/触控板拖拽滚动
 
@@ -1158,6 +1263,31 @@ void MainWindow::setupUI() {
             if (!it.key()->isHidden()) updateLayerPreview(it.key(), m_previewLayers.value(m_layerPreviewKeys.value(it.key())), it.value());
         m_3dDirty = true;
         if (m_previewMode == PreviewMode::Mode3D) sync3DPreview(true);
+        if (!m_origin.isNull() && !m_isApplyingArgs) renderBothSidesIfSharedChanged();
+    });
+
+    // 提高兼容性：在原本丝印直接接触基材处，中间保留阻焊层（丝印下面加阻焊），呈现效果不变但会降低透光能力。
+    action_compatMode = m_optionMenu->addAction(QString());
+    action_compatMode->setCheckable(true);
+    m_compatMode = QSettings().value(QStringLiteral("render/improveCompatibility"), false).toBool();
+    action_compatMode->setChecked(m_compatMode);
+    connect(action_compatMode, &QAction::toggled, this, [this](bool enabled) {
+        m_compatMode = enabled;
+        QSettings().setValue(QStringLiteral("render/improveCompatibility"), enabled);
+        if (enabled && !m_isApplyingArgs) {
+            QMessageBox::information(
+                this,
+                AppLang::tr("提高兼容性", "Improve Compatibility"),
+                AppLang::tr(
+                    "已开启「提高兼容性」：\n\n"
+                    "原本丝印底下直接接基材的区域，现将改为中间加上阻焊层（丝印下面加阻焊），\n"
+                    "画面呈现效果保持不变。\n\n"
+                    "⚠ 注意：该选项可提高部分板厂工艺与 DRC 兼容性，但会降低透光艺术画的透光能力。",
+                    "\"Improve Compatibility\" is enabled:\n\n"
+                    "Solder mask will be kept underneath silkscreen instead of exposing bare substrate.\n"
+                    "The visual preview remains identical.\n\n"
+                    "⚠ Note: This improves fabrication/DRC compatibility, but reduces backlight translucency."));
+        }
         if (!m_origin.isNull() && !m_isApplyingArgs) renderBothSidesIfSharedChanged();
     });
 
@@ -1879,6 +2009,9 @@ void MainWindow::open3DLightingSettingsDialog() {
     root->addWidget(bb);
 
     dlg->adjustSize();
+    if (m_noWheelFilter) {
+        for (QSlider* s : dlg->findChildren<QSlider*>()) s->installEventFilter(m_noWheelFilter);
+    }
     // 优先停靠在主窗口右侧参数区上方，完全让出左侧 3D 实时渲染区
     const QRect hostRect = frameGeometry();
     const int dlgW = dlg->sizeHint().width();
@@ -2144,6 +2277,11 @@ void MainWindow::resetAllSettings() {
     if (m_tutorial) {
         m_tutorial->setCardScale(1.0, false);
     }
+    m_compatMode = false;
+    if (action_compatMode) {
+        QSignalBlocker b(action_compatMode);
+        action_compatMode->setChecked(false);
+    }
     if (m_3dLightingDialog) {
         m_3dLightingDialog->close();
     }
@@ -2386,6 +2524,12 @@ void MainWindow::retranslateUi() {
         action_antialias->setToolTip(AppLang::tr("关闭时预览按最近邻缩放，除灯光外最多 5 种颜色；打开后边界会被插值平滑。",
                                                  "When off, preview uses nearest-neighbor scaling with up to 5 colors (excluding LEDs); when on, edges are smoothed."));
     }
+    if (action_compatMode) {
+        action_compatMode->setText(AppLang::tr("提高兼容性", "Improve Compatibility"));
+        action_compatMode->setToolTip(AppLang::tr(
+            "开启后在丝印底下保留阻焊层（不再将丝印下方开窗直连基材），呈现效果不变，但会降低透光能力。",
+            "Keeps solder mask beneath silkscreen instead of exposing bare substrate. Appearance stays identical, but translucency is reduced."));
+    }
     if (m_colorAction) m_colorAction->setText(AppLang::tr("颜色设置...", "Color Settings..."));
     if (m_3dLightingAction) m_3dLightingAction->setText(AppLang::tr("3D 灯光与材质设置...", "3D Lighting & Material Settings..."));
     if (m_tutorialMenu) m_tutorialMenu->setTitle(AppLang::tr("新手调参引导教程", "Interactive Tuning Guides"));
@@ -2424,8 +2568,14 @@ void MainWindow::retranslateUi() {
     if (m_btnEmptyImport) m_btnEmptyImport->setText(AppLang::tr("导入图片", "Import Image"));
     if (m_emptyImportHintLabel) {
         m_emptyImportHintLabel->setText(AppLang::tr(
-            "点击导入图纸，支持真实尺寸裁剪、透明 PNG 自动抠边与 DXF 板框",
-            "Click to import artwork — supports mm crop, transparent PNG auto-outline & DXF"));
+            "点击导入图纸，或直接将图片 / .pcblg 工程拖入预览区\n支持真实尺寸裁剪、透明 PNG 自动抠边与 DXF 板框",
+            "Click to import or drag an image / .pcblg project here\nSupports mm crop, transparent PNG auto-outline & DXF"));
+        m_emptyImportHintLabel->updateGeometry();
+        if (m_emptyPreviewPage) {
+            if (QFrame *card = m_emptyPreviewPage->findChild<QFrame*>(QStringLiteral("previewEmptyCard"))) {
+                card->updateGeometry();
+            }
+        }
     }
     updatePreviewHeaderUi();
     if (l_composite && m_origin.isNull()) {
@@ -2498,6 +2648,11 @@ void MainWindow::retranslateUi() {
         check_holeEnable->setToolTip(AppLang::tr("在板上切出正反贯通的钥匙链孔，并在导出时额外生成标准 DXF 板框与开孔文件。",
                                                  "Cuts a through-hole aligned on front & back, and exports a standard DXF outline + hole file."));
     }
+    if (m_holeShapeLabel) m_holeShapeLabel->setText(AppLang::tr("挂孔形态:", "Hole Shape:"));
+    setComboItems(combo_holeShape, {
+        AppLang::tr("圆形挂孔", "Round Hole"),
+        AppLang::tr("居中长条圆角开槽（穿挂绳/条带）", "Rounded Lanyard Slot")
+    });
     if (m_holePresetLabel) m_holePresetLabel->setText(AppLang::tr("开孔预设位置:", "Hole Position Preset:"));
     setComboItems(combo_holePreset, {
         AppLang::tr("顶部居中", "Top Center"),
@@ -2510,6 +2665,11 @@ void MainWindow::retranslateUi() {
         AppLang::tr("右下角", "Bottom Right"),
         AppLang::tr("自定义", "Custom")
     });
+    if (check_holeExternalTab) {
+        check_holeExternalTab->setText(AppLang::tr("外置挂孔（外凸挂耳，不占画面）", "External Hanging Tab (Protruding, Preserves Artwork)"));
+        check_holeExternalTab->setToolTip(AppLang::tr("勾选：在主板外缘向外长出一个一体成形的凸出挂耳用于打孔/开槽，不挖掉原图任何画面区域。",
+                                                     "Checked: extends a solid protruding tab outward from the board edge for the hole/slot without cutting into your artwork."));
+    }
     if (check_holeMetalRing) {
         check_holeMetalRing->setText(AppLang::tr("金属包边环（PTH 沉金/OSP/喷锡环）", "Metal Plated Ring (PTH ENIG/OSP/HASL)"));
         check_holeMetalRing->setToolTip(AppLang::tr("勾选：孔周围和孔壁带有金属包边环（PTH）；取消：无金属包边光孔（NPTH）。",
@@ -2582,7 +2742,11 @@ void MainWindow::retranslateUi() {
                                                                "Corner radius as % of short edge (0=sharp, 50=pill/circle); exports matching vector DXF outline."));
     setTitles(s_holePosX, "孔位 X (%)", "Hole Position X (%)");
     setTitles(s_holePosY, "孔位 Y (%)", "Hole Position Y (%)");
-    setTitles(s_holeDiameter, "孔径 (% 短边)", "Hole Diameter (% Short Edge)");
+    const bool isSlotShape = combo_holeShape && combo_holeShape->currentIndex() == BoardShapeConfig::Slot;
+    setTitles(s_holeDiameter,
+              isSlotShape ? "开槽宽度 (% 短边)" : "孔径 (% 短边)",
+              isSlotShape ? "Slot Width (% Short Edge)" : "Hole Diameter (% Short Edge)");
+    setTitles(s_holeSlotLength, "开槽长度 (% 短边)", "Slot Length (% Short Edge)");
     setTitles(s_holeRingWidth, "金属包边环宽 (%)", "Metal Ring Width (%)");
 
     for (QSlider* s : m_registeredSliders) {
@@ -3448,10 +3612,13 @@ BoardShapeConfig MainWindow::currentBoardShape() const {
     BoardShapeConfig cfg;
     if (s_cornerRadius) cfg.cornerRadiusPct = s_cornerRadius->value();
     if (check_holeEnable) cfg.holeEnabled = check_holeEnable->isChecked();
+    if (combo_holeShape) cfg.holeShape = combo_holeShape->currentIndex();
     if (combo_holePreset) cfg.holePreset = combo_holePreset->currentIndex();
     if (s_holePosX) cfg.holePosXPct = s_holePosX->value();
     if (s_holePosY) cfg.holePosYPct = s_holePosY->value();
     if (s_holeDiameter) cfg.holeDiameterPct = s_holeDiameter->value();
+    if (s_holeSlotLength) cfg.holeSlotLengthPct = s_holeSlotLength->value();
+    if (check_holeExternalTab) cfg.holeExternalTab = check_holeExternalTab->isChecked();
     if (check_holeMetalRing) cfg.holeMetalRing = check_holeMetalRing->isChecked();
     if (s_holeRingWidth) cfg.holeRingWidthPct = s_holeRingWidth->value();
     cfg.physicalWidthMm = m_boardPhysicalWidthMm;
@@ -3479,13 +3646,23 @@ void MainWindow::applyBoardShapeToUI(const BoardShapeConfig& cfg) {
         QSignalBlocker b(check_holeEnable);
         check_holeEnable->setChecked(cfg.holeEnabled);
     }
+    if (combo_holeShape) {
+        QSignalBlocker b(combo_holeShape);
+        combo_holeShape->setCurrentIndex(qBound(0, cfg.holeShape, qMax(0, combo_holeShape->count() - 1)));
+    }
     if (combo_holePreset) {
         QSignalBlocker b(combo_holePreset);
         combo_holePreset->setCurrentIndex(qBound(0, cfg.holePreset, qMax(0, combo_holePreset->count() - 1)));
     }
+    if (check_holeExternalTab) {
+        QSignalBlocker b(check_holeExternalTab);
+        check_holeExternalTab->setChecked(cfg.holeExternalTab);
+    }
     setSlider(s_holePosX, cfg.holePosXPct);
     setSlider(s_holePosY, cfg.holePosYPct);
     setSlider(s_holeDiameter, cfg.holeDiameterPct);
+    updateSlotLengthRange();
+    setSlider(s_holeSlotLength, cfg.holeSlotLengthPct);
     if (check_holeMetalRing) {
         QSignalBlocker b(check_holeMetalRing);
         check_holeMetalRing->setChecked(cfg.holeMetalRing);
@@ -3517,10 +3694,43 @@ void MainWindow::updateBoardShapePresetCoords() {
     }
 }
 
+void MainWindow::updateSlotLengthRange() {
+    if (!s_holeSlotLength) return;
+    const BoardShapeConfig cfg = currentBoardShape();
+    const QSize refSize = !m_sides[0].origin.isNull()
+        ? m_sides[0].origin.size()
+        : (!m_origin.isNull() ? m_origin.size() : QSize(1000, 1000));
+    const int minPct = qMax(6, cfg.holeDiameterPct + 2);
+    const int maxPct = qMax(minPct, BoardShape::computeMaxSlotLengthPct(cfg, refSize));
+    QSignalBlocker b(s_holeSlotLength);
+    if (s_holeSlotLength->minimum() != minPct || s_holeSlotLength->maximum() != maxPct) {
+        s_holeSlotLength->setRange(minPct, maxPct);
+    }
+    if (s_holeSlotLength->value() > maxPct) {
+        s_holeSlotLength->setValue(maxPct);
+    } else if (s_holeSlotLength->value() < minPct) {
+        s_holeSlotLength->setValue(minPct);
+    }
+    updateSliderLabelText(s_holeSlotLength);
+}
+
 void MainWindow::updateBoardShapeControlState() {
     const bool holeOn = check_holeEnable && check_holeEnable->isChecked();
     const bool ringOn = check_holeMetalRing && check_holeMetalRing->isChecked();
+    const bool isSlot = combo_holeShape && combo_holeShape->currentIndex() == BoardShapeConfig::Slot;
     if (m_holeDetailWidget) m_holeDetailWidget->setVisible(holeOn);
+    if (s_holeDiameter) {
+        s_holeDiameter->setProperty("titleZh", isSlot ? QStringLiteral("开槽宽度 (% 短边)") : QStringLiteral("孔径 (% 短边)"));
+        s_holeDiameter->setProperty("titleEn", isSlot ? QStringLiteral("Slot Width (% Short Edge)") : QStringLiteral("Hole Diameter (% Short Edge)"));
+        updateSliderLabelText(s_holeDiameter);
+    }
+    updateSlotLengthRange();
+    if (s_holeSlotLength) {
+        s_holeSlotLength->setVisible(holeOn && isSlot);
+        if (QLabel* lbl = s_holeSlotLength->property("valueLabel").value<QLabel*>()) {
+            lbl->setVisible(holeOn && isSlot);
+        }
+    }
     if (s_holeRingWidth) {
         s_holeRingWidth->setEnabled(holeOn && ringOn);
         if (QLabel* lbl = s_holeRingWidth->property("valueLabel").value<QLabel*>()) {
@@ -3726,6 +3936,7 @@ void MainWindow::sync3DPreview(bool force) {
     frontIn.colorSilk = colorSilk;
     frontIn.isBacklitBack = false;
     frontIn.mirrorU = false;
+    frontIn.artSize = frontDoc.origin.size();
 
     Pcb3DPreviewWidget::FaceInput backIn;
     if (isDoubleSidedMode() && !m_sides[1].previewComposite.isNull()) {
@@ -3738,6 +3949,7 @@ void MainWindow::sync3DPreview(bool force) {
         backIn.colorSilk = colorSilk;
         backIn.isBacklitBack = false;
         backIn.mirrorU = false; // 双面艺术画背面在 3D 翻到背面时正向阅读
+        backIn.artSize = backDoc.origin.size();
     } else if (!m_backlitBackPreview.isNull()) {
         backIn.valid = true;
         // m_backlitBackPreview 已镜像用于 2D 翻看；传给 3D 时直接使用（mirrorU=false）即可与正面透光窗 1:1 正对！
@@ -3747,9 +3959,11 @@ void MainWindow::sync3DPreview(bool force) {
         backIn.colorSilk = false;
         backIn.isBacklitBack = true;
         backIn.mirrorU = false;
+        backIn.artSize = frontDoc.origin.size();
     }
 
-    m_pcb3dWidget->setBoardData(frontIn, backIn, finish, maskColor, metalColor, bareColor, m_previewSmooth, currentBoardShape());
+    const BoardShapeConfig boardShapeCfg = currentBoardShape();
+    m_pcb3dWidget->setBoardData(frontIn, backIn, finish, maskColor, metalColor, bareColor, m_previewSmooth, boardShapeCfg);
 
     // 透光艺术画模式且开启灯光时，把背面实体细圆柱灯条传给 3D 渲染器
     QVector<Pcb3DPreviewWidget::LedStrip3D> strips3d;
@@ -3758,13 +3972,16 @@ void MainWindow::sync3DPreview(bool force) {
         && !m_ledStrips.isEmpty()
         && !frontDoc.origin.isNull();
     if (show3DLeds) {
-        const double invW = 1.0 / double(qMax(1, frontDoc.origin.width()));
-        const double invH = 1.0 / double(qMax(1, frontDoc.origin.height()));
+        const BoardShape::PixelGeometry pgFront = BoardShape::resolvePixelGeometry(boardShapeCfg, frontDoc.origin.size(), false);
+        const double invW = 1.0 / double(qMax(1, pgFront.width));
+        const double invH = 1.0 / double(qMax(1, pgFront.height));
         strips3d.reserve(m_ledStrips.size());
         for (const LEDStrip& s : m_ledStrips) {
             Pcb3DPreviewWidget::LedStrip3D s3;
-            s3.startNorm = QPointF((double(s.start.x()) + 0.5) * invW, (double(s.start.y()) + 0.5) * invH);
-            s3.endNorm   = QPointF((double(s.end.x())   + 0.5) * invW, (double(s.end.y())   + 0.5) * invH);
+            s3.startNorm = QPointF((double(s.start.x()) + double(pgFront.padLeft) + 0.5) * invW,
+                                   (double(s.start.y()) + double(pgFront.padTop)  + 0.5) * invH);
+            s3.endNorm   = QPointF((double(s.end.x())   + double(pgFront.padLeft) + 0.5) * invW,
+                                   (double(s.end.y())   + double(pgFront.padTop)  + 0.5) * invH);
             s3.color     = s.color;
             strips3d.append(s3);
         }
@@ -4136,6 +4353,22 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             imgComp);
     }
 
+    // 提高兼容性：在原本丝印底下直接接基材的位置加上阻焊层（不盖住裸露金属），呈现效果保持不变。
+    if (m_compatMode && !colorSilk && !imgSilk.isNull() && !imgMask.isNull() && !imgCopper.isNull()) {
+        const int cw = qMin(imgSilk.width(), qMin(imgMask.width(), imgCopper.width()));
+        const int ch = qMin(imgSilk.height(), qMin(imgMask.height(), imgCopper.height()));
+        for (int y = 0; y < ch; ++y) {
+            const QRgb* ls = reinterpret_cast<const QRgb*>(imgSilk.constScanLine(y));
+            const QRgb* lc = reinterpret_cast<const QRgb*>(imgCopper.constScanLine(y));
+            QRgb* lm = reinterpret_cast<QRgb*>(imgMask.scanLine(y));
+            for (int x = 0; x < cw; ++x) {
+                if ((ls[x] & 0xFFu) > 128u && (lc[x] & 0xFFu) <= 128u) {
+                    lm[x] = 0xFF000000u;
+                }
+            }
+        }
+    }
+
     // 彩色丝印后处理：
     // - 丝印层直接使用导入的原图（全彩 RGB，不做黑白化或反色）；
     // - 合成预览中，沉金露铜区域（含裸露金属勾线）显示金属金色；
@@ -4170,18 +4403,27 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
         }
     }
 
-    // 板框外形裁剪（圆角 + 钥匙链贯通孔 + 可选金属包边环）：
-    // - 2D 合成图与四层生产图按实际外形裁剪（双面背面自动水平镜像对齐正面开孔）；
+    // 板框外形裁剪（圆角 + 钥匙链贯通孔/长条开槽 + 外置挂耳扩边 + 可选金属包边环）：
+    // - 2D 合成图与四层生产图按实际外形裁剪与扩边（双面背面自动水平镜像对齐正面开孔/挂耳）；
     // - 3D 专用贴图不向板外/孔内填暗色背景，避免 GL_LINEAR 在圆角与孔边采样产生深色杂边。
     const BoardShapeConfig boardShape = currentBoardShape();
+    const QSize artRenderSize = renderOrigin.size();
+    const BoardShape::PixelGeometry shapePg = boardShape.isActive()
+        ? BoardShape::resolvePixelGeometry(boardShape, artRenderSize, isBackSide)
+        : BoardShape::PixelGeometry{};
+    const QColor rawMaskCol = ImageProcessor::getSolderMaskColor(maskColorName);
+    const QColor tabMaskColor(
+        (40 * (255 - (isWhiteMask ? 250 : 205)) + rawMaskCol.red()   * (isWhiteMask ? 250 : 205)) / 255,
+        (35 * (255 - (isWhiteMask ? 250 : 205)) + rawMaskCol.green() * (isWhiteMask ? 250 : 205)) / 255,
+        (25 * (255 - (isWhiteMask ? 250 : 205)) + rawMaskCol.blue()  * (isWhiteMask ? 250 : 205)) / 255);
     const QColor previewCutoutBg(26, 26, 26);
     QImage imgComp3D = imgComp;
     if (boardShape.isActive()) {
         BoardShape::applyToRenderedLayers(
             boardShape, isBackSide, colorSilk, metalEdgeColor, previewCutoutBg,
-            imgCopper, imgMask, imgSilk, imgBottom, imgComp);
-        if (boardShape.holeEnabled && boardShape.holeMetalRing) {
-            BoardShape::stamp3DMetalRing(boardShape, isBackSide, metalEdgeColor, imgComp3D);
+            imgCopper, imgMask, imgSilk, imgBottom, imgComp, tabMaskColor);
+        if (boardShape.holeExternalTab || (boardShape.holeEnabled && boardShape.holeMetalRing)) {
+            BoardShape::stamp3DMetalRing(boardShape, isBackSide, metalEdgeColor, imgComp3D, artRenderSize, tabMaskColor);
         }
     }
 
@@ -4202,13 +4444,22 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
     const QImage bottomForGen = doubleSided ? QImage() : imgBottom;
     m_layerGenerator.generateLayers(imgCopper, imgMask, imgSilk, bottomForGen, renderedLayers, colorSilk, isBackSide);
 
+    // 若启用外置挂耳扩边，灯条坐标从原图画作区平移到扩展后画布坐标
+    QVector<LEDStrip> paddedLedStrips = renderLedStrips;
+    if (shapePg.holeExternalTab && (shapePg.padLeft != 0 || shapePg.padTop != 0)) {
+        for (LEDStrip& s : paddedLedStrips) {
+            s.start += QPoint(shapePg.padLeft, shapePg.padTop);
+            s.end += QPoint(shapePg.padLeft, shapePg.padTop);
+        }
+    }
+
     // 透光艺术画模式：同步生成背面 2D 预览、干净的 3D 背面底图与清晰的正/背面透光贴图
     QImage frontLedGlow;
     if (!doubleSided) {
         buildBacklitBackPreview(
             imgBottom,
             imgCopper,
-            renderLedStrips,
+            paddedLedStrips,
             radVal,
             lightsEnabled,
             showOverlay,
@@ -4219,18 +4470,18 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             frontLedGlow,
             m_backlitBackEmissive);
         if (boardShape.isActive()) {
-            if (boardShape.holeEnabled && boardShape.holeMetalRing) {
-                BoardShape::stamp3DMetalRing(boardShape, true, metalEdgeColor, m_backlitBackPreview3D);
+            if (boardShape.holeExternalTab || (boardShape.holeEnabled && boardShape.holeMetalRing)) {
+                BoardShape::stamp3DMetalRing(boardShape, true, metalEdgeColor, m_backlitBackPreview3D, artRenderSize, tabMaskColor);
             }
-            BoardShape::applyToBacklitBackComposite(boardShape, metalEdgeColor, previewCutoutBg, m_backlitBackPreview);
+            BoardShape::applyToBacklitBackComposite(boardShape, metalEdgeColor, previewCutoutBg, m_backlitBackPreview, artRenderSize, tabMaskColor);
         }
     }
 
     // 叠加清晰透光与 2D 灯条标线（仅透光艺术画启用），尊重敷铜与底层透光遮挡规则
-    if (lightsEnabled && !renderLedStrips.isEmpty()) {
+    if (lightsEnabled && !paddedLedStrips.isEmpty()) {
         m_ledLayoutEngine.renderCompositeWithLEDs(
             imgComp,
-            renderLedStrips,
+            paddedLedStrips,
             radVal,
             imgCopper,
             imgBottom,
@@ -4239,7 +4490,7 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             showOverlay
         );
         if (boardShape.isActive()) {
-            BoardShape::clipCompositeCutoutOnly(boardShape, isBackSide, previewCutoutBg, imgComp);
+            BoardShape::clipCompositeCutoutOnly(boardShape, isBackSide, previewCutoutBg, imgComp, artRenderSize);
         }
     }
 
@@ -4385,14 +4636,18 @@ bool MainWindow::mapLabelToImage(const QPoint& labelPos, QPoint& imgPos) const {
 
     const double nx = (labelPos.x() - drawRect.left()) / drawRect.width();
     const double ny = (labelPos.y() - drawRect.top()) / drawRect.height();
+    const bool backMirror = isDoubleSidedMode() && (activeSideIndex() == 1);
+    const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(currentBoardShape(), processedOrigin.size(), backMirror);
+    const double cx = nx * double(pg.width > 0 ? pg.width : processedOrigin.width()) - double(pg.padLeft);
+    const double cy = ny * double(pg.height > 0 ? pg.height : processedOrigin.height()) - double(pg.padTop);
     // 低分辨率预览中的鼠标位置仍要映射回原图坐标，供 LED 工程数据使用。
     const int x = qBound(
         0,
-        static_cast<int>(std::floor(nx * processedOrigin.width())),
+        static_cast<int>(std::floor(cx)),
         processedOrigin.width() - 1);
     const int y = qBound(
         0,
-        static_cast<int>(std::floor(ny * processedOrigin.height())),
+        static_cast<int>(std::floor(cy)),
         processedOrigin.height() - 1);
     imgPos = QPoint(x, y);
     return true;
@@ -4635,7 +4890,79 @@ bool MainWindow::handleLayerPreviewEvent(QLabel* label, QEvent* event, const QIm
     return false;
 }
 
+void MainWindow::setPreviewDropHighlight(bool active) {
+    if (l_composite) {
+        l_composite->setStyleSheet(active
+            ? QStringLiteral("QLabel { background-color: #232323; border: 2px dashed #3da9fc; border-radius: 10px; }")
+            : QStringLiteral("QLabel { background-color: #232323; border-radius: 10px; }"));
+    }
+    if (m_emptyPreviewPage) {
+        if (QFrame *card = m_emptyPreviewPage->findChild<QFrame*>(QStringLiteral("previewEmptyCard"))) {
+            card->setStyleSheet(active
+                ? QStringLiteral("QFrame#previewEmptyCard { background-color: #2D323A; border: 2px dashed #3da9fc; border-radius: 10px; }")
+                : QStringLiteral("QFrame#previewEmptyCard { background-color: #2A2A2A; border: 1px dashed #4A4A4A; border-radius: 10px; }"));
+        }
+    }
+    if (m_previewStack) {
+        m_previewStack->setStyleSheet(active
+            ? QStringLiteral("QStackedWidget#previewStack { border: 2px dashed #3da9fc; border-radius: 10px; }")
+            : QString());
+    }
+}
+
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
+    if (obj == m_previewStack || obj == l_composite || obj == m_pcb3dWidget || obj == m_emptyPreviewPage) {
+        const QEvent::Type et = event->type();
+        if (et == QEvent::DragEnter || et == QEvent::DragMove) {
+            auto *de = static_cast<QDropEvent*>(event);
+            QString dropPath;
+            const DropFileKind kind = QApplication::activeModalWidget()
+                ? DropFileKind::Invalid
+                : classifyDroppedMime(de->mimeData(), dropPath);
+            if (kind == DropFileKind::Invalid) {
+                setPreviewDropHighlight(false);
+                de->ignore();
+            } else {
+                setPreviewDropHighlight(true);
+                de->acceptProposedAction();
+            }
+            return true;
+        }
+        if (et == QEvent::DragLeave) {
+            setPreviewDropHighlight(false);
+            event->accept();
+            return true;
+        }
+        if (et == QEvent::Drop) {
+            setPreviewDropHighlight(false);
+            auto *de = static_cast<QDropEvent*>(event);
+            QString dropPath;
+            const DropFileKind kind = QApplication::activeModalWidget()
+                ? DropFileKind::Invalid
+                : classifyDroppedMime(de->mimeData(), dropPath);
+            if (kind == DropFileKind::Invalid) {
+                de->ignore();
+                return true;
+            }
+            de->acceptProposedAction();
+            if (kind == DropFileKind::Project) {
+                QTimer::singleShot(0, this, [this, dropPath]() {
+                    if (!importProjectFromBlg(dropPath)) {
+                        QMessageBox::warning(
+                            this,
+                            AppLang::tr("导入失败", "Import Failed"),
+                            AppLang::tr("无法导入工程，请确认 .pcblg 文件有效。",
+                                        "Unable to import project. Please verify the .pcblg file."));
+                    }
+                });
+            } else if (kind == DropFileKind::Image) {
+                QTimer::singleShot(0, this, [this, dropPath]() {
+                    loadAndProcessWithInitialImage(dropPath);
+                });
+            }
+            return true;
+        }
+    }
     if (m_controlScroll && (obj == m_controlScroll || obj == m_controlScroll->widget()) &&
         (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange || event->type() == QEvent::LayoutRequest) && !m_controlWidthQueued) {
         m_controlWidthQueued = true;
@@ -4784,6 +5111,10 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
 
 // --- 加载与导出 ---
 void MainWindow::loadAndProcess() {
+    loadAndProcessWithInitialImage(QString());
+}
+
+void MainWindow::loadAndProcessWithInitialImage(const QString& initialFrontPath) {
     BoardImportDialog::InitialState init;
     init.isDoubleSided = (m_artMode == ArtMode::DoubleSided);
     init.isColorSilk = (m_silkMode == SilkMode::Color);
@@ -4791,6 +5122,9 @@ void MainWindow::loadAndProcess() {
     init.maxImportPixels = getMaxImportPixels();
 
     BoardImportDialog dlg(init, this);
+    if (!initialFrontPath.isEmpty()) {
+        dlg.setFrontImagePath(initialFrontPath);
+    }
     if (dlg.exec() != QDialog::Accepted) return;
 
     const BoardImportDialog::Result res = dlg.resultData();
@@ -4999,6 +5333,7 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     m_sides[idx].previewPan = QPointF(0, 0);
 
     updateModeUIState();
+    updateSlotLengthRange();
     if (!m_isApplyingArgs && combo_holePreset && combo_holePreset->currentIndex() != BoardShapeConfig::Custom) {
         updateBoardShapePresetCoords();
     }
@@ -5693,6 +6028,7 @@ bool MainWindow::exportAllLayersToDirectory(const QString& directory) {
     const bool colorSilk = isColorSilkMode();
     const BoardShapeConfig boardShape = currentBoardShape();
 
+    const QSize artSize = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
     if (isDoubleSidedMode()) {
         renderInactiveSideIfNeeded();
         QMap<QString, QImage> allSix;
@@ -5700,10 +6036,10 @@ bool MainWindow::exportAllLayersToDirectory(const QString& directory) {
             allSix.insert(it.key(), it.value());
         for (auto it = m_sides[1].exportLayers.constBegin(); it != m_sides[1].exportLayers.constEnd(); ++it)
             allSix.insert(it.key(), it.value());
-        return m_layerGenerator.exportLayersToFiles(allSix, directory, finishName, QVector<LEDStrip>(), false, colorSilk, &boardShape);
+        return m_layerGenerator.exportLayersToFiles(allSix, directory, finishName, QVector<LEDStrip>(), false, colorSilk, &boardShape, artSize);
     }
 
-    return m_layerGenerator.exportLayersToFiles(m_layers, directory, finishName, m_ledStrips, true, colorSilk, &boardShape);
+    return m_layerGenerator.exportLayersToFiles(m_layers, directory, finishName, m_ledStrips, true, colorSilk, &boardShape, artSize);
 }
 
 Eprj3ExportResult MainWindow::exportEprj3ToDirectory(const Eprj3ExportOptions& options) {
@@ -5886,10 +6222,17 @@ void MainWindow::exportEprj3Project() {
             : (shape.cornerRadiusPct > 0
                 ? AppLang::tr("圆角 R=%1 mm", "Corner R=%1 mm").arg(rMm, 0, 'f', 1)
                 : AppLang::tr("直角板框", "Sharp corners"));
+        const QString holeGeomDesc = shape.holeShape == BoardShapeConfig::Slot
+            ? AppLang::tr("长条圆角开槽 %1×%2 mm", "Slot %1×%2 mm")
+                .arg((shape.holeSlotLengthPct / 100.0) * shortMm, 0, 'f', 1)
+                .arg(holeMm, 0, 'f', 1)
+            : AppLang::tr("圆孔 Ø%1 mm", "Hole Ø%1 mm").arg(holeMm, 0, 'f', 1);
+        const QString holeFullDesc = shape.holeExternalTab
+            ? AppLang::tr("%1（外置挂耳 · %2）", "%1 (External Tab · %2)")
+                .arg(holeGeomDesc, shape.holeMetalRing ? QStringLiteral("PTH 金属环") : QStringLiteral("NPTH 光槽/孔"))
+            : QStringLiteral("%1（%2）").arg(holeGeomDesc, shape.holeMetalRing ? QStringLiteral("PTH 金属环") : QStringLiteral("NPTH 光槽/孔"));
         const QString shapeDesc = shape.holeEnabled
-            ? AppLang::tr("%1，钥匙链孔 Ø%2 mm（%3）", "%1, Hole Ø%2 mm (%3)")
-                .arg(outlineDesc).arg(holeMm, 0, 'f', 1)
-                .arg(shape.holeMetalRing ? QStringLiteral("PTH 金属环") : QStringLiteral("NPTH 光孔"))
+            ? AppLang::tr("%1，%2", "%1, %2").arg(outlineDesc, holeFullDesc)
             : AppLang::tr("%1，无开孔", "%1, No hole").arg(outlineDesc);
         const QString outFile = QDir::toNativeSeparators(
             QDir(QDir(editDir->text().trimmed()).filePath(projName)).filePath(projName + QStringLiteral(".eprj3")));

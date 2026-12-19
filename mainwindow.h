@@ -136,6 +136,7 @@ protected:
 
 private slots:
     void loadAndProcess();
+    void loadAndProcessWithInitialImage(const QString& initialFrontPath);
     void updateProcess();
     void exportLayers();
     void exportEprj3Project();
@@ -261,10 +262,12 @@ private:
         QImage& outBackComposite3D,
         QImage& outFrontEmissive,
         QImage& outBackEmissive) const;
+    void setPreviewDropHighlight(bool active);
     void sync3DPreview(bool force = false);
     BoardShapeConfig currentBoardShape() const;
     void applyBoardShapeToUI(const BoardShapeConfig& cfg);
     void updateBoardShapePresetCoords();
+    void updateSlotLengthRange();
     void updateBoardShapeControlState();
     bool loadBackImageFromPath(const QString& filePath, bool alreadyInTemp = false, bool triggerRender = true);
     bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath);
@@ -336,6 +339,7 @@ private:
     Regions::Operation m_gestureOperation = Regions::Operation::New;
     bool m_regionEditing = false, m_regionUIReady = false, m_gestureActive = false;
     QScrollArea* m_controlScroll = nullptr;
+    QObject* m_noWheelFilter = nullptr;
     bool m_controlWidthQueued = false;
     bool m_regionSelectPanning = false, m_regionSelectDragged = false, m_overlayQueued = false;
     QPoint m_regionPressPos;
@@ -429,7 +433,9 @@ private:
     Regions::Mesh globalMesh() const;
     QAction *action_mcpSettings = nullptr; // Option -> MCP 服务设置
     QAction *action_antialias = nullptr; // Option -> 抗锯齿显示（持久化，默认关）
+    QAction *action_compatMode = nullptr; // Option -> 提高兼容性（丝印底下加阻焊，持久化，默认关）
     bool m_previewSmooth = false;
+    bool m_compatMode = false;
     bool m_mcpEnabled = true;
     int m_mcpPort = 18765;
     QSlider *s_ledIntensity; // 灯光中心不透明度控制 (0-255)
@@ -494,11 +500,15 @@ private:
     QWidget *m_holeDetailWidget = nullptr;
     QSlider *s_cornerRadius = nullptr;
     QCheckBox *check_holeEnable = nullptr;
+    QLabel *m_holeShapeLabel = nullptr;
+    QComboBox *combo_holeShape = nullptr;
     QLabel *m_holePresetLabel = nullptr;
     QComboBox *combo_holePreset = nullptr;
     QSlider *s_holePosX = nullptr;
     QSlider *s_holePosY = nullptr;
     QSlider *s_holeDiameter = nullptr;
+    QSlider *s_holeSlotLength = nullptr;
+    QCheckBox *check_holeExternalTab = nullptr;
     QCheckBox *check_holeMetalRing = nullptr;
     QSlider *s_holeRingWidth = nullptr;
     QGroupBox *m_groupSpeck = nullptr;

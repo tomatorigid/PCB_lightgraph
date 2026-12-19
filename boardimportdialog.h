@@ -60,6 +60,12 @@ public:
     int alphaIslandCount() const { return m_alphaResult.islands.size(); }
     int selectedAlphaIsland() const { return m_selectedIslandIndex; }
 
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+
 private:
     enum ShapeMode {
         ShapeRect = 0,

@@ -12,7 +12,7 @@
 #define PCBLG_APP_NAME          "PCB_lightgraph"
 #define PCBLG_VERSION_MAJOR     1
 #define PCBLG_VERSION_MINOR     8
-#define PCBLG_VERSION_PATCH     0
+#define PCBLG_VERSION_PATCH     1
 
 #define PCBLG_STR_IMPL(x)       #x
 #define PCBLG_STR(x)            PCBLG_STR_IMPL(x)

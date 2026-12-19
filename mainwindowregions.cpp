@@ -729,13 +729,19 @@ bool MainWindow::regionPoint(QLabel* label, const QPointF& pos, QPointF& result,
     if (m_origin.isNull() || !label || label->size().isEmpty()) return false;
     double zoom = m_previewZoom; QPointF pan = m_previewPan;
     if (label != l_composite) { const PreviewState state = m_layerPreviewStates.value(label); zoom = state.zoom; pan = state.pan; }
-    const double scale = qMin(double(label->width()) / m_origin.width(), double(label->height()) / m_origin.height()) * zoom;
-    const QSizeF extent(m_origin.width() * scale, m_origin.height() * scale);
+    const bool backMirror = isDoubleSidedMode() && (activeSideIndex() == 1);
+    const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(currentBoardShape(), m_origin.size(), backMirror);
+    const int dispW = (pg.width > 0) ? pg.width : m_origin.width();
+    const int dispH = (pg.height > 0) ? pg.height : m_origin.height();
+    const double scale = qMin(double(label->width()) / dispW, double(label->height()) / dispH) * zoom;
+    const QSizeF extent(dispW * scale, dispH * scale);
     const QPointF top((label->width() - extent.width()) / 2 + pan.x(), (label->height() - extent.height()) / 2 + pan.y());
     const QRectF draw(top, extent);
     if (!outside && !draw.contains(pos)) return false;
-    result = QPointF(qBound(0.0, (pos.x() - top.x()) / scale, m_origin.width() - 0.001),
-        qBound(0.0, (pos.y() - top.y()) / scale, m_origin.height() - 0.001));
+    const double cx = (pos.x() - top.x()) / scale - double(pg.padLeft);
+    const double cy = (pos.y() - top.y()) / scale - double(pg.padTop);
+    result = QPointF(qBound(0.0, cx, m_origin.width() - 0.001),
+        qBound(0.0, cy, m_origin.height() - 0.001));
     return true;
 }
 void MainWindow::updateGesturePath() {
@@ -835,13 +841,23 @@ void MainWindow::paintRegionOverlay(QPainter& painter, const QRectF& target) {
     if (!m_regionUIReady || m_origin.isNull() || target.isEmpty()) return;
     const bool selected = m_regionHighlight->isChecked() && m_regions.current();
     if (!selected && !m_gestureActive) return;
-    const QRect visible = target.toAlignedRect().intersected(painter.viewport());
+
+    const bool backMirror = isDoubleSidedMode() && (activeSideIndex() == 1);
+    const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(currentBoardShape(), m_origin.size(), backMirror);
+    const QRectF artTarget = (pg.holeExternalTab && pg.width > 0 && pg.height > 0 && pg.artWidth > 0 && pg.artHeight > 0)
+        ? QRectF(target.left() + (double(pg.padLeft) / double(pg.width)) * target.width(),
+                 target.top() + (double(pg.padTop) / double(pg.height)) * target.height(),
+                 (double(pg.artWidth) / double(pg.width)) * target.width(),
+                 (double(pg.artHeight) / double(pg.height)) * target.height())
+        : target;
+
+    const QRect visible = artTarget.toAlignedRect().intersected(painter.viewport());
     if (visible.isEmpty()) return;
     QImage live;
     if (m_gestureActive) {
         live = QImage(visible.size(), QImage::Format_ARGB32_Premultiplied); live.fill(Qt::transparent);
-        QPainter raster(&live); raster.translate(target.topLeft() - visible.topLeft());
-        raster.scale(target.width() / m_origin.width(), target.height() / m_origin.height());
+        QPainter raster(&live); raster.translate(artTarget.topLeft() - visible.topLeft());
+        raster.scale(artTarget.width() / m_origin.width(), artTarget.height() / m_origin.height());
         raster.fillPath(m_gesturePath, Qt::white);
     }
     QImage overlay(visible.size(), QImage::Format_ARGB32_Premultiplied); overlay.fill(Qt::transparent);
@@ -854,10 +870,10 @@ void MainWindow::paintRegionOverlay(QPainter& painter, const QRectF& target) {
     for (int y = 0; y < vh; ++y) {
         auto row = reinterpret_cast<QRgb*>(overlay.scanLine(y));
         const QRgb* liveRow = live.isNull() ? nullptr : reinterpret_cast<const QRgb*>(live.constScanLine(y));
-        const int sy = qBound(0, int((visible.y() + y + 0.5 - target.y()) * height / target.height()), height - 1);
+        const int sy = qBound(0, int((visible.y() + y + 0.5 - artTarget.y()) * height / artTarget.height()), height - 1);
         char* maskRow = selected ? selMask.data() + y * vw : nullptr;
         for (int x = 0; x < vw; ++x) {
-            const int sx = qBound(0, int((visible.x() + x + 0.5 - target.x()) * width / target.width()), width - 1);
+            const int sx = qBound(0, int((visible.x() + x + 0.5 - artTarget.x()) * width / artTarget.width()), width - 1);
             const int p = sy * width + sx; const quint32 owner = owners ? owners->at(p) : 0;
             if (maskRow && owner == m_regions.selected) maskRow[x] = 1;
             if (liveRow && qAlpha(liveRow[x])) {

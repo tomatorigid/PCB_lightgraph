@@ -11,6 +11,7 @@
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -18,10 +19,13 @@ QJsonObject BoardShapeConfig::toJson() const {
     QJsonObject o;
     o["cornerRadiusPct"] = cornerRadiusPct;
     o["holeEnabled"] = holeEnabled;
+    o["holeShape"] = holeShape;
     o["holePreset"] = holePreset;
     o["holePosXPct"] = holePosXPct;
     o["holePosYPct"] = holePosYPct;
     o["holeDiameterPct"] = holeDiameterPct;
+    o["holeSlotLengthPct"] = holeSlotLengthPct;
+    o["holeExternalTab"] = holeExternalTab;
     o["holeMetalRing"] = holeMetalRing;
     o["holeRingWidthPct"] = holeRingWidthPct;
     if (physicalWidthMm > 0.0 && physicalHeightMm > 0.0) {
@@ -45,10 +49,13 @@ BoardShapeConfig BoardShapeConfig::fromJson(const QJsonObject& obj) {
     BoardShapeConfig c;
     c.cornerRadiusPct = qBound(0, obj.value("cornerRadiusPct").toInt(0), 50);
     c.holeEnabled = obj.value("holeEnabled").toBool(false);
+    c.holeShape = qBound(0, obj.value("holeShape").toInt(int(Circle)), int(Slot));
     c.holePreset = qBound(0, obj.value("holePreset").toInt(int(TopCenter)), int(Custom));
     c.holePosXPct = qBound(0, obj.value("holePosXPct").toInt(50), 100);
     c.holePosYPct = qBound(0, obj.value("holePosYPct").toInt(10), 100);
     c.holeDiameterPct = qBound(2, obj.value("holeDiameterPct").toInt(6), 25);
+    c.holeSlotLengthPct = qBound(6, obj.value("holeSlotLengthPct").toInt(18), 300);
+    c.holeExternalTab = obj.value("holeExternalTab").toBool(false);
     c.holeMetalRing = obj.value("holeMetalRing").toBool(true);
     c.holeRingWidthPct = qBound(1, obj.value("holeRingWidthPct").toInt(2), 10);
     const double pw = obj.value("physicalWidthMm").toDouble(0.0);
@@ -80,11 +87,11 @@ bool BoardShapeConfig::validateJson(const QJsonObject& obj) {
         const double d = v.toDouble(std::numeric_limits<double>::quiet_NaN());
         return v.isDouble() && std::isfinite(d) && std::floor(d) == d && d >= -1000.0 && d <= 10000.0;
     };
-    const QStringList intKeys{"cornerRadiusPct", "holePreset", "holePosXPct", "holePosYPct", "holeDiameterPct", "holeRingWidthPct"};
+    const QStringList intKeys{"cornerRadiusPct", "holeShape", "holePreset", "holePosXPct", "holePosYPct", "holeDiameterPct", "holeSlotLengthPct", "holeRingWidthPct"};
     for (const QString& k : intKeys) {
         if (obj.contains(k) && !validInt(obj.value(k))) return false;
     }
-    const QStringList boolKeys{"holeEnabled", "holeMetalRing"};
+    const QStringList boolKeys{"holeEnabled", "holeExternalTab", "holeMetalRing"};
     for (const QString& k : boolKeys) {
         if (obj.contains(k) && !obj.value(k).isBool()) return false;
     }
@@ -121,6 +128,434 @@ double roundedRectSdf(double x, double y, double w, double h, double r) {
     return std::hypot(qMax(qx, 0.0), qMax(qy, 0.0)) + qMin(qMax(qx, qy), 0.0) - rc;
 }
 
+double holeCenterDist(const PixelGeometry& g, double px, double py) {
+    const double dx = px - g.holeCenter.x();
+    const double dy = py - g.holeCenter.y();
+    if (g.slotHalfSpan <= 1e-4) {
+        return std::hypot(dx, dy);
+    }
+    if (g.slotVertical) {
+        const double ay = qMax(0.0, std::abs(dy) - g.slotHalfSpan);
+        return std::hypot(dx, ay);
+    }
+    const double ax = qMax(0.0, std::abs(dx) - g.slotHalfSpan);
+    return std::hypot(ax, dy);
+}
+
+QSize expandedCanvasSize(const BoardShapeConfig& cfg, const QSize& artSize) {
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, false);
+    if (g.width > 0 && g.height > 0) return QSize(g.width, g.height);
+    return artSize;
+}
+
+namespace {
+
+enum AttachEdge {
+    EdgeTop = 0,
+    EdgeBottom = 1,
+    EdgeLeft = 2,
+    EdgeRight = 3
+};
+
+static AttachEdge resolveAttachEdge(const BoardShapeConfig& cfg) {
+    switch (cfg.holePreset) {
+    case BoardShapeConfig::TopCenter:
+    case BoardShapeConfig::TopLeft:
+    case BoardShapeConfig::TopRight:
+        return EdgeTop;
+    case BoardShapeConfig::BottomCenter:
+    case BoardShapeConfig::BottomLeft:
+    case BoardShapeConfig::BottomRight:
+        return EdgeBottom;
+    case BoardShapeConfig::LeftCenter:
+        return EdgeLeft;
+    case BoardShapeConfig::RightCenter:
+        return EdgeRight;
+    default: {
+        const int x = qBound(0, cfg.holePosXPct, 100);
+        const int y = qBound(0, cfg.holePosYPct, 100);
+        const int dTop = y;
+        const int dBot = 100 - y;
+        const int dLeft = x;
+        const int dRight = 100 - x;
+        const int m = qMin(qMin(dTop, dBot), qMin(dLeft, dRight));
+        if (m == dTop) return EdgeTop;
+        if (m == dBot) return EdgeBottom;
+        if (m == dLeft) return EdgeLeft;
+        return EdgeRight;
+    }
+    }
+}
+
+static QImage padImageWithMargins(
+    const QImage& src,
+    int padL, int padT, int padR, int padB,
+    QRgb fillPixel,
+    QImage::Format forceFormat = QImage::Format_Invalid)
+{
+    if (src.isNull()) return src;
+    if (padL == 0 && padT == 0 && padR == 0 && padB == 0) {
+        if (forceFormat != QImage::Format_Invalid && src.format() != forceFormat) {
+            return src.convertToFormat(forceFormat);
+        }
+        return src;
+    }
+    const QImage::Format dstFmt = (forceFormat != QImage::Format_Invalid)
+        ? forceFormat
+        : ((src.format() == QImage::Format_ARGB32 || src.format() == QImage::Format_ARGB32_Premultiplied)
+            ? src.format()
+            : QImage::Format_RGB32);
+    const QImage srcConv = (src.format() == dstFmt) ? src : src.convertToFormat(dstFmt);
+    QImage dst(src.width() + padL + padR, src.height() + padT + padB, dstFmt);
+    dst.fill(QColor::fromRgba(fillPixel));
+    const int copyBytes = srcConv.width() * 4;
+    for (int y = 0; y < srcConv.height(); ++y) {
+        const uchar* sRow = srcConv.constScanLine(y);
+        uchar* dRow = dst.scanLine(y + padT) + padL * 4;
+        std::memcpy(dRow, sRow, size_t(copyBytes));
+    }
+    return dst;
+}
+
+static QPolygonF buildMainOutlinePolygonInCanvas(
+    const BoardShapeConfig& cfg,
+    double artW,
+    double artH,
+    double offsetX,
+    double offsetY,
+    bool mirrorX)
+{
+    QPolygonF poly;
+    if (cfg.hasCustomOutline()) {
+        poly.reserve(cfg.customOutlineNorm.size());
+        for (const QPointF& p : cfg.customOutlineNorm) {
+            const double nx = mirrorX ? (1.0 - p.x()) : p.x();
+            const QPointF pt(offsetX + nx * artW, offsetY + p.y() * artH);
+            if (poly.isEmpty() || std::hypot(pt.x() - poly.last().x(), pt.y() - poly.last().y()) > 1e-4) {
+                poly.append(pt);
+            }
+        }
+        if (poly.size() > 1 && std::hypot(poly.first().x() - poly.last().x(), poly.first().y() - poly.last().y()) < 1e-4) {
+            poly.removeLast();
+        }
+        // 确保逆时针（图像坐标系 Y 向下时 signedArea < 0 代表视觉 CCW，统一标准即可，QPainterPath 自动处理）
+        return poly;
+    }
+
+    const double shortSide = qMin(artW, artH);
+    const double r = qBound(0.0, (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide, qMin(artW, artH) * 0.5 - 0.1);
+    if (r <= 0.25) {
+        poly << QPointF(offsetX, offsetY)
+             << QPointF(offsetX + artW, offsetY)
+             << QPointF(offsetX + artW, offsetY + artH)
+             << QPointF(offsetX, offsetY + artH);
+        return poly;
+    }
+
+    const int segs = 16;
+    const double cx[4] = { offsetX + artW - r, offsetX + r, offsetX + r, offsetX + artW - r };
+    const double cy[4] = { offsetY + r, offsetY + r, offsetY + artH - r, offsetY + artH - r };
+    // Y 向下屏幕坐标系：0°=+X, -90°=-Y(上), -180°=-X(左), -270°=+Y(下)
+    const double a0[4] = { 0.0, -90.0, -180.0, -270.0 };
+    for (int c = 0; c < 4; ++c) {
+        for (int s = 0; s <= segs; ++s) {
+            const double rad = qDegreesToRadians(a0[c] - 90.0 * (double(s) / double(segs)));
+            const QPointF pt(cx[c] + r * std::cos(rad), cy[c] + r * std::sin(rad));
+            if (poly.isEmpty() || std::hypot(pt.x() - poly.last().x(), pt.y() - poly.last().y()) > 1e-4) {
+                poly.append(pt);
+            }
+        }
+    }
+    if (poly.size() > 1 && std::hypot(poly.first().x() - poly.last().x(), poly.first().y() - poly.last().y()) < 1e-4) {
+        poly.removeLast();
+    }
+    return poly;
+}
+
+// 沿着固定 X 求多边形外边缘与茎锚点（Y 向下）
+static bool intersectPolyVertical(
+    const QPolygonF& poly,
+    double x,
+    bool fromTop,
+    double& outContactY,
+    double& outStemY,
+    double stemDepth)
+{
+    if (poly.size() < 3) return false;
+    QVector<double> ys;
+    const int n = poly.size();
+    for (int i = 0; i < n; ++i) {
+        const QPointF& a = poly[i];
+        const QPointF& b = poly[(i + 1) % n];
+        if ((a.x() <= x && b.x() > x) || (b.x() <= x && a.x() > x)) {
+            const double t = (x - a.x()) / (b.x() - a.x());
+            ys.append(a.y() + t * (b.y() - a.y()));
+        }
+    }
+    if (ys.size() < 2) return false;
+    std::sort(ys.begin(), ys.end());
+    if (fromTop) {
+        outContactY = ys.first();
+        const double nextY = ys[1];
+        outStemY = outContactY + qMin(stemDepth, qMax(1.0, (nextY - outContactY) * 0.65));
+    } else {
+        outContactY = ys.last();
+        const double prevY = ys[ys.size() - 2];
+        outStemY = outContactY - qMin(stemDepth, qMax(1.0, (outContactY - prevY) * 0.65));
+    }
+    return true;
+}
+
+static bool intersectPolyHorizontal(
+    const QPolygonF& poly,
+    double y,
+    bool fromLeft,
+    double& outContactX,
+    double& outStemX,
+    double stemDepth)
+{
+    if (poly.size() < 3) return false;
+    QVector<double> xs;
+    const int n = poly.size();
+    for (int i = 0; i < n; ++i) {
+        const QPointF& a = poly[i];
+        const QPointF& b = poly[(i + 1) % n];
+        if ((a.y() <= y && b.y() > y) || (b.y() <= y && a.y() > y)) {
+            const double t = (y - a.y()) / (b.y() - a.y());
+            xs.append(a.x() + t * (b.x() - a.x()));
+        }
+    }
+    if (xs.size() < 2) return false;
+    std::sort(xs.begin(), xs.end());
+    if (fromLeft) {
+        outContactX = xs.first();
+        const double nextX = xs[1];
+        outStemX = outContactX + qMin(stemDepth, qMax(1.0, (nextX - outContactX) * 0.65));
+    } else {
+        outContactX = xs.last();
+        const double prevX = xs[xs.size() - 2];
+        outStemX = outContactX - qMin(stemDepth, qMax(1.0, (outContactX - prevX) * 0.65));
+    }
+    return true;
+}
+
+} // namespace
+
+int computeMaxSlotLengthPct(const BoardShapeConfig& cfg, const QSize& artSize) {
+    const double w = (artSize.isValid() && artSize.width() > 0) ? double(artSize.width()) : 1000.0;
+    const double h = (artSize.isValid() && artSize.height() > 0) ? double(artSize.height()) : 1000.0;
+    const double shortSide = qMin(w, h);
+    const double cornerR = qBound(0.0, (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide, shortSide * 0.5);
+    const double holeR = qMax(1.5, (qBound(2, cfg.holeDiameterPct, 25) / 200.0) * shortSide);
+    const double ringW = cfg.holeMetalRing ? qMax(1.0, (qBound(1, cfg.holeRingWidthPct, 10) / 100.0) * shortSide) : 0.0;
+    const AttachEdge edge = resolveAttachEdge(cfg);
+    const bool slotVertical = cfg.holeExternalTab
+        ? (edge == EdgeLeft || edge == EdgeRight)
+        : (cfg.holePreset == BoardShapeConfig::LeftCenter || cfg.holePreset == BoardShapeConfig::RightCenter);
+    const double minSlotLen = 2.0 * holeR + qMax(2.0, 0.02 * shortSide);
+    const int minPct = qMax(6, int(std::ceil(minSlotLen / shortSide * 100.0)));
+
+    if (cfg.holeExternalTab) {
+        const double outerMargin = qMax((cfg.holeMetalRing ? ringW : 0.0) + qMax(2.0, 0.025 * shortSide), holeR * 0.55);
+        const double tabOuterR = holeR + outerMargin;
+        const double edgeLen = slotVertical ? h : w;
+        const double endPad = qMax(4.0, 0.03 * shortSide);
+        const double maxTotalByEdge = qMax(0.0, edgeLen - 2.0 * endPad);
+        double maxTabOuterW = maxTotalByEdge;
+        if (!cfg.hasCustomOutline()) {
+            const double flatLen = qMax(0.0, edgeLen - 2.0 * cornerR);
+            const double minReasonableTab = qMin(maxTotalByEdge, 2.0 * tabOuterR + 2.0 * holeR + qMax(0.06 * shortSide, 4.0));
+            maxTabOuterW = qMax(flatLen, minReasonableTab);
+        }
+        const double maxSlotLen = qMax(minSlotLen, maxTabOuterW - 2.0 * (tabOuterR - holeR));
+        return qBound(minPct, int(std::floor(maxSlotLen / shortSide * 100.0)), 300);
+    }
+
+    // 内置长条开槽：根据圆角半径与安全壁厚精确二分求解当前位置最大半跨
+    const double minWall = holeR + qMax(ringW, 0.025 * shortSide);
+    if (cfg.hasCustomOutline()) {
+        const double edgeLen = slotVertical ? h : w;
+        const double maxSlotLen = qMax(minSlotLen, edgeLen - 2.0 * minWall);
+        return qBound(minPct, int(std::floor(maxSlotLen / shortSide * 100.0)), 300);
+    }
+
+    const double margin = qBound(holeR + 2.0, holeR + ringW + 0.035 * shortSide, shortSide * 0.44);
+    double perpPos = slotVertical ? (w * 0.5) : (h * 0.5);
+    switch (cfg.holePreset) {
+    case BoardShapeConfig::TopCenter:
+    case BoardShapeConfig::TopLeft:
+    case BoardShapeConfig::TopRight:
+        perpPos = margin; break;
+    case BoardShapeConfig::BottomCenter:
+    case BoardShapeConfig::BottomLeft:
+    case BoardShapeConfig::BottomRight:
+        perpPos = h - margin; break;
+    case BoardShapeConfig::LeftCenter:
+        perpPos = margin; break;
+    case BoardShapeConfig::RightCenter:
+        perpPos = w - margin; break;
+    default:
+        perpPos = slotVertical
+            ? qBound(minWall, (qBound(0, cfg.holePosXPct, 100) / 100.0) * w, w - minWall)
+            : qBound(minWall, (qBound(0, cfg.holePosYPct, 100) / 100.0) * h, h - minWall);
+        break;
+    }
+
+    const double centerAlong = slotVertical ? (h * 0.5) : (w * 0.5);
+    double lo = 0.0;
+    double hi = qMax(0.0, centerAlong - minWall);
+    for (int it = 0; it < 20; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        const double px = slotVertical ? perpPos : (centerAlong + mid);
+        const double py = slotVertical ? (centerAlong + mid) : perpPos;
+        if (-roundedRectSdf(px, py, w, h, cornerR) >= minWall) lo = mid;
+        else hi = mid;
+    }
+    const double maxSlotLen = qMax(minSlotLen, 2.0 * lo + 2.0 * holeR);
+    return qBound(minPct, int(std::floor(maxSlotLen / shortSide * 100.0)), 300);
+}
+
+namespace {
+
+static QPolygonF buildExternalTabPolygon(
+    const PixelGeometry& g,
+    const BoardShapeConfig& cfg,
+    int segsPerQuarter = 12)
+{
+    const double cx = g.holeCenter.x();
+    const double cy = g.holeCenter.y();
+    const double R = g.tabOuterRadius;
+    const double hs = g.slotHalfSpan;
+    const double sx = g.tabStemAnchor.x();
+    const double sy = g.tabStemAnchor.y();
+
+    const double artW = double(g.artWidth);
+    const double artH = double(g.artHeight);
+    const double cornerR = qBound(0.0, g.cornerRadius, qMin(artW, artH) * 0.5);
+    const double overlap = qMax(R * 0.30, 5.0);
+
+    // 计算圆角矩形外缘在指定画布 X/Y 处的精确贴合点，避免大圆角上长出方形下垂“肩翼”
+    auto topEdgeYAt = [&](double canvasX) -> double {
+        const double x = qBound(0.0, canvasX - double(g.padLeft), artW);
+        if (cfg.hasCustomOutline() || cornerR <= 0.25) return double(g.padTop);
+        if (x < cornerR) {
+            const double dx = cornerR - x;
+            return double(g.padTop) + cornerR - std::sqrt(qMax(0.0, cornerR * cornerR - dx * dx));
+        }
+        if (x > artW - cornerR) {
+            const double dx = x - (artW - cornerR);
+            return double(g.padTop) + cornerR - std::sqrt(qMax(0.0, cornerR * cornerR - dx * dx));
+        }
+        return double(g.padTop);
+    };
+    auto botEdgeYAt = [&](double canvasX) -> double {
+        return double(g.padTop) + artH - (topEdgeYAt(canvasX) - double(g.padTop));
+    };
+    auto leftEdgeXAt = [&](double canvasY) -> double {
+        const double y = qBound(0.0, canvasY - double(g.padTop), artH);
+        if (cfg.hasCustomOutline() || cornerR <= 0.25) return double(g.padLeft);
+        if (y < cornerR) {
+            const double dy = cornerR - y;
+            return double(g.padLeft) + cornerR - std::sqrt(qMax(0.0, cornerR * cornerR - dy * dy));
+        }
+        if (y > artH - cornerR) {
+            const double dy = y - (artH - cornerR);
+            return double(g.padLeft) + cornerR - std::sqrt(qMax(0.0, cornerR * cornerR - dy * dy));
+        }
+        return double(g.padLeft);
+    };
+    auto rightEdgeXAt = [&](double canvasY) -> double {
+        return double(g.padLeft) + artW - (leftEdgeXAt(canvasY) - double(g.padLeft));
+    };
+
+    QPolygonF poly;
+    if (!g.slotVertical) {
+        const double lx = cx - hs;
+        const double rx = cx + hs;
+        const bool isTop = (cy < sy);
+        if (isTop) {
+            const double baseL = cfg.hasCustomOutline() ? sy : qMin(double(g.padTop) + artH * 0.5, topEdgeYAt(lx - R) + overlap);
+            const double baseR = cfg.hasCustomOutline() ? sy : qMin(double(g.padTop) + artH * 0.5, topEdgeYAt(rx + R) + overlap);
+            const double baseC = cfg.hasCustomOutline() ? sy : qMin(double(g.padTop) + artH * 0.5, topEdgeYAt(cx) + overlap);
+            poly.append(QPointF(lx - R, baseL));
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = M_PI + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(lx + R * std::cos(a), cy + R * std::sin(a)));
+            }
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = 1.5 * M_PI + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(rx + R * std::cos(a), cy + R * std::sin(a)));
+            }
+            poly.append(QPointF(rx + R, baseR));
+            poly.append(QPointF(cx, baseC));
+        } else {
+            const double baseR = cfg.hasCustomOutline() ? sy : qMax(double(g.padTop) + artH * 0.5, botEdgeYAt(rx + R) - overlap);
+            const double baseL = cfg.hasCustomOutline() ? sy : qMax(double(g.padTop) + artH * 0.5, botEdgeYAt(lx - R) - overlap);
+            const double baseC = cfg.hasCustomOutline() ? sy : qMax(double(g.padTop) + artH * 0.5, botEdgeYAt(cx) - overlap);
+            poly.append(QPointF(rx + R, baseR));
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = 0.0 + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(rx + R * std::cos(a), cy + R * std::sin(a)));
+            }
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = (M_PI * 0.5) + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(lx + R * std::cos(a), cy + R * std::sin(a)));
+            }
+            poly.append(QPointF(lx - R, baseL));
+            poly.append(QPointF(cx, baseC));
+        }
+    } else {
+        const double ty = cy - hs;
+        const double by = cy + hs;
+        const bool isLeft = (cx < sx);
+        if (isLeft) {
+            const double baseB = cfg.hasCustomOutline() ? sx : qMin(double(g.padLeft) + artW * 0.5, leftEdgeXAt(by + R) + overlap);
+            const double baseT = cfg.hasCustomOutline() ? sx : qMin(double(g.padLeft) + artW * 0.5, leftEdgeXAt(ty - R) + overlap);
+            const double baseC = cfg.hasCustomOutline() ? sx : qMin(double(g.padLeft) + artW * 0.5, leftEdgeXAt(cy) + overlap);
+            poly.append(QPointF(baseB, by + R));
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = (M_PI * 0.5) + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(cx + R * std::cos(a), by + R * std::sin(a)));
+            }
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = M_PI + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(cx + R * std::cos(a), ty + R * std::sin(a)));
+            }
+            poly.append(QPointF(baseT, ty - R));
+            poly.append(QPointF(baseC, cy));
+        } else {
+            const double baseT = cfg.hasCustomOutline() ? sx : qMax(double(g.padLeft) + artW * 0.5, rightEdgeXAt(ty - R) - overlap);
+            const double baseB = cfg.hasCustomOutline() ? sx : qMax(double(g.padLeft) + artW * 0.5, rightEdgeXAt(by + R) - overlap);
+            const double baseC = cfg.hasCustomOutline() ? sx : qMax(double(g.padLeft) + artW * 0.5, rightEdgeXAt(cy) - overlap);
+            poly.append(QPointF(baseT, ty - R));
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = -M_PI * 0.5 + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(cx + R * std::cos(a), ty + R * std::sin(a)));
+            }
+            for (int i = 0; i <= segsPerQuarter; ++i) {
+                const double a = 0.0 + (M_PI * 0.5) * (double(i) / double(segsPerQuarter));
+                poly.append(QPointF(cx + R * std::cos(a), by + R * std::sin(a)));
+            }
+            poly.append(QPointF(baseB, by + R));
+            poly.append(QPointF(baseC, cy));
+        }
+    }
+
+    QPolygonF cleaned;
+    cleaned.reserve(poly.size());
+    for (const QPointF& pt : poly) {
+        if (cleaned.isEmpty() || std::hypot(pt.x() - cleaned.last().x(), pt.y() - cleaned.last().y()) > 1e-3) {
+            cleaned.append(pt);
+        }
+    }
+    if (cleaned.size() > 1 && std::hypot(cleaned.first().x() - cleaned.last().x(), cleaned.first().y() - cleaned.last().y()) < 1e-3) {
+        cleaned.removeLast();
+    }
+    return cleaned;
+}
+
+} // namespace
+
 void computePresetHolePercent(
     const BoardShapeConfig& cfg,
     const QSize& refSize,
@@ -133,12 +568,16 @@ void computePresetHolePercent(
     const double cornerR = (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide;
     const double holeR = (qBound(2, cfg.holeDiameterPct, 25) / 200.0) * shortSide;
     const double ringW = cfg.holeMetalRing ? ((qBound(1, cfg.holeRingWidthPct, 10) / 100.0) * shortSide) : 0.0;
+    const int maxSlotPct = computeMaxSlotLengthPct(cfg, refSize);
+    const double slotHalf = (cfg.holeShape == BoardShapeConfig::Slot)
+        ? qMax(0.0, (qBound(6, cfg.holeSlotLengthPct, maxSlotPct) / 200.0) * shortSide - holeR)
+        : 0.0;
 
-    // 保证孔及包边环距离外板边留出安全实体壁厚
+    // 保证孔/开槽及包边环距离外板边留出安全实体壁厚
     const double edgeWall = holeR + ringW + 0.035 * shortSide;
     const double margin = qBound(holeR + 2.0, edgeWall, shortSide * 0.44);
-    // 四角预设额外考虑圆角弧度，确保孔与圆角同心贴合且绝不破边
     const double cornerDist = qBound(margin, 0.2929 * cornerR + 0.78 * edgeWall, shortSide * 0.44);
+    const double cornerDistX = qBound(cornerDist, cornerDist + slotHalf, w * 0.45);
 
     double cx = w * 0.5;
     double cy = margin;
@@ -147,9 +586,9 @@ void computePresetHolePercent(
     case BoardShapeConfig::TopCenter:
         cx = w * 0.5; cy = margin; break;
     case BoardShapeConfig::TopLeft:
-        cx = cornerDist; cy = cornerDist; break;
+        cx = cornerDistX; cy = cornerDist; break;
     case BoardShapeConfig::TopRight:
-        cx = w - cornerDist; cy = cornerDist; break;
+        cx = w - cornerDistX; cy = cornerDist; break;
     case BoardShapeConfig::LeftCenter:
         cx = margin; cy = h * 0.5; break;
     case BoardShapeConfig::RightCenter:
@@ -157,9 +596,9 @@ void computePresetHolePercent(
     case BoardShapeConfig::BottomCenter:
         cx = w * 0.5; cy = h - margin; break;
     case BoardShapeConfig::BottomLeft:
-        cx = cornerDist; cy = h - cornerDist; break;
+        cx = cornerDistX; cy = h - cornerDist; break;
     case BoardShapeConfig::BottomRight:
-        cx = w - cornerDist; cy = h - cornerDist; break;
+        cx = w - cornerDistX; cy = h - cornerDist; break;
     default:
         outXPct = qBound(0, cfg.holePosXPct, 100);
         outYPct = qBound(0, cfg.holePosYPct, 100);
@@ -172,57 +611,322 @@ void computePresetHolePercent(
 
 PixelGeometry resolvePixelGeometry(
     const BoardShapeConfig& cfg,
-    const QSize& size,
+    const QSize& artSize,
     bool mirrorX)
 {
     PixelGeometry g;
-    g.width = size.width();
-    g.height = size.height();
-    if (g.width <= 0 || g.height <= 0) return g;
+    g.artWidth = artSize.width();
+    g.artHeight = artSize.height();
+    g.width = g.artWidth;
+    g.height = g.artHeight;
+    if (g.artWidth <= 0 || g.artHeight <= 0) return g;
 
-    const double w = double(g.width);
-    const double h = double(g.height);
+    const double w = double(g.artWidth);
+    const double h = double(g.artHeight);
     const double shortSide = qMin(w, h);
     g.cornerRadius = (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide;
     g.holeEnabled = cfg.holeEnabled;
+    g.holeShape = cfg.holeShape;
+    g.holeExternalTab = cfg.holeEnabled && cfg.holeExternalTab;
 
-    if (g.holeEnabled) {
-        g.holeRadius = qMax(1.5, (qBound(2, cfg.holeDiameterPct, 25) / 200.0) * shortSide);
-        g.metalRing = cfg.holeMetalRing;
-        const double ringW = g.metalRing ? qMax(1.0, (qBound(1, cfg.holeRingWidthPct, 10) / 100.0) * shortSide) : 0.0;
-        g.ringOuterRadius = g.holeRadius + ringW;
+    if (!g.holeEnabled) return g;
 
+    g.holeRadius = qMax(1.5, (qBound(2, cfg.holeDiameterPct, 25) / 200.0) * shortSide);
+    g.metalRing = cfg.holeMetalRing;
+    const double ringW = g.metalRing ? qMax(1.0, (qBound(1, cfg.holeRingWidthPct, 10) / 100.0) * shortSide) : 0.0;
+    g.ringOuterRadius = g.holeRadius + ringW;
+    const int maxSlotPct = computeMaxSlotLengthPct(cfg, artSize);
+    g.slotHalfSpan = (g.holeShape == BoardShapeConfig::Slot)
+        ? qMax(0.0, (qBound(6, cfg.holeSlotLengthPct, maxSlotPct) / 200.0) * shortSide - g.holeRadius)
+        : 0.0;
+
+    const AttachEdge edge = resolveAttachEdge(cfg);
+    g.slotVertical = g.holeExternalTab
+        ? (edge == EdgeLeft || edge == EdgeRight)
+        : (cfg.holePreset == BoardShapeConfig::LeftCenter || cfg.holePreset == BoardShapeConfig::RightCenter);
+
+    if (!g.holeExternalTab) {
         double xNorm = qBound(0, cfg.holePosXPct, 100) / 100.0;
         const double yNorm = qBound(0, cfg.holePosYPct, 100) / 100.0;
         if (mirrorX) xNorm = 1.0 - xNorm;
 
-        const double pad = qMin(g.holeRadius + 1.0, shortSide * 0.48);
-        double cx = qBound(pad, xNorm * w, w - pad);
-        double cy = qBound(pad, yNorm * h, h - pad);
+        const double padX = qMin((g.slotVertical ? g.holeRadius : (g.holeRadius + g.slotHalfSpan)) + 1.0, w * 0.48);
+        const double padY = qMin((g.slotVertical ? (g.holeRadius + g.slotHalfSpan) : g.holeRadius) + 1.0, h * 0.48);
+        double cx = qBound(padX, xNorm * w, w - padX);
+        double cy = qBound(padY, yNorm * h, h - padY);
 
-        // 若自定义位置靠近大圆角导致开孔突破弧边，则沿板中心方向安全内缩（与 3D 几何保持 1:1 一致）
-        const double minWall = g.holeRadius + qMax(1.0, shortSide * 0.004);
-        auto safeMargin = [&](double px, double py) {
-            return -roundedRectSdf(px, py, w, h, g.cornerRadius);
-        };
-        if (safeMargin(cx, cy) < minWall) {
-            const double hx = w * 0.5;
-            const double hy = h * 0.5;
-            const double vx = cx - hx;
-            const double vy = cy - hy;
-            double lo = 0.0, hi = 1.0;
-            for (int it = 0; it < 18; ++it) {
-                const double mid = 0.5 * (lo + hi);
-                if (safeMargin(hx + vx * mid, hy + vy * mid) >= minWall) lo = mid;
-                else hi = mid;
+        if (!cfg.hasCustomOutline()) {
+            const double minWall = g.holeRadius + qMax(1.0, shortSide * 0.004);
+            const double sxOff = g.slotVertical ? 0.0 : g.slotHalfSpan;
+            const double syOff = g.slotVertical ? g.slotHalfSpan : 0.0;
+            auto safeMargin = [&](double px, double py) {
+                const double m1 = -roundedRectSdf(px - sxOff, py - syOff, w, h, g.cornerRadius);
+                const double m2 = -roundedRectSdf(px + sxOff, py + syOff, w, h, g.cornerRadius);
+                return qMin(m1, m2);
+            };
+            if (safeMargin(cx, cy) < minWall) {
+                const double hx = w * 0.5;
+                const double hy = h * 0.5;
+                const double vx = cx - hx;
+                const double vy = cy - hy;
+                double lo = 0.0, hi = 1.0;
+                for (int it = 0; it < 18; ++it) {
+                    const double mid = 0.5 * (lo + hi);
+                    if (safeMargin(hx + vx * mid, hy + vy * mid) >= minWall) lo = mid;
+                    else hi = mid;
+                }
+                cx = hx + vx * lo;
+                cy = hy + vy * lo;
             }
-            cx = hx + vx * lo;
-            cy = hy + vy * lo;
         }
         g.holeCenter = QPointF(cx, cy);
+        return g;
     }
 
+    // --- 外置挂耳模式（先在正面坐标系计算位置与扩边，再按 mirrorX 映射） ---
+    const double outerMargin = qMax((g.metalRing ? ringW : 0.0) + qMax(2.0, 0.025 * shortSide), g.holeRadius * 0.55);
+    g.tabOuterRadius = g.holeRadius + outerMargin;
+    const double protrude = g.holeRadius + (g.metalRing ? ringW * 0.65 : 0.0) + qMax(2.0, 0.015 * shortSide);
+    const double stemDepth = qMax(g.tabOuterRadius * 1.15, 0.06 * shortSide);
+    const double halfExtX = g.slotVertical ? g.tabOuterRadius : (g.slotHalfSpan + g.tabOuterRadius);
+    const double halfExtY = g.slotVertical ? (g.slotHalfSpan + g.tabOuterRadius) : g.tabOuterRadius;
+
+    // 限制半跨，确保外置挂耳宽度不超过主板对应边长（与 computeMaxSlotLengthPct 保持 1:1 一致，绝不越界露出方形肩翼）
+    const double endPad = qMax(4.0, 0.03 * shortSide);
+    if (!g.slotVertical) {
+        const double maxTotal = qMax(2.0 * g.tabOuterRadius, w - 2.0 * endPad);
+        const double minReasonable = qMin(maxTotal, 2.0 * g.tabOuterRadius + 2.0 * g.holeRadius + qMax(0.06 * shortSide, 4.0));
+        const double maxFlat = !cfg.hasCustomOutline()
+            ? qMax(w - 2.0 * g.cornerRadius, minReasonable)
+            : maxTotal;
+        g.slotHalfSpan = qMin(g.slotHalfSpan, qMax(0.0, maxFlat * 0.5 - g.tabOuterRadius));
+    } else {
+        const double maxTotal = qMax(2.0 * g.tabOuterRadius, h - 2.0 * endPad);
+        const double minReasonable = qMin(maxTotal, 2.0 * g.tabOuterRadius + 2.0 * g.holeRadius + qMax(0.06 * shortSide, 4.0));
+        const double maxFlat = !cfg.hasCustomOutline()
+            ? qMax(h - 2.0 * g.cornerRadius, minReasonable)
+            : maxTotal;
+        g.slotHalfSpan = qMin(g.slotHalfSpan, qMax(0.0, maxFlat * 0.5 - g.tabOuterRadius));
+    }
+
+    const QPolygonF frontMain = cfg.hasCustomOutline()
+        ? buildMainOutlinePolygonInCanvas(cfg, w, h, 0.0, 0.0, false)
+        : QPolygonF();
+
+    double frontCx = w * 0.5;
+    double frontCy = h * 0.5;
+    double frontStemX = frontCx;
+    double frontStemY = frontCy;
+
+    const double minSpanX = qMin(w * 0.5, g.slotHalfSpan + g.tabOuterRadius);
+    const double minSpanY = qMin(h * 0.5, g.slotHalfSpan + g.tabOuterRadius);
+    const double safeFlatLeft = (!cfg.hasCustomOutline() && (w - 2.0 * g.cornerRadius) >= 2.0 * minSpanX)
+        ? (g.cornerRadius + minSpanX)
+        : minSpanX;
+    const double safeFlatRight = (!cfg.hasCustomOutline() && (w - 2.0 * g.cornerRadius) >= 2.0 * minSpanX)
+        ? (w - g.cornerRadius - minSpanX)
+        : qMax(minSpanX, w - minSpanX);
+    const double cornerOff = qBound(safeFlatLeft, g.cornerRadius * 0.5 + g.tabOuterRadius + 0.04 * shortSide, safeFlatRight);
+
+    auto roundedTopContactY = [&](double x) -> double {
+        const double r = qBound(0.0, g.cornerRadius, qMin(w, h) * 0.5);
+        if (r <= 0.25) return 0.0;
+        if (x < r) {
+            const double dx = r - x;
+            return r - std::sqrt(qMax(0.0, r * r - dx * dx));
+        }
+        if (x > w - r) {
+            const double dx = x - (w - r);
+            return r - std::sqrt(qMax(0.0, r * r - dx * dx));
+        }
+        return 0.0;
+    };
+    auto roundedLeftContactX = [&](double y) -> double {
+        const double r = qBound(0.0, g.cornerRadius, qMin(w, h) * 0.5);
+        if (r <= 0.25) return 0.0;
+        if (y < r) {
+            const double dy = r - y;
+            return r - std::sqrt(qMax(0.0, r * r - dy * dy));
+        }
+        if (y > h - r) {
+            const double dy = y - (h - r);
+            return r - std::sqrt(qMax(0.0, r * r - dy * dy));
+        }
+        return 0.0;
+    };
+
+    if (edge == EdgeTop || edge == EdgeBottom) {
+        if (cfg.holePreset == BoardShapeConfig::TopLeft || cfg.holePreset == BoardShapeConfig::BottomLeft) {
+            frontCx = cornerOff;
+        } else if (cfg.holePreset == BoardShapeConfig::TopRight || cfg.holePreset == BoardShapeConfig::BottomRight) {
+            frontCx = w - cornerOff;
+        } else if (cfg.holePreset == BoardShapeConfig::Custom) {
+            frontCx = qBound(safeFlatLeft, (qBound(0, cfg.holePosXPct, 100) / 100.0) * w, safeFlatRight);
+        } else {
+            frontCx = w * 0.5;
+        }
+        frontStemX = frontCx;
+
+        double contactY = (edge == EdgeTop) ? roundedTopContactY(frontCx) : (h - roundedTopContactY(frontCx));
+        frontStemY = (edge == EdgeTop) ? qMin(h * 0.5, contactY + stemDepth) : qMax(h * 0.5, contactY - stemDepth);
+        if (cfg.hasCustomOutline() && !frontMain.isEmpty()) {
+            double cY = contactY, sY = frontStemY;
+            if (intersectPolyVertical(frontMain, frontCx, edge == EdgeTop, cY, sY, stemDepth)) {
+                contactY = cY;
+                frontStemY = sY;
+            }
+        }
+        frontCy = (edge == EdgeTop) ? (contactY - protrude) : (contactY + protrude);
+    } else {
+        if (cfg.holePreset == BoardShapeConfig::Custom) {
+            frontCy = qBound(minSpanY, (qBound(0, cfg.holePosYPct, 100) / 100.0) * h, qMax(minSpanY, h - minSpanY));
+        } else {
+            frontCy = h * 0.5;
+        }
+        frontStemY = frontCy;
+
+        double contactX = (edge == EdgeLeft) ? roundedLeftContactX(frontCy) : (w - roundedLeftContactX(frontCy));
+        frontStemX = (edge == EdgeLeft) ? qMin(w * 0.5, contactX + stemDepth) : qMax(w * 0.5, contactX - stemDepth);
+        if (cfg.hasCustomOutline() && !frontMain.isEmpty()) {
+            double cX = contactX, sX = frontStemX;
+            if (intersectPolyHorizontal(frontMain, frontCy, edge == EdgeLeft, cX, sX, stemDepth)) {
+                contactX = cX;
+                frontStemX = sX;
+            }
+        }
+        frontCx = (edge == EdgeLeft) ? (contactX - protrude) : (contactX + protrude);
+    }
+
+    const double minTabX = frontCx - halfExtX - 3.0;
+    const double maxTabX = frontCx + halfExtX + 3.0;
+    const double minTabY = frontCy - halfExtY - 3.0;
+    const double maxTabY = frontCy + halfExtY + 3.0;
+
+    const int fPadL = qMax(0, int(std::ceil(-minTabX)));
+    const int fPadT = qMax(0, int(std::ceil(-minTabY)));
+    const int fPadR = qMax(0, int(std::ceil(maxTabX - w)));
+    const int fPadB = qMax(0, int(std::ceil(maxTabY - h)));
+
+    g.padTop = fPadT;
+    g.padBottom = fPadB;
+    g.padLeft = mirrorX ? fPadR : fPadL;
+    g.padRight = mirrorX ? fPadL : fPadR;
+    g.width = g.artWidth + g.padLeft + g.padRight;
+    g.height = g.artHeight + g.padTop + g.padBottom;
+
+    const double cx = (mirrorX ? (w - frontCx) : frontCx) + double(g.padLeft);
+    const double cy = frontCy + double(g.padTop);
+    const double sx = (mirrorX ? (w - frontStemX) : frontStemX) + double(g.padLeft);
+    const double sy = frontStemY + double(g.padTop);
+    g.holeCenter = QPointF(cx, cy);
+    g.tabStemAnchor = QPointF(sx, sy);
     return g;
+}
+
+QPolygonF buildUnifiedOutlinePolygon(
+    const BoardShapeConfig& cfg,
+    const QSize& artSize,
+    bool mirrorX)
+{
+    if (!artSize.isValid() || artSize.isEmpty()) return QPolygonF();
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, mirrorX);
+    const QPolygonF mainPoly = buildMainOutlinePolygonInCanvas(
+        cfg, double(g.artWidth), double(g.artHeight), double(g.padLeft), double(g.padTop), mirrorX);
+
+    if (!g.holeExternalTab) return mainPoly;
+
+    QPainterPath mainPath;
+    mainPath.setFillRule(Qt::WindingFill);
+    mainPath.addPolygon(mainPoly);
+    mainPath.closeSubpath();
+
+    QPainterPath tabPath;
+    tabPath.setFillRule(Qt::WindingFill);
+    tabPath.addPolygon(buildExternalTabPolygon(g, cfg, 12));
+    tabPath.closeSubpath();
+
+    const QPainterPath unified = mainPath.united(tabPath);
+    const QList<QPolygonF> polys = unified.toSubpathPolygons();
+    QPolygonF best;
+    double bestScore = -1.0;
+    for (const QPolygonF& p : polys) {
+        const QRectF br = p.boundingRect();
+        const double score = br.width() * br.height() + double(p.size());
+        if (score > bestScore && p.size() >= 3) {
+            bestScore = score;
+            best = p;
+        }
+    }
+    if (best.isEmpty()) best = mainPoly;
+
+    QPolygonF cleaned;
+    cleaned.reserve(best.size());
+    for (const QPointF& pt : best) {
+        if (cleaned.isEmpty() || std::hypot(pt.x() - cleaned.last().x(), pt.y() - cleaned.last().y()) > 1e-3) {
+            cleaned.append(pt);
+        }
+    }
+    if (cleaned.size() > 1 && std::hypot(cleaned.first().x() - cleaned.last().x(), cleaned.first().y() - cleaned.last().y()) < 1e-3) {
+        cleaned.removeLast();
+    }
+    return cleaned;
+}
+
+QPolygonF buildHolePolygon(
+    const PixelGeometry& g,
+    int segs)
+{
+    QPolygonF poly;
+    if (!g.holeEnabled || g.holeRadius <= 0.0) return poly;
+    const double cx = g.holeCenter.x();
+    const double cy = g.holeCenter.y();
+    const double r = g.holeRadius;
+    const double hs = g.slotHalfSpan;
+    if (hs <= 1e-4) {
+        poly.reserve(segs);
+        for (int k = 0; k < segs; ++k) {
+            const double a = 2.0 * M_PI * double(k) / double(segs);
+            poly.append(QPointF(cx + r * std::cos(a), cy + r * std::sin(a)));
+        }
+        return poly;
+    }
+
+    const int halfSegs = qMax(8, segs / 2);
+    poly.reserve(halfSegs * 2 + 2);
+    if (!g.slotVertical) {
+        const double lx = cx - hs;
+        const double rx = cx + hs;
+        for (int k = 0; k <= halfSegs; ++k) {
+            const double a = -0.5 * M_PI + M_PI * (double(k) / double(halfSegs));
+            poly.append(QPointF(rx + r * std::cos(a), cy + r * std::sin(a)));
+        }
+        for (int k = 0; k <= halfSegs; ++k) {
+            const double a = 0.5 * M_PI + M_PI * (double(k) / double(halfSegs));
+            poly.append(QPointF(lx + r * std::cos(a), cy + r * std::sin(a)));
+        }
+    } else {
+        const double ty = cy - hs;
+        const double by = cy + hs;
+        for (int k = 0; k <= halfSegs; ++k) {
+            const double a = 0.0 + M_PI * (double(k) / double(halfSegs));
+            poly.append(QPointF(cx + r * std::cos(a), by + r * std::sin(a)));
+        }
+        for (int k = 0; k <= halfSegs; ++k) {
+            const double a = M_PI + M_PI * (double(k) / double(halfSegs));
+            poly.append(QPointF(cx + r * std::cos(a), ty + r * std::sin(a)));
+        }
+    }
+    QPolygonF cleaned;
+    cleaned.reserve(poly.size());
+    for (const QPointF& pt : poly) {
+        if (cleaned.isEmpty() || std::hypot(pt.x() - cleaned.last().x(), pt.y() - cleaned.last().y()) > 1e-3) {
+            cleaned.append(pt);
+        }
+    }
+    if (cleaned.size() > 1 && std::hypot(cleaned.first().x() - cleaned.last().x(), cleaned.first().y() - cleaned.last().y()) < 1e-3) {
+        cleaned.removeLast();
+    }
+    return cleaned;
 }
 
 void applyToRenderedLayers(
@@ -235,14 +939,36 @@ void applyToRenderedLayers(
     QImage& imgMask,
     QImage& imgSilk,
     QImage& imgBottom,
-    QImage& imgComp)
+    QImage& imgComp,
+    const QColor& tabFillColor)
 {
     if (!cfg.isActive() || imgComp.isNull()) return;
-    const int w = imgComp.width();
-    const int h = imgComp.height();
+    const QSize artSize = imgComp.size();
+    if (artSize.isEmpty()) return;
+
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, mirrorX);
+    const int w = g.width;
+    const int h = g.height;
     if (w <= 0 || h <= 0) return;
 
-    const PixelGeometry g = resolvePixelGeometry(cfg, QSize(w, h), mirrorX);
+    const QRgb metalRgb = metalColor.rgb();
+    const QRgb bgRgb = bgColor.rgb();
+    const QRgb tabRgb = tabFillColor.isValid() ? tabFillColor.rgb() : bgRgb;
+    const QRgb silkEmpty = colorSilk ? 0x00000000u : 0xFF000000u;
+
+    if (g.holeExternalTab) {
+        auto padIfValid = [&](QImage& img, QRgb fill, QImage::Format fmt) {
+            if (!img.isNull() && img.size() == artSize) {
+                img = padImageWithMargins(img, g.padLeft, g.padTop, g.padRight, g.padBottom, fill, fmt);
+            }
+        };
+        padIfValid(imgCopper, 0xFF000000u, QImage::Format_RGB32);
+        padIfValid(imgMask,   0xFF000000u, QImage::Format_RGB32);
+        padIfValid(imgSilk,   silkEmpty,   colorSilk ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+        padIfValid(imgBottom, 0xFF000000u, QImage::Format_RGB32);
+        imgComp = padImageWithMargins(imgComp, g.padLeft, g.padTop, g.padRight, g.padBottom, tabRgb, QImage::Format_RGB32);
+    }
+
     const bool hasCopper = !imgCopper.isNull() && imgCopper.width() == w && imgCopper.height() == h;
     const bool hasMask   = !imgMask.isNull()   && imgMask.width() == w   && imgMask.height() == h;
     const bool hasBottom = !imgBottom.isNull() && imgBottom.width() == w && imgBottom.height() == h;
@@ -253,28 +979,25 @@ void applyToRenderedLayers(
     }
     const bool hasSilk = !imgSilk.isNull() && imgSilk.width() == w && imgSilk.height() == h;
 
-    const QRgb metalRgb = metalColor.rgb();
-    const QRgb bgRgb = bgColor.rgb();
-    const QRgb silkEmpty = colorSilk ? 0x00000000u : 0xFF000000u;
-
-    const double hcx = g.holeCenter.x();
-    const double hcy = g.holeCenter.y();
-    const double holeR2 = g.holeRadius * g.holeRadius;
-    const double ringR2 = g.ringOuterRadius * g.ringOuterRadius;
-    const bool useCustomPoly = cfg.hasCustomOutline();
-    const bool checkCorners = !useCustomPoly && (g.cornerRadius > 0.25);
+    const bool useUnifiedPoly = cfg.hasCustomOutline() || g.holeExternalTab;
+    const bool checkCorners = !useUnifiedPoly && (g.cornerRadius > 0.25);
 
     QImage insideMask;
-    if (useCustomPoly) {
+    if (useUnifiedPoly) {
         insideMask = QImage(w, h, QImage::Format_Grayscale8);
         insideMask.fill(0);
         QPainter mp(&insideMask);
         mp.setRenderHint(QPainter::Antialiasing, false);
         mp.setPen(Qt::NoPen);
         mp.setBrush(Qt::white);
-        mp.drawPath(buildOutlinePath(cfg, QSize(w, h), mirrorX));
+        mp.drawPath(buildOutlinePath(cfg, artSize, mirrorX));
         mp.end();
     }
+
+    const double hcx = g.holeCenter.x();
+    const double hcy = g.holeCenter.y();
+    const double halfSpanX = g.slotVertical ? 0.0 : g.slotHalfSpan;
+    const double halfSpanY = g.slotVertical ? g.slotHalfSpan : 0.0;
 
     for (int y = 0; y < h; ++y) {
         QRgb *lineC = hasCopper ? reinterpret_cast<QRgb*>(imgCopper.scanLine(y)) : nullptr;
@@ -282,19 +1005,17 @@ void applyToRenderedLayers(
         QRgb *lineS = hasSilk   ? reinterpret_cast<QRgb*>(imgSilk.scanLine(y))   : nullptr;
         QRgb *lineB = hasBottom ? reinterpret_cast<QRgb*>(imgBottom.scanLine(y)) : nullptr;
         QRgb *lineP = reinterpret_cast<QRgb*>(imgComp.scanLine(y));
-        const uchar *maskRow = useCustomPoly ? insideMask.constScanLine(y) : nullptr;
+        const uchar *maskRow = useUnifiedPoly ? insideMask.constScanLine(y) : nullptr;
 
         const double py = double(y) + 0.5;
-        const double dyHole = py - hcy;
-        const double dyHole2 = dyHole * dyHole;
         const bool yNearCorner = checkCorners && (py < g.cornerRadius + 1.0 || py > double(h) - g.cornerRadius - 1.0);
-        const bool yNearHole = g.holeEnabled && (std::abs(dyHole) <= g.ringOuterRadius + 1.0);
-        if (!useCustomPoly && !yNearCorner && !yNearHole) continue;
+        const bool yNearHole = g.holeEnabled && (std::abs(py - hcy) <= g.ringOuterRadius + halfSpanY + 1.5);
+        if (!useUnifiedPoly && !yNearCorner && !yNearHole) continue;
 
         for (int x = 0; x < w; ++x) {
             const double px = double(x) + 0.5;
 
-            if (useCustomPoly) {
+            if (useUnifiedPoly) {
                 if (maskRow[x] < 128) {
                     if (lineC) lineC[x] = 0xFF000000u;
                     if (lineM) lineM[x] = 0xFF000000u;
@@ -315,17 +1036,16 @@ void applyToRenderedLayers(
                 }
             }
 
-            if (yNearHole) {
-                const double dx = px - hcx;
-                const double d2 = dx * dx + dyHole2;
-                if (d2 < holeR2) {
-                    // 孔内完全贯通：无铜、阻焊开窗（不盖油）、无丝印、底透光开窗
+            if (yNearHole && (std::abs(px - hcx) <= g.ringOuterRadius + halfSpanX + 1.5)) {
+                const double d = holeCenterDist(g, px, py);
+                if (d < g.holeRadius) {
+                    // 孔/槽内完全贯通：无铜、阻焊开窗（不盖油）、无丝印、底透光开窗
                     if (lineC) lineC[x] = 0xFF000000u;
                     if (lineM) lineM[x] = 0xFFFFFFFFu;
                     if (lineS) lineS[x] = silkEmpty;
                     if (lineB) lineB[x] = 0xFFFFFFFFu;
                     lineP[x] = bgRgb;
-                } else if (g.metalRing && d2 <= ringR2) {
+                } else if (g.metalRing && d <= g.ringOuterRadius) {
                     // PTH 金属包边环：铺铜 + 阻焊开窗露金属 + 清除环上丝印
                     if (lineC) lineC[x] = 0xFFFFFFFFu;
                     if (lineM) lineM[x] = 0xFFFFFFFFu;
@@ -341,48 +1061,58 @@ void applyToBacklitBackComposite(
     const BoardShapeConfig& cfg,
     const QColor& metalColor,
     const QColor& bgColor,
-    QImage& backComposite)
+    QImage& backComposite,
+    const QSize& rawArtSize,
+    const QColor& tabFillColor)
 {
     if (!cfg.isActive() || backComposite.isNull()) return;
-    const int w = backComposite.width();
-    const int h = backComposite.height();
+    const QSize artSize = (rawArtSize.isValid() && !rawArtSize.isEmpty()) ? rawArtSize : backComposite.size();
     // 透光背面图本身已水平镜像，因此孔位同步水平镜像
-    const PixelGeometry g = resolvePixelGeometry(cfg, QSize(w, h), true);
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, true);
+    const int w = g.width;
+    const int h = g.height;
+    if (w <= 0 || h <= 0) return;
 
     const QRgb metalRgb = metalColor.rgb();
     const QRgb bgRgb = bgColor.rgb();
-    const double hcx = g.holeCenter.x();
-    const double hcy = g.holeCenter.y();
-    const double holeR2 = g.holeRadius * g.holeRadius;
-    const double ringR2 = g.ringOuterRadius * g.ringOuterRadius;
-    const bool useCustomPoly = cfg.hasCustomOutline();
-    const bool checkCorners = !useCustomPoly && (g.cornerRadius > 0.25);
+    const QRgb tabRgb = tabFillColor.isValid() ? tabFillColor.rgb() : bgRgb;
+
+    if (g.holeExternalTab && backComposite.size() == artSize) {
+        backComposite = padImageWithMargins(backComposite, g.padLeft, g.padTop, g.padRight, g.padBottom, tabRgb, QImage::Format_RGB32);
+    }
+    if (backComposite.width() != w || backComposite.height() != h) return;
+
+    const bool useUnifiedPoly = cfg.hasCustomOutline() || g.holeExternalTab;
+    const bool checkCorners = !useUnifiedPoly && (g.cornerRadius > 0.25);
 
     QImage insideMask;
-    if (useCustomPoly) {
+    if (useUnifiedPoly) {
         insideMask = QImage(w, h, QImage::Format_Grayscale8);
         insideMask.fill(0);
         QPainter mp(&insideMask);
         mp.setRenderHint(QPainter::Antialiasing, false);
         mp.setPen(Qt::NoPen);
         mp.setBrush(Qt::white);
-        mp.drawPath(buildOutlinePath(cfg, QSize(w, h), true));
+        mp.drawPath(buildOutlinePath(cfg, artSize, true));
         mp.end();
     }
 
+    const double hcx = g.holeCenter.x();
+    const double hcy = g.holeCenter.y();
+    const double halfSpanX = g.slotVertical ? 0.0 : g.slotHalfSpan;
+    const double halfSpanY = g.slotVertical ? g.slotHalfSpan : 0.0;
+
     for (int y = 0; y < h; ++y) {
         QRgb *line = reinterpret_cast<QRgb*>(backComposite.scanLine(y));
-        const uchar *maskRow = useCustomPoly ? insideMask.constScanLine(y) : nullptr;
+        const uchar *maskRow = useUnifiedPoly ? insideMask.constScanLine(y) : nullptr;
         const double py = double(y) + 0.5;
-        const double dy = py - hcy;
-        const double dy2 = dy * dy;
         const bool yNearCorner = checkCorners && (py < g.cornerRadius + 1.0 || py > double(h) - g.cornerRadius - 1.0);
-        const bool yNearHole = g.holeEnabled && (std::abs(dy) <= g.ringOuterRadius + 1.0);
-        if (!useCustomPoly && !yNearCorner && !yNearHole) continue;
+        const bool yNearHole = g.holeEnabled && (std::abs(py - hcy) <= g.ringOuterRadius + halfSpanY + 1.5);
+        if (!useUnifiedPoly && !yNearCorner && !yNearHole) continue;
 
         for (int x = 0; x < w; ++x) {
             const double px = double(x) + 0.5;
-            if (useCustomPoly) {
+            if (useUnifiedPoly) {
                 if (maskRow[x] < 128) {
                     line[x] = bgRgb;
                     continue;
@@ -393,12 +1123,11 @@ void applyToBacklitBackComposite(
                     continue;
                 }
             }
-            if (yNearHole) {
-                const double dx = px - hcx;
-                const double d2 = dx * dx + dy2;
-                if (d2 < holeR2) {
+            if (yNearHole && (std::abs(px - hcx) <= g.ringOuterRadius + halfSpanX + 1.5)) {
+                const double d = holeCenterDist(g, px, py);
+                if (d < g.holeRadius) {
                     line[x] = bgRgb;
-                } else if (g.metalRing && d2 <= ringR2) {
+                } else if (g.metalRing && d <= g.ringOuterRadius) {
                     line[x] = metalRgb;
                 }
             }
@@ -410,33 +1139,43 @@ void stamp3DMetalRing(
     const BoardShapeConfig& cfg,
     bool mirrorX,
     const QColor& metalColor,
-    QImage& imgComp3D)
+    QImage& imgComp3D,
+    const QSize& rawArtSize,
+    const QColor& tabFillColor)
 {
-    if (!cfg.holeEnabled || !cfg.holeMetalRing || imgComp3D.isNull()) return;
+    if (!cfg.holeEnabled || imgComp3D.isNull()) return;
+    if (!cfg.holeMetalRing && !cfg.holeExternalTab) return;
+
+    const QSize artSize = (rawArtSize.isValid() && !rawArtSize.isEmpty()) ? rawArtSize : imgComp3D.size();
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, mirrorX);
+    if (!g.holeEnabled) return;
+
+    if (g.holeExternalTab && imgComp3D.size() == artSize) {
+        const QRgb fillRgb = tabFillColor.isValid() ? tabFillColor.rgb() : QColor(40, 40, 44).rgb();
+        imgComp3D = padImageWithMargins(imgComp3D, g.padLeft, g.padTop, g.padRight, g.padBottom, fillRgb, QImage::Format_RGB32);
+    }
+
+    if (!g.metalRing) return;
     const int w = imgComp3D.width();
     const int h = imgComp3D.height();
     if (w <= 0 || h <= 0) return;
 
-    const PixelGeometry g = resolvePixelGeometry(cfg, QSize(w, h), mirrorX);
-    if (!g.holeEnabled || !g.metalRing) return;
-
     const QRgb metalRgb = metalColor.rgb();
     const double hcx = g.holeCenter.x();
     const double hcy = g.holeCenter.y();
-    const double ringR2 = g.ringOuterRadius * g.ringOuterRadius;
-    const int minY = qMax(0, int(std::floor(hcy - g.ringOuterRadius - 1.0)));
-    const int maxY = qMin(h - 1, int(std::ceil(hcy + g.ringOuterRadius + 1.0)));
-    const int minX = qMax(0, int(std::floor(hcx - g.ringOuterRadius - 1.0)));
-    const int maxX = qMin(w - 1, int(std::ceil(hcx + g.ringOuterRadius + 1.0)));
+    const double halfSpanX = g.slotVertical ? 0.0 : g.slotHalfSpan;
+    const double halfSpanY = g.slotVertical ? g.slotHalfSpan : 0.0;
+    const int minY = qMax(0, int(std::floor(hcy - g.ringOuterRadius - halfSpanY - 1.0)));
+    const int maxY = qMin(h - 1, int(std::ceil(hcy + g.ringOuterRadius + halfSpanY + 1.0)));
+    const int minX = qMax(0, int(std::floor(hcx - g.ringOuterRadius - halfSpanX - 1.0)));
+    const int maxX = qMin(w - 1, int(std::ceil(hcx + g.ringOuterRadius + halfSpanX + 1.0)));
 
     for (int y = minY; y <= maxY; ++y) {
         QRgb *line = reinterpret_cast<QRgb*>(imgComp3D.scanLine(y));
-        const double dy = (double(y) + 0.5) - hcy;
-        const double dy2 = dy * dy;
+        const double py = double(y) + 0.5;
         for (int x = minX; x <= maxX; ++x) {
-            const double dx = (double(x) + 0.5) - hcx;
-            // 金属包边环与孔内（3D 几何已真实镂空）统一填金属色，保证孔沿线性插值绝不产生深色杂边
-            if (dx * dx + dy2 <= ringR2) {
+            // 金属包边环与孔内（3D 几何已真实镂空）统一填金属色，保证孔/槽沿线性插值绝不产生深色杂边
+            if (holeCenterDist(g, double(x) + 0.5, py) <= g.ringOuterRadius) {
                 line[x] = metalRgb;
             }
         }
@@ -447,46 +1186,47 @@ void clipCompositeCutoutOnly(
     const BoardShapeConfig& cfg,
     bool mirrorX,
     const QColor& bgColor,
-    QImage& imgComp)
+    QImage& imgComp,
+    const QSize& rawArtSize)
 {
     if (!cfg.isActive() || imgComp.isNull()) return;
+    const QSize artSize = (rawArtSize.isValid() && !rawArtSize.isEmpty()) ? rawArtSize : imgComp.size();
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, mirrorX);
     const int w = imgComp.width();
     const int h = imgComp.height();
-    if (w <= 0 || h <= 0) return;
+    if (w != g.width || h != g.height || w <= 0 || h <= 0) return;
 
-    const PixelGeometry g = resolvePixelGeometry(cfg, QSize(w, h), mirrorX);
     const QRgb bgRgb = bgColor.rgb();
     const double hcx = g.holeCenter.x();
     const double hcy = g.holeCenter.y();
-    const double holeR2 = g.holeRadius * g.holeRadius;
-    const bool useCustomPoly = cfg.hasCustomOutline();
-    const bool checkCorners = !useCustomPoly && (g.cornerRadius > 0.25);
+    const double halfSpanX = g.slotVertical ? 0.0 : g.slotHalfSpan;
+    const double halfSpanY = g.slotVertical ? g.slotHalfSpan : 0.0;
+    const bool useUnifiedPoly = cfg.hasCustomOutline() || g.holeExternalTab;
+    const bool checkCorners = !useUnifiedPoly && (g.cornerRadius > 0.25);
 
     QImage insideMask;
-    if (useCustomPoly) {
+    if (useUnifiedPoly) {
         insideMask = QImage(w, h, QImage::Format_Grayscale8);
         insideMask.fill(0);
         QPainter mp(&insideMask);
         mp.setRenderHint(QPainter::Antialiasing, false);
         mp.setPen(Qt::NoPen);
         mp.setBrush(Qt::white);
-        mp.drawPath(buildOutlinePath(cfg, QSize(w, h), mirrorX));
+        mp.drawPath(buildOutlinePath(cfg, artSize, mirrorX));
         mp.end();
     }
 
     for (int y = 0; y < h; ++y) {
         QRgb *line = reinterpret_cast<QRgb*>(imgComp.scanLine(y));
-        const uchar *maskRow = useCustomPoly ? insideMask.constScanLine(y) : nullptr;
+        const uchar *maskRow = useUnifiedPoly ? insideMask.constScanLine(y) : nullptr;
         const double py = double(y) + 0.5;
-        const double dy = py - hcy;
-        const double dy2 = dy * dy;
         const bool yNearCorner = checkCorners && (py < g.cornerRadius + 1.0 || py > double(h) - g.cornerRadius - 1.0);
-        const bool yNearHole = g.holeEnabled && (std::abs(dy) <= g.holeRadius + 1.0);
-        if (!useCustomPoly && !yNearCorner && !yNearHole) continue;
+        const bool yNearHole = g.holeEnabled && (std::abs(py - hcy) <= g.holeRadius + halfSpanY + 1.5);
+        if (!useUnifiedPoly && !yNearCorner && !yNearHole) continue;
 
         for (int x = 0; x < w; ++x) {
             const double px = double(x) + 0.5;
-            if (useCustomPoly) {
+            if (useUnifiedPoly) {
                 if (maskRow[x] < 128) {
                     line[x] = bgRgb;
                     continue;
@@ -497,9 +1237,8 @@ void clipCompositeCutoutOnly(
                     continue;
                 }
             }
-            if (yNearHole) {
-                const double dx = px - hcx;
-                if (dx * dx + dy2 < holeR2) {
+            if (yNearHole && (std::abs(px - hcx) <= g.holeRadius + halfSpanX + 1.5)) {
+                if (holeCenterDist(g, px, py) < g.holeRadius) {
                     line[x] = bgRgb;
                 }
             }
@@ -509,41 +1248,53 @@ void clipCompositeCutoutOnly(
 
 QImage generateOutlineReferenceImage(
     const BoardShapeConfig& cfg,
-    const QSize& size)
+    const QSize& artSize)
 {
-    if (!size.isValid() || size.isEmpty()) return QImage();
-    const PixelGeometry g = resolvePixelGeometry(cfg, size, false);
+    if (!artSize.isValid() || artSize.isEmpty()) return QImage();
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, false);
+    const QSize totalSize(g.width, g.height);
 
-    QImage img(size, QImage::Format_ARGB32);
+    QImage img(totalSize, QImage::Format_ARGB32);
     img.fill(Qt::transparent);
 
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const qreal strokeW = qBound<qreal>(1.5, qMin(size.width(), size.height()) / 320.0, 5.0);
+    const qreal strokeW = qBound<qreal>(1.5, qMin(totalSize.width(), totalSize.height()) / 320.0, 5.0);
     const qreal inset = strokeW * 0.5;
-    const QRectF boardRect(inset, inset, size.width() - strokeW, size.height() - strokeW);
-    const qreal r = qBound<qreal>(0.0, g.cornerRadius - inset, qMin(boardRect.width(), boardRect.height()) * 0.5);
 
     // 边框线（品红，与嘉立创 EDA 边框层同色）
     p.setPen(QPen(QColor(235, 64, 210), strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);
-    if (cfg.hasCustomOutline()) {
-        p.drawPath(buildOutlinePath(cfg, size, false));
-    } else if (r > 0.5) {
-        p.drawRoundedRect(boardRect, r, r);
+    if (cfg.hasCustomOutline() || g.holeExternalTab) {
+        p.drawPath(buildOutlinePath(cfg, artSize, false));
     } else {
-        p.drawRect(boardRect);
+        const QRectF boardRect(inset, inset, totalSize.width() - strokeW, totalSize.height() - strokeW);
+        const qreal r = qBound<qreal>(0.0, g.cornerRadius - inset, qMin(boardRect.width(), boardRect.height()) * 0.5);
+        if (r > 0.5) p.drawRoundedRect(boardRect, r, r);
+        else p.drawRect(boardRect);
     }
 
-    // 钥匙链孔轮廓与十字准星
+    // 钥匙链孔 / 长条圆角开槽轮廓与十字准星
     if (g.holeEnabled) {
+        auto drawCapsule = [&](double rad) {
+            if (g.slotHalfSpan <= 1e-4) {
+                p.drawEllipse(g.holeCenter, rad, rad);
+            } else {
+                const double halfW = g.slotVertical ? rad : (g.slotHalfSpan + rad);
+                const double halfH = g.slotVertical ? (g.slotHalfSpan + rad) : rad;
+                p.drawRoundedRect(
+                    QRectF(g.holeCenter.x() - halfW, g.holeCenter.y() - halfH, halfW * 2.0, halfH * 2.0),
+                    rad, rad);
+            }
+        };
+
         p.setPen(QPen(QColor(235, 64, 210), strokeW));
-        p.drawEllipse(g.holeCenter, g.holeRadius, g.holeRadius);
+        drawCapsule(g.holeRadius);
 
         if (g.metalRing) {
             p.setPen(QPen(QColor(240, 200, 90), qMax<qreal>(1.0, strokeW * 0.75), Qt::DashLine));
-            p.drawEllipse(g.holeCenter, g.ringOuterRadius, g.ringOuterRadius);
+            drawCapsule(g.ringOuterRadius);
         }
 
         // 中心定位十字线
@@ -557,27 +1308,29 @@ QImage generateOutlineReferenceImage(
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(235, 64, 210));
     p.drawRect(QRectF(0, 0, 1, 1));
-    p.drawRect(QRectF(size.width() - 1, size.height() - 1, 1, 1));
+    p.drawRect(QRectF(totalSize.width() - 1, totalSize.height() - 1, 1, 1));
     p.end();
     return img;
 }
 
 bool exportOutlineDxf(
     const BoardShapeConfig& cfg,
-    const QSize& size,
+    const QSize& artSize,
     const QString& filePath,
     double longEdgeMm)
 {
-    if (!size.isValid() || size.isEmpty() || filePath.isEmpty() || longEdgeMm <= 0.0) return false;
+    if (!artSize.isValid() || artSize.isEmpty() || filePath.isEmpty() || longEdgeMm <= 0.0) return false;
 
-    const PixelGeometry g = resolvePixelGeometry(cfg, size, false);
-    const double maxDim = double(qMax(size.width(), size.height()));
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, false);
+    const double maxDim = double(qMax(g.artWidth, g.artHeight));
     const bool hasPhys = (cfg.physicalWidthMm > 0.5 && cfg.physicalHeightMm > 0.5);
-    const double W = hasPhys ? cfg.physicalWidthMm : (double(size.width()) * (longEdgeMm / maxDim));
-    const double H = hasPhys ? cfg.physicalHeightMm : (double(size.height()) * (longEdgeMm / maxDim));
-    const double scaleX = W / double(size.width());
-    const double scaleY = H / double(size.height());
+    const double artW = hasPhys ? cfg.physicalWidthMm : (double(g.artWidth) * (longEdgeMm / maxDim));
+    const double artH = hasPhys ? cfg.physicalHeightMm : (double(g.artHeight) * (longEdgeMm / maxDim));
+    const double scaleX = artW / double(g.artWidth);
+    const double scaleY = artH / double(g.artHeight);
     const double scale = 0.5 * (scaleX + scaleY);
+    const double W = double(g.width) * scaleX;
+    const double H = double(g.height) * scaleY;
     const double r = qBound(0.0, g.cornerRadius * scale, qMin(W, H) * 0.5);
 
     QSaveFile file(filePath);
@@ -621,12 +1374,13 @@ bool exportOutlineDxf(
 
     out << "0\nSECTION\n2\nENTITIES\n";
 
-    if (cfg.hasCustomOutline()) {
-        const int n = cfg.customOutlineNorm.size();
+    if (cfg.hasCustomOutline() || g.holeExternalTab) {
+        const QPolygonF unified = buildUnifiedOutlinePolygon(cfg, artSize, false);
+        const int n = unified.size();
         for (int i = 0; i < n; ++i) {
-            const QPointF& a = cfg.customOutlineNorm[i];
-            const QPointF& b = cfg.customOutlineNorm[(i + 1) % n];
-            writeLine(a.x() * W, (1.0 - a.y()) * H, b.x() * W, (1.0 - b.y()) * H);
+            const QPointF& a = unified[i];
+            const QPointF& b = unified[(i + 1) % n];
+            writeLine(a.x() * scaleX, H - a.y() * scaleY, b.x() * scaleX, H - b.y() * scaleY);
         }
     } else if (r > 1e-4) {
         // 闭合圆角矩形（DXF Y 轴朝上，原点位于左下角）
@@ -650,7 +1404,22 @@ bool exportOutlineDxf(
         const double hx = g.holeCenter.x() * scaleX;
         const double hy = H - g.holeCenter.y() * scaleY;
         const double hr = g.holeRadius * scale;
-        writeCircle(hx, hy, hr);
+        const double hs = g.slotHalfSpan * scale;
+        if (hs > 1e-4) {
+            if (!g.slotVertical) {
+                writeLine(hx - hs, hy + hr, hx + hs, hy + hr);
+                writeLine(hx - hs, hy - hr, hx + hs, hy - hr);
+                writeArc(hx - hs, hy, hr, 90.0, 270.0);
+                writeArc(hx + hs, hy, hr, 270.0, 90.0);
+            } else {
+                writeLine(hx - hr, hy - hs, hx - hr, hy + hs);
+                writeLine(hx + hr, hy - hs, hx + hr, hy + hs);
+                writeArc(hx, hy - hs, hr, 180.0, 360.0);
+                writeArc(hx, hy + hs, hr, 0.0, 180.0);
+            }
+        } else {
+            writeCircle(hx, hy, hr);
+        }
     }
 
     out << "0\nENDSEC\n0\nEOF\n";
@@ -658,27 +1427,20 @@ bool exportOutlineDxf(
     return file.commit();
 }
 
-QPainterPath buildOutlinePath(const BoardShapeConfig& cfg, const QSize& size, bool mirrorX)
+QPainterPath buildOutlinePath(const BoardShapeConfig& cfg, const QSize& artSize, bool mirrorX)
 {
     QPainterPath path;
-    if (!size.isValid() || size.isEmpty()) return path;
-    const double w = double(size.width());
-    const double h = double(size.height());
-    if (cfg.hasCustomOutline()) {
-        QPolygonF poly;
-        poly.reserve(cfg.customOutlineNorm.size());
-        for (const QPointF& p : cfg.customOutlineNorm) {
-            const double nx = mirrorX ? (1.0 - p.x()) : p.x();
-            poly.append(QPointF(nx * w, p.y() * h));
-        }
-        path.addPolygon(poly);
+    if (!artSize.isValid() || artSize.isEmpty()) return path;
+    const PixelGeometry g = resolvePixelGeometry(cfg, artSize, mirrorX);
+    if (cfg.hasCustomOutline() || g.holeExternalTab) {
+        path.addPolygon(buildUnifiedOutlinePolygon(cfg, artSize, mirrorX));
         path.closeSubpath();
         return path;
     }
-    const double shortSide = qMin(w, h);
-    const double r = (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide;
-    if (r > 0.25) {
-        path.addRoundedRect(QRectF(0.0, 0.0, w, h), r, r);
+    const double w = double(g.width);
+    const double h = double(g.height);
+    if (g.cornerRadius > 0.25) {
+        path.addRoundedRect(QRectF(0.0, 0.0, w, h), g.cornerRadius, g.cornerRadius);
     } else {
         path.addRect(QRectF(0.0, 0.0, w, h));
     }

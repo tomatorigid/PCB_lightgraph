@@ -54,10 +54,13 @@ void MainWindow::setupAutomation() {
     if (m_groupBoardShape) m_groupBoardShape->setObjectName(QStringLiteral("groupBoardShape"));
     if (s_cornerRadius) s_cornerRadius->setObjectName(QStringLiteral("cornerRadius"));
     if (check_holeEnable) check_holeEnable->setObjectName(QStringLiteral("holeEnable"));
+    if (combo_holeShape) combo_holeShape->setObjectName(QStringLiteral("holeShape"));
     if (combo_holePreset) combo_holePreset->setObjectName(QStringLiteral("holePreset"));
     if (s_holePosX) s_holePosX->setObjectName(QStringLiteral("holePosX"));
     if (s_holePosY) s_holePosY->setObjectName(QStringLiteral("holePosY"));
     if (s_holeDiameter) s_holeDiameter->setObjectName(QStringLiteral("holeDiameter"));
+    if (s_holeSlotLength) s_holeSlotLength->setObjectName(QStringLiteral("holeSlotLength"));
+    if (check_holeExternalTab) check_holeExternalTab->setObjectName(QStringLiteral("holeExternalTab"));
     if (check_holeMetalRing) check_holeMetalRing->setObjectName(QStringLiteral("holeMetalRing"));
     if (s_holeRingWidth) s_holeRingWidth->setObjectName(QStringLiteral("holeRingWidth"));
     combo_surfaceFinish->setObjectName(QStringLiteral("surfaceFinish"));
@@ -108,6 +111,7 @@ void MainWindow::setupAutomation() {
     for (auto it = m_layerPreviewKeys.begin(); it != m_layerPreviewKeys.end(); ++it)
         it.key()->setObjectName(QStringLiteral("preview.")+it.value());
     if (action_antialias) action_antialias->setObjectName(QStringLiteral("antialiasDisplay"));
+    if (action_compatMode) action_compatMode->setObjectName(QStringLiteral("improveCompatibility"));
     if (action_mcpSettings) action_mcpSettings->setObjectName(QStringLiteral("mcpSettingsOpen"));
     if (btn_exportEprj3) btn_exportEprj3->setObjectName(QStringLiteral("btnExportEprj3"));
     if (action_exportEprj3) action_exportEprj3->setObjectName(QStringLiteral("actionExportEprj3"));

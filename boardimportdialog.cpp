@@ -6,6 +6,10 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -15,6 +19,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -25,6 +30,7 @@
 #include <QSlider>
 #include <QStyle>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtMath>
@@ -74,6 +80,21 @@ bool imageHasAnyTransparentPixel(const QImage& img)
     return false;
 }
 
+QString extractValidDroppedImagePath(const QMimeData* mime)
+{
+    if (!mime || !mime->hasUrls()) return QString();
+    const QList<QUrl> urls = mime->urls();
+    if (urls.size() != 1 || !urls.first().isLocalFile()) return QString();
+    const QString path = urls.first().toLocalFile();
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return QString();
+    if (!QImageReader::imageFormat(path).isEmpty()) {
+        QImageReader reader(path);
+        if (reader.canRead()) return fi.absoluteFilePath();
+    }
+    return QString();
+}
+
 void setButtonAccent(QPushButton* btn, bool accent)
 {
     if (!btn) return;
@@ -98,8 +119,11 @@ public:
         setMinimumSize(420, 380);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setMouseTracking(true);
+        setAcceptDrops(true);
         setCursor(Qt::OpenHandCursor);
     }
+
+    std::function<void(const QString&)> onImageFileDropped;
 
     void setDisplayData(const QImage& img,
                         double boardW,
@@ -337,8 +361,8 @@ protected:
             const qreal cardW = qMin<qreal>(320.0, qMax<qreal>(230.0, width() - 48.0));
             const qreal cardH = 126.0;
             const QRectF cardRect(mr.center().x() - cardW * 0.5, mr.center().y() - cardH * 0.5, cardW, cardH);
-            p.setPen(QPen(QColor(82, 82, 82), 1.0, Qt::DashLine));
-            p.setBrush(QColor(34, 34, 34, 242));
+            p.setPen(QPen(m_dropHighlight ? QColor(61, 169, 252) : QColor(82, 82, 82), m_dropHighlight ? 2.0 : 1.0, Qt::DashLine));
+            p.setBrush(m_dropHighlight ? QColor(42, 50, 62, 245) : QColor(34, 34, 34, 242));
             p.drawRoundedRect(cardRect, 10.0, 10.0);
 
             QFont tf = font();
@@ -356,8 +380,8 @@ protected:
             sf.setPixelSize(11);
             p.setFont(sf);
             p.setPen(QColor(180, 180, 180));
-            const QString sub = AppLang::tr("请点击右侧高亮的「浏览...」按钮选择图片 →",
-                                            "Click the highlighted 'Browse...' button on the right →");
+            const QString sub = AppLang::tr("点击右侧「浏览...」或直接将图片拖入此处",
+                                            "Click 'Browse...' on the right or drag an image here");
             p.drawText(QRectF(cardRect.left() + 12.0, cardRect.top() + 40.0, cardRect.width() - 24.0, 20.0),
                        Qt::AlignCenter, sub);
 
@@ -391,9 +415,53 @@ protected:
             p.drawText(pill, Qt::AlignCenter, m_badgeText);
         }
 
-        p.setPen(QPen(QColor(58, 58, 58), 1.0));
+        p.setPen(QPen(m_dropHighlight ? QColor(61, 169, 252) : QColor(58, 58, 58), m_dropHighlight ? 2.5 : 1.0, m_dropHighlight ? Qt::DashLine : Qt::SolidLine));
         p.setBrush(Qt::NoBrush);
         p.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+
+    void dragEnterEvent(QDragEnterEvent* ev) override
+    {
+        if (!extractValidDroppedImagePath(ev->mimeData()).isEmpty()) {
+            m_dropHighlight = true;
+            update();
+            ev->acceptProposedAction();
+        } else {
+            m_dropHighlight = false;
+            update();
+            ev->ignore();
+        }
+    }
+
+    void dragMoveEvent(QDragMoveEvent* ev) override
+    {
+        if (!extractValidDroppedImagePath(ev->mimeData()).isEmpty()) {
+            ev->acceptProposedAction();
+        } else {
+            ev->ignore();
+        }
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent* ev) override
+    {
+        m_dropHighlight = false;
+        update();
+        ev->accept();
+    }
+
+    void dropEvent(QDropEvent* ev) override
+    {
+        m_dropHighlight = false;
+        update();
+        const QString path = extractValidDroppedImagePath(ev->mimeData());
+        if (path.isEmpty()) {
+            ev->ignore();
+            return;
+        }
+        ev->acceptProposedAction();
+        if (onImageFileDropped) {
+            onImageFileDropped(path);
+        }
     }
 
     void mousePressEvent(QMouseEvent* ev) override
@@ -517,6 +585,7 @@ private:
     int m_hoveredIslandIdx = -1;
     QRectF m_emptyBrowseRect;
     bool m_hoverEmptyBrowse = false;
+    bool m_dropHighlight = false;
     bool m_dragging = false;
     bool m_movedBeyondClick = false;
     QPointF m_pressPos;
@@ -533,6 +602,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     setObjectName(QStringLiteral("boardImportDialog"));
     setWindowTitle(AppLang::tr("导入图纸与板框尺寸裁剪", "Import Artwork & Board Mask Crop"));
     setModal(true);
+    setAcceptDrops(true);
     resize(1040, 740);
     setMinimumSize(860, 600);
 
@@ -562,6 +632,13 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     leftCol->addWidget(m_sideTabBar);
 
     m_canvas = new CropMaskCanvas(this);
+    m_canvas->onImageFileDropped = [this](const QString& path) {
+        if (m_activeSide == 1 && m_radioDouble && m_radioDouble->isChecked()) {
+            setBackImagePath(path);
+        } else {
+            setFrontImagePath(path);
+        }
+    };
     leftCol->addWidget(m_canvas, 1);
 
     auto* canvasCtrl = new QHBoxLayout;
@@ -1173,6 +1250,44 @@ void BoardImportDialog::setBackImagePath(const QString& path)
 {
     m_backEdit->setText(path);
     loadSideImage(1, path);
+}
+
+void BoardImportDialog::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+    } else {
+        event->ignore();
+    }
+}
+
+void BoardImportDialog::dragMoveEvent(QDragMoveEvent* event)
+{
+    if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+    } else {
+        event->ignore();
+    }
+}
+
+void BoardImportDialog::dragLeaveEvent(QDragLeaveEvent* event)
+{
+    event->accept();
+}
+
+void BoardImportDialog::dropEvent(QDropEvent* event)
+{
+    const QString path = extractValidDroppedImagePath(event->mimeData());
+    if (path.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    if (m_activeSide == 1 && m_radioDouble && m_radioDouble->isChecked()) {
+        setBackImagePath(path);
+    } else {
+        setFrontImagePath(path);
+    }
 }
 
 bool BoardImportDialog::loadDxfOutlinePath(const QString& dxfPath, QString* outError)
