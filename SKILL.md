@@ -1,10 +1,10 @@
 ---
 name: pcb-lightgraph-mcp
-version: 1.8.0
-description: "用内置 MCP 服务操作 PCB_lightgraph 桌面应用：把 2D 插画调成可制造的 PCB 分层图纸（铜/阻焊/丝印/透光，支持透光/双面艺术画与普通/彩色丝印），支持 3D 金属质感与灯光材质预览、圆角/钥匙链孔/板框外形、导入调参、截图核对，以及导出图层与嘉立创 EDA 专业版 .eprj3 工程。当用户要求把图片做成 PCB 艺术画/灯光画，或提到 PCB_lightgraph 时使用。"
+version: 1.8.1
+description: "用内置 MCP 服务操作 PCB_lightgraph 桌面应用：把 2D 插画调成可制造的 PCB 分层图纸（铜/阻焊/丝印/透光，支持透光/双面艺术画与普通/彩色丝印），支持 3D 金属质感与灯光材质预览、圆角/钥匙链圆孔与长条圆角开槽/外置挂耳、拖拽导入与提高兼容性开关、截图核对，以及导出图层与嘉立创 EDA 专业版 .eprj3 工程。当用户要求把图片做成 PCB 艺术画/灯光画，或提到 PCB_lightgraph 时使用。"
 ---
 
-# PCB_lightgraph MCP 操作说明 (v1.8.0)
+# PCB_lightgraph MCP 操作说明 (v1.8.1)
 
 PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程接口。你（agent）通过它导入图片、切换 2D/3D 与正背面视角、拖滑杆、开关分组、截图核对效果，并导出分层图纸或嘉立创 EDA 专业版 `.eprj3` 工程。
 
@@ -38,7 +38,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | --- | --- | --- |
 | 3D / 2D 预览与视角 | `previewMode2D` / `previewMode3D` / `previewSideFront` / `previewSideBack` / `preview3DReset` / `btn3DLighting` | `click` 切换 2D/3D、正面/背面、重置 3D 视角或打开「3D 灯光/材质设置」 |
 | 艺术画与丝印模式 | `artMode` / `silkMode` / `replaceBackImage` | `artMode`: 0透光 1双面；`silkMode`: 0普通丝印 1彩色丝印（自动锁定沉金并禁用普通丝印操作）；`replaceBackImage` 替换背面图 |
-| 板框外形与开孔 | `groupBoardShape` / `cornerRadius` / `holeEnable` / `holePreset` / `holePosX` / `holePosY` / `holeDiameter` / `holeMetalRing` / `holeRingWidth` | 圆角半径、钥匙链孔开关、位置预设、坐标/孔径及金属包边环（PTH/NPTH） |
+| 板框外形与开孔 | `groupBoardShape` / `cornerRadius` / `holeEnable` / `holeShape` / `holePreset` / `holeExternalTab` / `holePosX` / `holePosY` / `holeDiameter` / `holeSlotLength` / `holeMetalRing` / `holeRingWidth` | 圆角半径、挂孔开关、`holeShape`（0圆孔 1居中长条圆角开槽）、位置预设、`holeExternalTab`（外置凸出挂耳，不占画面且自动贴合圆角外缘）、坐标/孔径、`holeSlotLength`（动态上限，拉满即当前条件下最宽安全开槽）及金属包边环（PTH/NPTH） |
 | 阻焊颜色 | `maskColor` | 索引：0蓝 1黑 2红 3绿 4白 5黄 6紫（彩色丝印建议配白色阻焊） |
 | 表面工艺 | `surfaceFinish` | 0沉金 1喷锡 2OSP玫瑰金（彩色丝印模式下锁定为 0沉金） |
 | 金/银判断 | `goldThreshold` | `-1~360`（`-1` 全部开窗铺铜，`360` 无金属） |
@@ -103,7 +103,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
    - **金属描边（`groupEdgeOperation` + `useMetalEdge`）**：彩色丝印下仅「使用金属」勾线生效。调 `edgeStrongThreshold`（强边缘，决定主轮廓线是否触发）和 `edgeWeakThreshold`（弱边缘，决定轮廓附近弱细节的延伸范围），随后在 `3d` 视图切换不同 `yaw`/`pitch` 观察金属勾线的真实反光细节；若希望轮廓更顺滑且减少碎点碎线，可按需开启 `edgeSmoothRadius`（曲线边缘，同样会抑制或改变其他局部调节表现）。
    - **覆铜层较深阈值（`copperDepthThreshold`）**：在阻焊与暗部之间拉开一层质感层次。
 4. **背面独立调参**：点击 `previewSideBack` 切换到背面，重复上述「金属裸露 → 细碎小点 → 金属描边与 3D 反光核对 → 覆铜较深阈值」流程（双面模式正背面参数完全独立）。
-5. **板框与开孔（选做）**：展开 `groupBoardShape`，按需调节 `cornerRadius` 圆角、开启 `holeEnable` 选择 `holePreset` 钥匙链孔位置与 `holeMetalRing`（PTH 沉金包边环 / NPTH 素孔）。
+5. **板框与开孔（选做）**：展开 `groupBoardShape`，按需调节 `cornerRadius` 圆角、开启 `holeEnable`，通过 `holeShape` 选择圆孔或居中长条圆角开槽（`holeSlotLength` 上限随圆角与长宽比自动计算，拉满即最宽安全开槽），按需勾选 `holeExternalTab`（外置凸出挂耳，不占画面）并选择 `holePreset` 位置与 `holeMetalRing`（PTH 沉金包边环 / NPTH 素孔）。
 6. **导出与嘉立创打样注意**：
    - `layers_export` 会输出正反共 6 层图纸；`eprj3_export` 会自动附带彩色丝印贴图与板框/开孔，直接兼容嘉立创 EDA 专业版。
    - 若使用 `.eprj3` 去嘉立创下单，**彩色丝印工艺下单时务必在下单页核对并选择：白色阻焊 + 沉金工艺 + 彩色丝印**，同时注意 `enig.percent` 控制在 20% 以内。
@@ -124,4 +124,5 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 - 改滑杆、开关都会触发重渲染，`renderMs` 能看出这次渲染花了多久。
 - 想核对 2D 真实分色就把 `antialiasDisplay` 关掉（普通丝印预览最多 5 色，所见即出稿配色）。
 - 如果选择“沉金”工艺（彩色丝印默认锁定沉金），需要注意沉金区域一般控制在 20% 以内（`app_state` 返回的 `enig.percent` 即为当前金属占比），喷锡和 OSP 不受该比例限制。
-- 更多 3D 灯光与材质细节、DXF/透明 PNG 自动抠边、本地导入交互裁剪与嘉立创 CLI 一键联动能力可在 GUI 界面中使用与探索。
+- 更多 3D 灯光与材质细节、DXF/透明 PNG 自动抠边、本地导入交互裁剪与拖入图片/`.pcblg` 快速加载、顶部菜单「提高兼容性」（在普通丝印下保留阻焊层以提升板厂兼容性，但会略微降低透光能力），以及嘉立创 CLI 一键联动能力可在 GUI 界面中使用与探索。
+- GUI 右侧参数区及 3D 灯光设置内的滑块/下拉框已禁用滚轮改值，避免滚动面板时误触参数（保留拖动与键盘调节）。
