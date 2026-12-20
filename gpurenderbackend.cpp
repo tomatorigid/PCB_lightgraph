@@ -152,7 +152,17 @@ void rgbToHsv(int r, int g, int b, out int h, out int s, out int v) {
     else if (maxv == g) hue = 60.0 * float(b - r) / delta + 120.0;
     else hue = 60.0 * float(r - g) / delta + 240.0;
     if (hue < 0.0) hue += 360.0;
-    h = int(round(hue));
+    // 必须与 QColor::hue() 对齐：Qt 内部是 qRound(h*100)/100（百分之一度取整后再截断到整度），
+    // 直接用 round(hue) 只有约 54% 的颜色与之相同，会让色相判定的 CPU/GPU 结果不一致
+    // （实测 ENIG 误分类约占满足阈值颜色总数的 0.26%）。
+    h = int(round(hue * 100.0)) / 100;
+}
+
+int hueDistance(int a, int b) {
+    // 任一侧无色相（灰色/黑色或未设置）一律视为不匹配，避免负数参与枚举运算。
+    if (a < 0 || b < 0) return 360;
+    int d = abs(a - b) % 360;
+    return d > 180 ? 360 - d : d;
 }
 
 bool isMetal(int r, int g, int b, int pixelGold) {
@@ -161,13 +171,13 @@ bool isMetal(int r, int g, int b, int pixelGold) {
     int h, s, v;
     rgbToHsv(r, g, b, h, s, v);
     if (finishMode == 1) {
-        bool silverHue = (s < 40 || (h > 160 && h < 260));
-        return silverHue && (v > pixelGold);
+        // 与 CPU 路径一致：喷锡银色仅按低饱和度判定，饱和蓝/紫/青不属于金属。
+        return s < 40 && (v > pixelGold);
     }
     if (finishMode == 2) {
-        return (abs(h - ospHue) < 25 && s > satThresh && v > valThresh);
+        return (hueDistance(h, ospHue) < 25 && s > satThresh && v > valThresh);
     }
-    return (abs(h - pixelGold) < 25 && s > satThresh && v > valThresh);
+    return (hueDistance(h, pixelGold) < 25 && s > satThresh && v > valThresh);
 }
 
 // 单像素分类：返回一个字节，bit0..4 即合成 LUT 下标（metal/bare/maskOpen/copperUnderMask/silk），
@@ -384,6 +394,22 @@ QString GpuRenderBackend::lastError() {
     return instance().d->error;
 }
 
+void GpuRenderBackend::releaseCaches() {
+    if (!d || !d->initialized || d->failed || !d->context || !d->surface || !d->gl) return;
+    if (!d->context->makeCurrent(d->surface)) return;
+    d->gl->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    for (GLuint i = 0; i < 5; ++i)
+        d->gl->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+    d->gl->glDeleteBuffers(5, d->buffers);
+    d->gl->glGenBuffers(5, d->buffers);
+    d->cachedW = 0;
+    d->cachedH = 0;
+    d->cachedSrcKey = -1;
+    d->cachedOwnersRevision = ~0ull;
+    d->cachedOwnersSize = -1;
+    d->context->doneCurrent();
+}
+
 bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
                               const QString &finishType,
                               int goldThresh, int silkThresh, int transThresh, int copperThresh,
@@ -393,10 +419,27 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
                               const Regions::RenderContext *regions,
                               const Regions::Mesh *globalMesh,
                               QImage &outCopper, QImage &outMask, QImage &outSilk, QImage &outBottom, QImage &outComposite) {
+    // 测试用故障注入（仅当显式设置 PCBLG_TEST_FORCE_GPU_FAIL 时生效）：模拟 GPU 路径失败，
+    // 用于验证 ImageProcessor 能否记录错误并回落到 CPU 且输出正确。正常使用不设置该变量。
+    if (qEnvironmentVariableIsSet("PCBLG_TEST_FORCE_GPU_FAIL")) {
+        d->error = QStringLiteral("forced-gpu-failure-for-test");
+        return false;
+    }
     if (!d->ensureInitialized()) return false;
     if (w <= 0 || h <= 0 || !src || !compositeLut) return false;
     if (!d->context->makeCurrent(d->surface)) return false;
     QOpenGLFunctions_4_3_Core *gl = d->gl;
+    // 只在进入本次渲染前清掉历史错误；之后每次上传/绑定立即检查，失败必须回落 CPU，
+    // 不能像旧实现那样在提交计算前统一清空错误把显存不足等失败吞掉。
+    while (gl->glGetError() != GL_NO_ERROR) {
+    }
+    auto glFailed = [&](const char *stage) {
+        const GLenum err = gl->glGetError();
+        if (err == GL_NO_ERROR) return false;
+        d->error = QStringLiteral("%1-gl-error-%2").arg(QString::fromLatin1(stage)).arg(err);
+        d->context->doneCurrent();
+        return true;
+    };
 
     const int n = w * h;
     const int bytesPerPlane = n * int(sizeof(quint32));
@@ -408,6 +451,14 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
             maxId = std::max(maxId, it.key());
         for (auto it = regions->meshes.constBegin(); it != regions->meshes.constEnd(); ++it)
             maxId = std::max(maxId, it.key());
+    }
+    // 区域 id 来自工程文件，可以是稀疏的大整数。参数表按 maxId+1 连续分配，
+    // 且着色器用 int(owner)*10 寻址；id 过大时直接放弃 GPU 路径，由 CPU 按 QHash 精确查找，
+    // 避免巨量分配或有符号溢出导致的越界读。
+    constexpr quint32 kMaxGpuRegionId = 65535;
+    if (maxId > kMaxGpuRegionId) {
+        d->context->doneCurrent();
+        return false;
     }
     const int regionCount = int(maxId) + 1;
     std::vector<qint32> params(size_t(regionCount) * 10);
@@ -421,6 +472,9 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
         qint32 *dst = params.data() + size_t(id) * 10;
         if (local) {
             for (int k = 0; k < Regions::ParameterCount; ++k) dst[k] = (*local)[k];
+            // 与 CPU 路径一致：局部基材灰度上下限交叉时先排序，保证比较区间有效。
+            if (dst[Regions::BareMin] > dst[Regions::BareMax])
+                std::swap(dst[Regions::BareMin], dst[Regions::BareMax]);
             for (int k = Regions::ParameterCount; k < 10; ++k) dst[k] = 0;
         } else {
             dst[Regions::Gold] = goldThresh;
@@ -447,6 +501,7 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
         gl->glBindBuffer(GL_SHADER_STORAGE_BUFFER, d->buffers[0]);
         if (sizeChanged) gl->glBufferData(GL_SHADER_STORAGE_BUFFER, bytesPerPlane, src, GL_DYNAMIC_DRAW);
         else gl->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytesPerPlane, src);
+        if (glFailed("upload-src")) return false;
         d->cachedSrcKey = srcKey;
     }
     const int ownersSize = regions ? int(regions->owners.size()) : 0;
@@ -462,25 +517,34 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
             std::vector<quint32> zeros(size_t(n), 0u);
             gl->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytesPerPlane, zeros.data());
         }
+        if (glFailed("upload-owners")) return false;
         d->cachedOwnersRevision = ownersRevision;
         d->cachedOwnersSize = ownersSize;
     }
-    d->cachedW = w;
-    d->cachedH = h;
     gl->glBindBuffer(GL_SHADER_STORAGE_BUFFER, d->buffers[2]);
     gl->glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(params.size() * sizeof(qint32)), params.data(), GL_DYNAMIC_DRAW);
+    if (glFailed("upload-params")) return false;
     gl->glBindBuffer(GL_SHADER_STORAGE_BUFFER, d->buffers[3]);
     gl->glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(meshes.size() * sizeof(qint32)), meshes.data(), GL_DYNAMIC_DRAW);
+    if (glFailed("upload-meshes")) return false;
     gl->glBindBuffer(GL_SHADER_STORAGE_BUFFER, d->buffers[4]);
     const int packedWords = ((w + 3) / 4) * h;
     if (sizeChanged) {
         gl->glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(size_t(packedWords) * sizeof(quint32)),
                          nullptr, GL_DYNAMIC_DRAW);
+        if (glFailed("alloc-output")) return false;
     }
+    d->cachedW = w;
+    d->cachedH = h;
 
     for (int i = 0; i < 5; ++i) gl->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, GLuint(i), d->buffers[i]);
+    if (glFailed("bind-ssbo")) return false;
 
-    d->program->bind();
+    if (!d->program->bind()) {
+        d->error = QStringLiteral("program-bind-failed");
+        d->context->doneCurrent();
+        return false;
+    }
     d->program->setUniformValue("width", w);
     d->program->setUniformValue("height", h);
     d->program->setUniformValue("isWhiteMask", isWhiteMask ? 1 : 0);
@@ -501,8 +565,6 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
     d->program->setUniformValue("satThresh", 50);
     d->program->setUniformValue("valThresh", 70);
     d->program->setUniformValueArray("compositeLut", compositeLut, 32);
-    while (gl->glGetError() != GL_NO_ERROR) {
-    }
     gl->glDispatchCompute(GLuint((((w + 3) / 4) + 15) / 16), GLuint((h + 15) / 16), 1);
     gl->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     gl->glFinish();
@@ -569,5 +631,6 @@ bool GpuRenderBackend::render(int w, int h, qint64 srcKey, const QRgb *src,
     outSilk = images[2];
     outBottom = images[3];
     outComposite = images[4];
+    d->error.clear();
     return true;
 }
