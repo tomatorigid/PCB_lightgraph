@@ -6,7 +6,7 @@
 
 <div align="center">
     <img alt="Language" src="https://img.shields.io/badge/Language-C%2B%2B17-%2300599C?logo=cplusplus&logoColor=white">
-    <img alt="Framework" src="https://img.shields.io/badge/Framework-Qt%206.5.3-%2341CD52?logo=qt&logoColor=white">
+    <img alt="Framework" src="https://img.shields.io/badge/Framework-Qt%206.9.x-%2341CD52?logo=qt&logoColor=white">
     <br>
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-blueviolet">
     <img alt="License" src="https://img.shields.io/badge/license-MIT-%23D22128">
@@ -144,6 +144,11 @@ tool("preview_screenshot", view="top_copper", maxWidth=1200, path=r"C:\art\top.p
 
 控件 id 约定：全局滑杆用功能名（`goldThreshold`、`silkThreshold`、`transThreshold`、`speckMinArea`、`edgeSmoothRadius`、`globalMeshPitch`…），区域用 `local_<参数>`，预览用 `preview.composite`、`preview.top_copper` 等；完整清单见 [docs/MCP接口说明.md](docs/MCP接口说明.md)。
 
+`preview_state` / `preview_screenshot` / `preview_pointer` 的 `view` 取值随模式与面别：
+`composite` 与 `3d` 恒可用；图层名在**正面**为 `Top_Copper` / `Top_Mask` / `Top_Silk` / `Bottom_Mask`，
+**双面模式切到背面编辑**（`ui_act` id `previewSideBack`）后为 `Bottom_Copper` / `Bottom_Mask` / `Bottom_Silk`
+（此时 `Top_*` 返回 `Unknown preview`）。
+
 ## 技术要点
 
 ### 1. 图像分层核心
@@ -229,6 +234,117 @@ tool("preview_screenshot", view="top_copper", maxWidth=1200, path=r"C:\art\top.p
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=tomatorigid/PCB_lightgraph&type=date&legend=top-left&sealed_token=QNFNJNGUJKfKO5lynTvy4Xinwg9Yh7bzuUnlw3iSACeBt--ZSlbPpRMhwx9JgCGHuynTjOXSWDip844r2HoepvIPZFmCFb01n4MKGWEUSfksLCMbLoVceUVb9_GTp7O2lFr9QK_KqM3qcU1m-RZdXCTt-3mvgfcyYBhH-39-UmUGAA7-FFxGUpgMpTUU" />
  </picture>
 </a>
+
+## 从源码构建
+
+### 依赖
+
+| 组件 | 版本要求 | 说明 |
+|---|---|---|
+| Qt | **6.9.x** `msvc2022_64` | ⚠️ **不要用 Qt 6.5.x**：它与 MSVC 14.4x+ 不兼容，链接期会报 `QList`/`stdext` 相关错误 |
+| MSVC | Visual Studio 2022 或 2026（含 Windows SDK） | 需要 `vcvars64.bat` |
+| 系统 | Windows 10/11 x64 | 项目使用 Win32 API（窗口枚举、UIA） |
+
+### 一键构建 + 打包
+
+```bat
+scripts\build-and-package.bat
+```
+
+产物在 `dist\`：可直接分发，**目标机无需安装 Qt**（已由 `windeployqt` 拷贝运行时）。
+脚本会自动探测 Qt 与 MSVC 的常见安装位置；装在别处时用环境变量指定：
+
+```bat
+set QTDIR=C:\Qt\6.9.3\msvc2022_64
+set VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat
+scripts\build-and-package.bat
+```
+
+### 一键跑完全部验证
+
+```bat
+python tests\tools\run_all.py --port 18766 --rounds 20
+```
+
+依次跑：单测（13 套）→ 功能冒烟 → 动态回归 → 9 配置导出矩阵 → 长稳循环 → 打包产物冒烟，最后汇总 `TOTAL: n/m 套通过`。
+
+**每套用独立的应用实例**：各套从干净状态开始，避免教程激活、彩色丝印、双面模式等残留影响后续结果。
+
+端口被占用时直接报错退出。
+
+### 动态回归（协议 / 生命周期 / 畸形输入 / 并发）
+
+```bat
+python tests\tools\mcp_dynamic_test.py
+```
+
+对着运行中的应用跑，覆盖 `initialize`/`tools/list`、工程保存与重开、图层导出、
+非有限尺寸拒绝、65 条目的 zip 炸弹、客户端断开竞态、通知 202 语义等。
+
+端口不是默认值时：
+
+```bat
+python tests\tools\mcp_dynamic_test.py --port 18777 --out D:\some\dir
+```
+
+### 长稳循环（内存/句柄不增长）
+
+```bat
+python tests\tools\stability_run.py --rounds 100
+```
+
+反复「开图 → 调参 → 图层导出」，每 10 轮做一次保存/重开，中途插一次 4096² 大图，
+定期采样工作集与句柄数。仅 Windows 能读进程指标，其他平台该列显示 `None`。
+
+### 导出矩阵（9 种配置 × 两套校验器）
+
+```bat
+python tests\tools\eprj3_matrix.py
+```
+
+逐档导出普通 / 白阻焊 / 圆角+孔 / 喷锡 / OSP / 彩色丝印 / LED 灯条 / 双面 / 双面+彩丝，
+每档都用自写校验器（含清单↔PCB 身份闭合）与官方 Schema 校验器检查一遍。
+
+> 每档开始前会**复位基线设置**，各档使用独立的导出配置。
+
+### 确认打包产物没有过期
+
+```bat
+scripts\check-dist-freshness.bat
+```
+
+打包脚本会在 `dist\BUILD_COMMIT.txt` 写下当时的 HEAD。源码改动后若未重新打包，这个检查会报 `STALE` 并返回退出码 1。
+
+> 打包是按当下源码构建，之后修改源码不会自动更新 `dist\`；源码领先于打包时，该检查会报告 `STALE`。
+
+### 只构建、不打包
+
+```bat
+mkdir build && cd build
+qmake ..\PCB_lightgraph.pro CONFIG+=release
+nmake
+```
+
+### 运行单元测试（13 套）
+
+```bat
+scripts\build-tests.bat --run
+```
+
+覆盖渐进渲染调度、LED 布局与合成遮罩、曲线边缘/细线保留、DXF 解析与板框导入、`.eprj3` 几何与事务恢复、自适应网点、灰度一致性、图层导出等。加 `--run` 会在离屏模式执行并打印每套的通过数。
+
+### 命令行开关（自动化/测试用）
+
+| 变量 | 作用 |
+|---|---|
+| `PCBLG_SKIP_WELCOME=1` | 跳过欢迎页 |
+| `PCBLG_SKIP_TUTORIAL=1` | 跳过新手教程 |
+| `PCBLG_MCP_PORT=18765` | 指定内置 MCP 服务端口（默认 18765） |
+| `PCBLG_TEST_FORCE_GPU_FAIL=1` | 故障注入：强制 GPU 初始化失败，验证回落 CPU |
+| `PCBLG_TEST_NESTED_CALL=1` | 故障注入：启用自动化重入探针 |
+| `PCBLG_TEST_FAIL_RESTORE_PCB=1` | 故障注入：强制导出失败时的旧 PCB 恢复失败（验证必须保留 `.prev` 与事务日志） |
+
+> 后三项仅用于验证，正常使用不要设置。
 
 ## 许可证
 

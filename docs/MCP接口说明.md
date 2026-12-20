@@ -28,7 +28,7 @@
   - 请求体上限 8 MiB；`GET /mcp` 返回 405；支持 `OPTIONS` 预检。
   - `/health` 返回服务存活状态。
 
-## 3. 工具一览（共 11 个）
+## 3. 工具一览（共 12 个）
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
@@ -36,18 +36,19 @@
 | `ui_get` | 读取单个控件详情（含全部可读属性、列表模型、几何、提示） | `id` |
 | `ui_act` | 操作控件：`click` / `set` / `select` / `expand` / `collapse` / `close` / `open` | `id`、`action`、`value`、`durationMs` |
 | `preview_state` | 预览状态：缩放、平移、视口、渲染尺寸、动画中 | `view` |
-| `preview_zoom` | 以指定图像坐标为锚点动画缩放 | `view`、`zoom`(0.2~8)、`centerX`、`centerY`、`durationMs` |
+| `preview_zoom` | 以指定图像坐标为锚点动画缩放 | `view`、`zoom`(0.2~8)、`centerX`、`centerY`、`anchorX`、`anchorY`、`durationMs` |
 | `preview_screenshot` | 截取预览（视口截图，PNG） | `view`、`maxWidth`、`path` |
 | `preview_pointer` | 模拟指针：按下/移动/抬起/点击，支持中键拖动 | `view`、`phase`、`x`、`y`（视口像素）、`button`、`modifiers` |
 | `project_open` | 打开 `*.pcblg` 工程或图片 | `path` |
 | `project_save` | 保存 `*.pcblg` 工程 | `path` |
 | `layers_export` | 导出 4 个生产层 + LED 参考图 | `directory` |
+| `eprj3_export` | 导出嘉立创 EDA 专业版 `.eprj3` 文件夹工程 | `directory`、`projectName`、`widthMm`、`heightMm`、`simplifyContours` |
 | `app_state` | 汇总状态：图像尺寸、边缘是否生效、沉金比例、细碎小点设置、渲染代数、归档错误、渲染耗时（`renderMs`）与后端（`render`） | 无 |
 
 ### 视图名（`view` 参数）
 
 - `composite`：合成预览。
-- 层预览：`Top_Copper`、`Top_Mask`、`Top_Silk`、`Bottom_Mask`。
+- 层预览：`Top_Copper`、`Top_Mask`、`Top_Silk`、`Bottom_Copper`、`Bottom_Mask`、`Bottom_Silk`；另有 `3d` 视图。
 - 兼容写法（大小写、下划线、点号均可）：`top_copper`、`preview.Top_Copper`、`TopCopper`。
 
 说明：
@@ -189,24 +190,12 @@ strokeCornerEffective = enabled && strokeMode && useMetal
 
 ## 9. 验证
 
-工程附带以下脚本（需与本机运行中的测试实例配合，默认端口 18765）：
+自动化测试位于 `tests/`，包括：
 
-- `tools/probe_edge_regions.py`：验证半径在内外组折叠后保留、描边和平滑不改动区域外像素、工程保存保留关闭的覆盖参数。
-- `tools/probe_edge_perf.py`：独立触发全分辨率渲染，按半径取五轮 `renderMs` 中位数；测试时保持全局边缘操作开启，不使用区域覆盖。两脚本均接受源图路径和环境变量 `PCB_MCP`。
+- `tests/progressive_rendering_tests.pro`：渐进渲染尺寸、细化顺序、节流合并、代次失效。
+- `tests/led_layout_tests.pro`：异形板框约束、遮罩尺寸失配仍保留透光约束、灯条不穿越钥匙孔。
+- `tests/edge_smoothing_tests.pro`：成片实心块圆角生效、细走线保留。
 
-- `tools/verify_mcp.py`：38 项基础回归——握手、工具发现、图片导入、控件枚举、通用属性快照、分组展开动画、滑杆中间态与目标值、沉金比例与生产层一致性、PNG 截图、层截图、锚点缩放中间态、指针平移、菜单可见性、模态对话框不阻塞、描边生效条件、比例文本格式、工程保存/往返、细碎小点清除效果。
-- `tools/probe_features2.py`：新功能回归——小点阈值单调性（不会长成大片）、曲线边缘（碎片数下降、面积漂移 <20%、L 形直角保留）、全局网点（丝印覆盖率显著变化）、MCP 设置对话框（改端口/应用/查看状态/恢复）、抗锯齿关闭时 `colorCount ≤ 5` 且开关对渲染有影响。
-- `tools/probe_gpu.py`：渲染后端回归——切换三档后端、确认 GPU 真正生效（`active == "gpu"`）、逐像素比较 CPU/GPU 四条图层（差异 ≤0.05%，实测 ≤0.004%）、各重复 5 次取中位耗时对比。
-- `tools/probe_mesh2.py`：网点语义回归——极性互补、抖动灰度单调、灰度下限生效、斑点起伏让面积离散度上升、不规则圆点圆度下降、散乱排列中心偏移变大。
+测试工具与校验器说明见 `tests/tools/README.md`，全部用例位于仓库 `tests/` 目录。
 
-```bash
-python verify_mcp.py
-# 期望输出：ALL PASS 38
-```
-
-细碎小点专项验证（区域覆盖）：
-
-```bash
-python probe_speck_region.py
-# 期望：区域内小点清除为 0（仅剩 2 个刻意的标定锚点），区域外保持数千个小点
-```
+MCP 端到端验证可通过任意 HTTP 客户端完成：`initialize` → `tools/list`（应为 12 个工具）→ `project_open` 导入图片 → `ui_act id=goldThreshold action=set value=70 durationMs=0` → `layers_export` → `project_save` → `project_open` 读回 `.pcblg` → `app_state` 检查 `render.backend/active/error`。`tests/tools/mcp_dynamic_test.py` 覆盖了这一流程及异常输入。
