@@ -186,13 +186,17 @@ int EdgeSharpener::calculateEdgeStrength(const QImage& img, int x, int y) {
 QImage EdgeSharpener::buildLaplacianMask(int edgeThreshMin, int edgeThreshMax) const {
     const int w = m_cachedW;
     const int h = m_cachedH;
+    // 与描边模式一致：阈值交叉时先排序，避免增强模式因滑块反向而得到空掩码。
+    int low = qBound(0, edgeThreshMin, 4096);
+    int high = qBound(0, edgeThreshMax, 4096);
+    if (low > high) std::swap(low, high);
     QImage edgeMask(w, h, QImage::Format_Grayscale8);
     edgeMask.fill(0);
     for (int y = 1; y < h - 1; ++y) {
         uchar* line = edgeMask.scanLine(y);
         for (int x = 1; x < w - 1; ++x) {
             const int ev = m_edgeStrength[y * w + x];
-            if (ev > edgeThreshMin && ev < edgeThreshMax) line[x] = 255;
+            if (ev > low && ev < high) line[x] = 255;
         }
     }
     return edgeMask;
@@ -345,14 +349,24 @@ QImage EdgeSharpener::processEdgeOperation(const QImage& srcImage,
 QImage EdgeSharpener::thickenMask(const QImage& mask, int width, int cornerPercent) {
     if (mask.isNull() || width <= 1) return mask;
     const int w = mask.width(), h = mask.height();
+    // AUD-15：原实现用对称核 radius = width/2.0，核覆盖 2*ceil(radius)+1 个像素，
+    // 偶数线宽（如 4）时实际加粗成 5（width+1），奇数线宽则恰好正确。
+    // 这里改为非对称核：负向 lo、正向 hi 个像素，lo+hi+1 == width，中心偏移 shift；
+    // 奇数时 lo == hi（与旧实现完全一致），偶数时偏移半个像素以得到精确宽度。
+    const int half = width / 2;
+    const int lo = -half;
+    const int hi = width - 1 - half;
+    const double shift = 0.5 * double(hi + lo);
     const double radius = width / 2.0;
     // 圆角 100% → 圆形核；0% → 接近方形核（拐角为直角/倒角）。
     const double shapeP = 2.0 + (100 - qBound(0, cornerPercent, 100)) * 0.08;
     QVector<QPoint> offsets;
-    const int ri = int(std::ceil(radius));
-    for (int dy = -ri; dy <= ri; ++dy) {
-        for (int dx = -ri; dx <= ri; ++dx) {
-            const double norm = std::pow(std::pow(std::abs(double(dx)), shapeP) + std::pow(std::abs(double(dy)), shapeP), 1.0 / shapeP);
+    for (int dy = lo; dy <= hi; ++dy) {
+        for (int dx = lo; dx <= hi; ++dx) {
+            // 以核中心（含半像素偏移）为原点计算 p-范数距离。
+            const double px = double(dx) - shift;
+            const double py = double(dy) - shift;
+            const double norm = std::pow(std::pow(std::abs(px), shapeP) + std::pow(std::abs(py), shapeP), 1.0 / shapeP);
             if (norm <= radius + 1e-9) offsets.append(QPoint(dx, dy));
         }
     }

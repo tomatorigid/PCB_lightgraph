@@ -18,6 +18,10 @@ public:
     ImageProcessor();
     ~ImageProcessor();
 
+    // R8：显式释放五张全尺寸基础层缓存（纯内存缓存，不影响输出，下次渲染自动重算）。
+    // 换图/重开工程时调用，避免上一张图的旧缓存与新图解码同时驻留。
+    void releaseBaseCache();
+
     /**
      * @brief 处理原始图像生成各层输出
      */
@@ -89,6 +93,16 @@ public:
      * @brief 计算铜铁颜色 (用于金属渲染)
      */
     static QColor getMetalRenderColor(const QString& finishType);
+
+    // 32 项权威合成色表（下标 = metal|bare|maskOpen|copperUnderMask|silk）。
+    // 供基础层与其它需要“按材质组合取色”的模块共用，避免两处各写一套混色规则。
+    static void buildCompositeLut(QRgb out[32], const QString& maskColorName,
+                                  const QString& finishType, bool isWhiteMask);
+    // 投影到 EdgeSmoother 的 4 位 tuple 空间（copper|mask|silk|bottom，共 16 项）。
+    // 曲线平滑会造出“平滑前不存在”的材质组合，合成预览必须能取到对应颜色，
+    // 否则图层已改变而合成图保留旧色，预览与导出不一致。
+    static void buildSmootherLut(QRgb out[16], const QString& maskColorName,
+                                 const QString& finishType, bool isWhiteMask);
 
     // 渲染后端：自动（有可用 GPU 就用）/ CPU / GPU。GPU 走 OpenGL 4.3 计算着色器，
     // NVIDIA / AMD / Intel 通用；初始化或计算失败时自动回退 CPU，输出保持一致。
@@ -233,4 +247,3 @@ private:
 };
 
 #endif // IMAGEPROCESSOR_H
-
