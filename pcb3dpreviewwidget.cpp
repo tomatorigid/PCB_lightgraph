@@ -832,6 +832,10 @@ void Pcb3DPreviewWidget::cleanupGL() {
         doneCurrent();
     }
     m_glInitialized = false;
+    // 纹理已随上下文销毁，但 CPU 侧图像仍保留；标记为脏，重建上下文后必须重新上传，
+    // 否则 uploadFaceTexturesIfNeeded 会因 dirty=false 跳过上传，3D 正反面永久不显示。
+    m_frontFace.dirty = true;
+    m_backFace.dirty = true;
 }
 
 void Pcb3DPreviewWidget::prepareFaceCpuTextures(const FaceInput& input, FaceGpuData& dst, bool isBackFace) {
@@ -986,8 +990,10 @@ void Pcb3DPreviewWidget::prepareFaceCpuTextures(const FaceInput& input, FaceGpuD
     // Seamless rim-bleed guard for 3D cut-through hole & backlit back metal ring:
     // Because 3D geometry physically cuts out the hole, filling the hole interior on the texture
     // with the exact rim material prevents bilinear dark-halo fringing at 10x macro zoom.
-    if (m_boardShape.holeEnabled) {
-        const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, targetSize, isBackFace);
+    // 以解析后的几何为准：自定义板框下孔可能被判越界而禁用，3D 不能再按配置开孔，
+    // 否则 2D/导出说无孔而 3D 仍打孔。
+    const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, targetSize, isBackFace);
+    if (pg.holeEnabled) {
         const double hcx = pg.holeCenter.x();
         const double hcy = pg.holeCenter.y();
         const double hr2 = pg.holeRadius * pg.holeRadius;
@@ -1424,7 +1430,15 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
     }
 
     const bool useCustomPoly = m_boardShape.hasCustomOutline();
-    const bool hasHole = m_boardShape.holeEnabled;
+    // 与 2D/导出/贴图一致：以 resolvePixelGeometry 的结论为准。
+    // 自定义板框下孔可能被判越界而禁用，此时 3D 不得再打孔、也不得参与轮廓桥接，
+    // 否则 2D 预览与导出说“无孔”，3D 却打孔并可能产生自交多边形。
+    // 用一个与该面纵横比一致的代表尺寸解析几何（孔位/圆角判定只依赖尺寸比例与短边）。
+    const QSize holeRefSize = m_aspect >= 1.0f
+        ? QSize(1000, qMax(1, int(1000.0f / qMax(0.01f, m_aspect))))
+        : QSize(qMax(1, int(1000.0f * m_aspect)), 1000);
+    const bool hasHole = m_boardShape.holeEnabled
+        && BoardShape::resolvePixelGeometry(m_boardShape, holeRefSize, false).holeEnabled;
     float hx = 0.0f, hy = 0.0f, hr = 0.0f;
     if (hasHole) {
         hr = qBound(0.008f, (qBound(2, m_boardShape.holeDiameterPct, 25) / 200.0f) * (2.0f * shortHalf), shortHalf * 0.45f);

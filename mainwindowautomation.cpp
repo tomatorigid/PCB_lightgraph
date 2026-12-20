@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QVariantAnimation>
 #include <QMouseEvent>
+#include <QImageReader>
 #include <QMenu>
 #include <QTimer>
 #include <QThread>
@@ -311,13 +312,62 @@ QJsonObject MainWindow::automationPreviewState(const QString& view) const {
 }
 
 QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& args) {
+    // 重入闸门：某些 handler（截图/教程控制）会调用 QApplication::processEvents，
+    // 期间另一条 MCP 请求可能被派发并在当前 handler 栈内执行，改写工程状态导致结果错乱。
+    // 嵌套调用直接返回 busy，由调用方稍后重试。
+    if (m_automationInCall) {
+        const QJsonObject busy = failure(QStringLiteral("Automation busy: nested call rejected while another call is in progress"));
+        // 测试探针：仅 PCBLG_TEST_NESTED_CALL 时记录，证明闸门确实拦下了嵌套调用。
+        if (qEnvironmentVariableIsSet("PCBLG_TEST_NESTED_CALL")) {
+            m_nestedProbe = QJsonObject{{"rejected", true}, {"error", busy.value(QStringLiteral("error"))}};
+        }
+        return busy;
+    }
+    struct AutomationReentryGuard {
+        bool *flag;
+        explicit AutomationReentryGuard(bool *f) : flag(f) { *flag = true; }
+        ~AutomationReentryGuard() { *flag = false; }
+    } reentryGuard(&m_automationInCall);
+    struct DialogSuppressGuard {
+        bool *flag;
+        bool previous;
+        explicit DialogSuppressGuard(bool *f) : flag(f), previous(*f) { *flag = true; }
+        ~DialogSuppressGuard() { *flag = previous; }
+    } dialogSuppressGuard(&m_automationSuppressDialogs);
+    // 测试探针（仅显式设置 PCBLG_TEST_NESTED_CALL 时生效）：在最外层调用置位后主动发起一次
+    // 嵌套调用，模拟 processEvents 期间被派发的第二个请求，验证闸门返回 busy 且不改写状态。
+    // 正常使用不设置该变量，行为不变。
+    if (qEnvironmentVariableIsSet("PCBLG_TEST_NESTED_CALL")) {
+        m_nestedProbe = QJsonObject();
+        (void)automationCall(QStringLiteral("app_state"), QJsonObject());
+    }
     if (name == "ui_list") return m_automationUi->list(args.value("includeHidden").toBool(true));
     if (name == "ui_get") return m_automationUi->get(args.value("id").toString());
     if (name == "ui_act") {
-        // 折叠分组内的控件：操作前先展开其所在分组（展开=启用，收起=关闭）。
+        // 折叠分组内的控件：先直接执行；只有因「控件隐藏」或「控件被禁用」失败且动作名合法时，
+        // 才按自动化 ID 找到控件并展开其所在分组后重试。折叠分组会把内部控件禁用
+        // （如 group_speck 内的 speckMinArea），展开后才会启用，所以这两种错误都要触发重试。
+        // 只有确实展开了分组（返回值 true）才重试：已展开组里真正被禁用的控件不会被误展开任何东西。
+        // 旧实现在权限校验前就按 objectName 展开分组：非法/被禁用控件的调用也会把分组打开，
+        // 且自动生成的 "foo_1" 类 ID 无法反查到控件（AUD-10）。
         const QString controlId = args.value("id").toString();
-        if (!controlId.isEmpty()) expandCollapsibleGroupFor(findChild<QWidget *>(controlId));
-        return m_automationUi->act(args);
+        if (controlId.isEmpty()) return m_automationUi->act(args);
+        const QJsonObject first = m_automationUi->act(args);
+        if (first.value("ok").toBool()) return first;
+        const QString err = first.value("error").toString();
+        static const QStringList kActions{
+            QStringLiteral("click"), QStringLiteral("set"), QStringLiteral("select"),
+            QStringLiteral("expand"), QStringLiteral("collapse"), QStringLiteral("open"),
+            QStringLiteral("close")};
+        const bool collapsedRelated = (err == QStringLiteral("Control is hidden")
+                                       || err == QStringLiteral("Control is disabled"));
+        if (collapsedRelated && kActions.contains(args.value("action").toString())) {
+            if (QWidget* control = m_automationUi->widgetForId(controlId)) {
+                if (expandCollapsibleGroupFor(control))
+                    return m_automationUi->act(args);
+            }
+        }
+        return first;
     }
     if (name == "app_state") {
         const bool enig = currentSurfaceFinishKey().contains(QStringLiteral("沉金"));
@@ -332,12 +382,17 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
             const auto thresholds = Regions::effective(globals, region);
             regionEdges.append(QJsonObject{{"id",double(region.id)}, {"name",region.name},
                 {"selected",m_regions.current() && m_regions.current()->id == region.id},
+                // autoCreated 区分「自动分区」生成的区域与用户手绘区域：自动分区每次重建会整批替换前者。
+                {"autoCreated",region.autoCreated},
                 {"overrideGlobal",region.edge.overrideGlobal}, {"excludeStroke",region.edge.excludeStroke}, {"enabled",edge.enabled},
                 {"mode",edge.mode == 0 ? "stroke" : "enhance"}, {"useMetal",edge.useMetal},
                 {"width",edge.width}, {"exposeMetal",edge.exposeMetal}, {"smoothRadius",edge.smoothRadius},
                 {"edgeMin",thresholds[Regions::EdgeMin]}, {"edgeMax",thresholds[Regions::EdgeMax]}});
         }
         return {{"ok",true},{"imageLoaded",!m_origin.isNull()},{"sourceSize",dimensions(m_origin.size())},
+            // 自动分区是异步作业（AutoSegmentJob），不体现在 animationRunning 上；
+            // 单独暴露运行标志，外部才能可靠判断「分区是否算完」而不用猜或盲轮询。
+            {"autoSegmentRunning", !m_autoSegmentJob.isNull()},
             {"artMode", isDoubleSidedMode() ? QStringLiteral("double_sided") : QStringLiteral("backlit")},
             {"silkMode", isColorSilkMode() ? QStringLiteral("color") : QStringLiteral("normal")},
             {"previewMode", m_previewMode == PreviewMode::Mode3D ? QStringLiteral("3d") : QStringLiteral("2d")},
@@ -399,6 +454,9 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
                 {"connections",m_mcpServer ? m_mcpServer->connectionCount() : 0},
                 {"status",mcpStatusText()}}},
             {"controls",projectArgs()},{"animationRunning",m_automationUi->busy() || !m_collapseAnims.isEmpty() || !m_previewAnimations.isEmpty()},
+            {"automation", QJsonObject{{"lastRejected", m_automationUi->lastRejected()},
+                                       {"lastApplied", m_automationUi->lastApplied()},
+                                       {"nestedProbe", m_nestedProbe}}},
             {"renderGeneration",double(m_progressiveRenderController.currentGeneration())},
             {"renderMs",double(m_lastRenderMs)},
             {"renderThreads",double(QThread::idealThreadCount())},
@@ -464,6 +522,8 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
     }
     if (name == "lighting3d_set") {
         if (!m_pcb3dWidget) return failure("3D preview unavailable");
+        if (m_3dLightingDialog && m_3dLightingDialog->isVisible())
+            return failure("Close the 3D lighting dialog before lighting3d_set");
         auto ls = args.value("reset").toBool(false) ? Pcb3DPreviewWidget::LightingSettings{} : m_pcb3dWidget->lightingSettings();
         auto setInt = [&](const char* key, int& field) {
             if (args.contains(QString::fromLatin1(key))) field = args.value(QString::fromLatin1(key)).toInt(field);
@@ -531,26 +591,55 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
     if (name == "project_open") {
         if (m_automationUi->busy()) return failure("Wait for slider animation to finish");
         const QString path = args.value("path").toString();
-        if (path.isEmpty() || !QFileInfo(path).isFile()) return failure("Input file does not exist");
+        if (path.isEmpty()) return failure("Input path is empty");
+        {
+            const QFileInfo fi(path);
+            // 目录/设备等「存在但不是普通文件」不应被说成「不存在」——自动化调用方据此排查会走偏。
+            if (!fi.exists()) return failure("Input file does not exist");
+            if (!fi.isFile()) return failure("Input path is not a regular file");
+        }
         if (path.endsWith(".pcblg", Qt::CaseInsensitive)) {
             const bool ok = importProjectFromBlg(path);
             return ok ? QJsonObject{{"ok",true},{"sourceSize",dimensions(m_origin.size())}} : failure("Unable to load project");
         }
         const QString silkArg = args.value("silkMode").toString();
-        if (silkArg == QStringLiteral("color")) setSilkMode(SilkMode::Color);
-        else if (silkArg == QStringLiteral("normal")) setSilkMode(SilkMode::Normal);
-
         const QString artArg = args.value("artMode").toString();
         const QString backPath = args.value("backPath").toString();
+        // schema 里 silkMode / artMode 是 enum：未知值不能再静默忽略（否则调用方以为生效了）。
+        if (!silkArg.isEmpty() && silkArg != QStringLiteral("normal") && silkArg != QStringLiteral("color"))
+            return failure("Unknown silkMode (expected normal or color)");
+        if (!artArg.isEmpty() && artArg != QStringLiteral("backlit") && artArg != QStringLiteral("double_sided"))
+            return failure("Unknown artMode (expected backlit or double_sided)");
         if (artArg == QStringLiteral("double_sided") || !backPath.isEmpty()) {
+            // 先完成全部校验，再改动丝印/艺术画模式；失败时不留半改状态。
             if (backPath.isEmpty() || !QFileInfo(backPath).isFile()) return failure("Double-sided mode requires existing backPath");
+            // loadDoubleSidedImages 会先切 m_artMode 并清空背面文档；失败时丝印与艺术画模式都必须回滚，
+            // 否则会停在“双面模式 + 背面图为空”的半改状态。
+            if (!QImageReader(backPath).canRead()) return failure("backPath is not a readable image");
+            if (!QImageReader(path).canRead()) return failure("path is not a readable image");
+            const SilkMode previousSilk = m_silkMode;
+            const ArtMode previousArt = m_artMode;
+            if (silkArg == QStringLiteral("color")) setSilkMode(SilkMode::Color);
+            else if (silkArg == QStringLiteral("normal")) setSilkMode(SilkMode::Normal);
             const bool ok = loadDoubleSidedImages(path, backPath);
+            if (!ok) {
+                if (m_artMode != previousArt) setArtMode(previousArt, false);
+                if (m_silkMode != previousSilk) setSilkMode(previousSilk);
+            }
             return ok ? QJsonObject{{"ok",true},{"sourceSize",dimensions(m_origin.size())},{"artMode",QStringLiteral("double_sided")}} : failure("Unable to load double-sided images");
         }
+        const SilkMode previousSilk = m_silkMode;
+        const ArtMode previousArt = m_artMode;
+        if (silkArg == QStringLiteral("color")) setSilkMode(SilkMode::Color);
+        else if (silkArg == QStringLiteral("normal")) setSilkMode(SilkMode::Normal);
         if (artArg == QStringLiteral("backlit") && isDoubleSidedMode()) {
             setArtMode(ArtMode::Backlit, false);
         }
         const bool ok = loadImageFromPath(path, false);
+        if (!ok) {
+            if (m_silkMode != previousSilk) setSilkMode(previousSilk);
+            if (m_artMode != previousArt) setArtMode(previousArt, false);
+        }
         return ok ? QJsonObject{{"ok",true},{"sourceSize",dimensions(m_origin.size())}} : failure("Unable to load image/project");
     }
     if (name == "project_save") {
@@ -703,6 +792,8 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         const double x = args.value("x").toDouble(-1), y = args.value("y").toDouble(-1);
         if (!std::isfinite(x) || !std::isfinite(y) || !m_pcb3dWidget->rect().contains(QPoint(int(x), int(y)))) return failure("Pointer is outside 3D viewport");
         const QString phase = args.value("phase").toString(), buttonName = args.value("button").toString("left");
+        // 与 2D 分支一致：未知 button 名要报错，不能静默当成 left。
+        if (buttonName != "left" && buttonName != "middle" && buttonName != "right") return failure("Unknown button");
         const Qt::MouseButton button = buttonName == "middle" ? Qt::MiddleButton : buttonName == "right" ? Qt::RightButton : Qt::LeftButton;
         auto send3D = [&](QEvent::Type type, Qt::MouseButton changed, Qt::MouseButtons buttons) {
             QMouseEvent event(type, QPointF(x, y), QPointF(m_pcb3dWidget->mapToGlobal(QPoint(int(x), int(y)))), changed, buttons, Qt::NoModifier);
@@ -711,6 +802,11 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         if (phase == "press") send3D(QEvent::MouseButtonPress, button, button);
         else if (phase == "move") send3D(QEvent::MouseMove, Qt::NoButton, button);
         else if (phase == "release") send3D(QEvent::MouseButtonRelease, button, Qt::NoButton);
+        else if (phase == "click") {
+            // 与 2D 分支及 schema 的 phase 枚举对齐：3D 之前缺 click，按 schema 调用会失败。
+            send3D(QEvent::MouseButtonPress, button, button);
+            send3D(QEvent::MouseButtonRelease, button, Qt::NoButton);
+        }
         else return failure("Unknown pointer phase");
         return {{"ok", true}};
     }
@@ -779,8 +875,9 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
     return failure("Unknown tool");
 }
 
-void MainWindow::expandCollapsibleGroupFor(QWidget *control) {
-    if (!control) return;
+bool MainWindow::expandCollapsibleGroupFor(QWidget *control) {
+    if (!control) return false;
+    bool expandedAny = false;
     for (auto it = m_collapsibleGroups.constBegin(); it != m_collapsibleGroups.constEnd(); ++it) {
         QWidget *content = it.value();
         if (!content || !content->isAncestorOf(control)) continue;
@@ -791,5 +888,7 @@ void MainWindow::expandCollapsibleGroupFor(QWidget *control) {
         } else {
             toggleContent(content, true);
         }
+        if (content->property("automationExpanded").toBool()) expandedAny = true;
     }
+    return expandedAny;
 }

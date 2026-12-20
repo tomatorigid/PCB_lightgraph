@@ -179,7 +179,8 @@ private:
     bool m_enigAuthoritative = false;
     void updateControlWidth();
     // 自动化：把控件所在的可折叠分组展开（展开=启用），供 ui_act 前置调用。
-    void expandCollapsibleGroupFor(QWidget *control);
+    // 展开 control 所在的折叠分组；返回是否确实展开了至少一个分组（供 ui_act 只在需要时重试）。
+    bool expandCollapsibleGroupFor(QWidget *control);
     void setupRegionUI(QVBoxLayout* layout);
     void refreshRegionUI();
     void meshUIChanged(bool dragging);
@@ -283,6 +284,8 @@ private:
     void clampPreviewPan(QLabel* label, const QImage& img, PreviewState& state);
     bool handleLayerPreviewEvent(QLabel* label, QEvent* event, const QImage& img, PreviewState& state);
     void initTempWorkspace();
+    // 回收 temp/<PID> 中 owner 进程已不存在的目录（崩溃/强杀留下的）。
+    void purgeStaleTempDirs(const QString& tempRoot);
     void cleanupTempImages(const QString& keepImagePath = QString());
     bool loadImageFromPath(const QString& filePath, bool alreadyInTemp = false);
     QString resolveCurrentTempImagePath() const;
@@ -459,6 +462,12 @@ private:
     QString m_tempImagePath;
     QString m_tempArgsPath;
     bool m_isApplyingArgs = false;
+    // MCP/自动化调用期间抑制非致命模态提示，避免同步 handler 被 QMessageBox 阻塞整个服务。
+    bool m_automationSuppressDialogs = false;
+    // 自动化重入闸门：handler 内 processEvents 会派发其它 MCP 请求，嵌套执行会改写同一工程状态。
+    bool m_automationInCall = false;
+    // 测试探针结果（仅 PCBLG_TEST_NESTED_CALL 设置时填写），经 app_state.automation.nestedProbe 暴露。
+    QJsonObject m_nestedProbe;
     QTimer *m_tempReloadTimer = nullptr;
     qint64 m_tempImageMTimeMs = -1;
     qint64 m_tempImageSize = -1;

@@ -1227,6 +1227,9 @@ void TutorialGuideController::toggleCollapsed()
 
 void TutorialGuideController::refreshTexts()
 {
+    // 全局界面缩放会改变 qApp 字体；卡片字号/按钮高度缓存必须同步重算，否则外框变了文字仍是旧 px。
+    // 必须在 m_active 判断之前执行：用户通常在教程未开启时切换缩放，卡片下次打开仍要用新字号。
+    if (m_card) m_card->applyScaleFonts();
     if (!m_active) return;
     applyCurrentStep(false);
 }
