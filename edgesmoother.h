@@ -15,10 +15,13 @@
  */
 namespace EdgeSmoother {
 // 二值层平滑 + 合成预览按平滑后的分层重着色。radius 为像素半径，<=0 时不做任何修改。
+// lut16 可选：指向 16 项权威合成色表（下标 = copper<<3|mask<<2|silk<<1|bottom）。
+//          平滑可能造出平滑前不存在的材质组合，此时用该表取色；为空则保持原像素色。
 // 返回发生变化的层数量。
-int apply(const QVector<QImage*>& layers, QImage* composite, int radius);
+int apply(const QVector<QImage*>& layers, QImage* composite, int radius, const QRgb* lut16 = nullptr);
 
 // 同上，但只写回 allow 中标记为 1 的像素（区域级曲线边缘）。
-int applyMasked(const QVector<QImage*>& layers, QImage* composite, int radius, const QVector<quint8>& allow);
+int applyMasked(const QVector<QImage*>& layers, QImage* composite, int radius, const QVector<quint8>& allow,
+                const QRgb* lut16 = nullptr);
 }
 #endif

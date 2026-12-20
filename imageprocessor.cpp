@@ -9,6 +9,41 @@
 #include <vector>
 
 namespace {
+// 条目类型用 tag 区分：金属判定 tag 编码 pixelGold；相似度 tag 固定 kSimTag。
+// 命中要求「槽位像素与 tag 都相同」，否则视为未命中并重算——冲突只会降低命中率，不会给出错误值。
+    struct MetalSimCache {
+        static constexpr int kSlots = 8192;
+        static constexpr quint32 kSimTag = 0xFFFFFFFFu;
+        QRgb px[kSlots];
+        quint32 tag[kSlots];
+        bool metal[kSlots];
+        int sim[kSlots];     // 存 相似度+1，0 表示空槽
+        MetalSimCache() {
+            for (int i = 0; i < kSlots; ++i) { px[i] = 0; tag[i] = 0; metal[i] = false; sim[i] = 0; }
+        }
+        static int slotOf(QRgb p, quint32 t) {
+            return int(((quint32(p) * 2654435761u) ^ (t * 40503u)) & (kSlots - 1));
+        }
+        bool getMetal(QRgb p, quint32 t, bool &out) const {
+            const int i = slotOf(p, t);
+            if (sim[i] != 0 && px[i] == p && tag[i] == t) { out = metal[i]; return true; }
+            return false;
+        }
+        void putMetal(QRgb p, quint32 t, bool v) {
+            const int i = slotOf(p, t);
+            px[i] = p; tag[i] = t; metal[i] = v; sim[i] = 1;
+        }
+        int getSim(QRgb p) const {
+            const int i = slotOf(p, kSimTag);
+            if (sim[i] != 0 && px[i] == p && tag[i] == kSimTag) return sim[i] - 1;
+            return -1;
+        }
+        void putSim(QRgb p, int v) {
+            const int i = slotOf(p, kSimTag);
+            px[i] = p; tag[i] = kSimTag; metal[i] = false; sim[i] = v + 1;
+        }
+    };
+
 static QColor blendColor(const QColor& base, const QColor& top, int topWeight255) {
     int baseWeight255 = 255 - topWeight255;
     return QColor(
@@ -303,56 +338,124 @@ static void applyHalftoneImpl(
 
     std::vector<quint8> stampedMask(total, 0);
 
-    for (const auto& job : adaptiveJobs) {
-        const quint32 targetOwner = job.first;
-        const MeshRuntime rt = prepareMeshRuntime(job.second);
-        const double P = qMax(2.0, rt.pitch);
-        const double span = qMax(1.0, rt.hi - rt.lo);
-        const int step = qMax(1, int(std::round(P * 0.45)));
-        const int gridW = (w + step - 1) / step;
-        const int gridH = (h + step - 1) / step;
-        const size_t gridCount = size_t(gridW) * size_t(gridH);
+    // AUD-06：原实现对每个自适应区域都完整扫两遍全图，代价 O(区域数 × W×H)。
+    // 改为一次全图扫描，把像素下标按 (区域, 底材) 分桶；桶内仍按行主序存放，
+    // 因此每个区域的累加顺序与旧实现完全相同，输出逐像素一致。
+    // 说明：这里消除的是「每区域全图扫描」的 O(K×N) 部分；后续每个 job 的栅格扩散/摆放
+    // 仍按其自身 grid 大小 O(K×grid) 执行（未变）。整体收益以实测为准。
+    struct AdaptiveJob {
+        quint32 owner = 0;
+        Regions::Mesh mesh;
+        MeshRuntime rt;
+        double P = 2.0;
+        double span = 1.0;
+        int step = 1;
+        int gridW = 0;
+        int gridH = 0;
+        size_t gridCount = 0;
+        // 桶下标 = dotBaseSilk * 2 + (tone < lo ? 1 : 0)；tone<lo 的像素需要原样跳过，
+        // 这里单独成桶只是为了让主扫描循环保持无分支。
+        std::vector<std::vector<quint32>> buckets;
+    };
+    std::vector<AdaptiveJob> jobs;
+    jobs.reserve(adaptiveJobs.size());
+    {
+        QHash<quint32, int> ownerToJob;
+        for (const auto& entry : adaptiveJobs) {
+            AdaptiveJob job;
+            job.owner = entry.first;
+            job.mesh = entry.second;
+            job.rt = prepareMeshRuntime(entry.second);
+            job.P = qMax(2.0, job.rt.pitch);
+            job.span = qMax(1.0, job.rt.hi - job.rt.lo);
+            job.step = qMax(1, int(std::round(job.P * 0.45)));
+            job.gridW = (w + job.step - 1) / job.step;
+            job.gridH = (h + job.step - 1) / job.step;
+            job.gridCount = size_t(job.gridW) * size_t(job.gridH);
+            job.buckets.resize(4);
+            ownerToJob.insert(job.owner, int(jobs.size()));
+            jobs.push_back(std::move(job));
+        }
+        // 主扫描：每个像素只处理一次，按归属区域分摊到对应桶。
+        for (int y = 0; y < h; ++y) {
+            const size_t rowBase = size_t(y) * size_t(w);
+            for (int x = 0; x < w; ++x) {
+                const size_t idx = rowBase + size_t(x);
+                const quint8 fl = baseFlags[idx];
+                if (fl & 3u) continue;              // 金属/裸露基材不参与网点
+                const int dotBaseSilk = int((fl >> 2) & 1u);
+                if (!hasOwners) {
+                    // 兼容直接 API 调用：没有 owners 时旧实现对每个 job 都作用于全图，
+                    // 分桶后必须把像素同时放进所有 job 的桶，否则非 0 owner 的 job 会被静默跳过。
+                    for (AdaptiveJob& job : jobs) {
+                        const bool underLo = double(toneBuf[idx]) < job.rt.lo;
+                        job.buckets[size_t(dotBaseSilk * 2 + (underLo ? 1 : 0))].push_back(quint32(idx));
+                    }
+                    continue;
+                }
+                const quint32 owner = ownersPtr[idx];
+                const auto it = ownerToJob.constFind(owner);
+                if (it == ownerToJob.constEnd()) continue;
+                AdaptiveJob& job = jobs[size_t(it.value())];
+                const bool underLo = double(toneBuf[idx]) < job.rt.lo;
+                job.buckets[size_t(dotBaseSilk * 2 + (underLo ? 1 : 0))].push_back(quint32(idx));
+            }
+        }
+    }
 
-        std::vector<int> validCount(gridCount, 0);
-        std::vector<double> sumF(gridCount, 0.0);
-        std::vector<double> sumFX(gridCount, 0.0);
-        std::vector<double> sumFY(gridCount, 0.0);
-        std::vector<double> err(gridCount, 0.0);
-        std::vector<float> placedX(gridCount, 0.0f);
-        std::vector<float> placedY(gridCount, 0.0f);
-        std::vector<float> placedR(gridCount, -1.0f);
-
+    for (AdaptiveJob& job : jobs) {
+        const quint32 targetOwner = job.owner;
+        const MeshRuntime& rt = job.rt;
+        const double P = job.P;
+        const double span = job.span;
+        const int step = job.step;
+        const int gridW = job.gridW;
+        const int gridH = job.gridH;
         // 两趟分别处理：dotBaseSilk=0（原阻焊底 -> 丝印网点），dotBaseSilk=1（原丝印底 -> 阻焊网点）
         // 误差只在同底材、同归属区域的单元格间扩散，不跨边界产生光晕或溢出。
         for (int dotBaseSilk = 0; dotBaseSilk <= 1; ++dotBaseSilk) {
-            std::fill(validCount.begin(), validCount.end(), 0);
-            std::fill(sumF.begin(), sumF.end(), 0.0);
-            std::fill(sumFX.begin(), sumFX.end(), 0.0);
-            std::fill(sumFY.begin(), sumFY.end(), 0.0);
-            std::fill(err.begin(), err.end(), 0.0);
-            std::fill(placedR.begin(), placedR.end(), -1.0f);
+            // 只遍历本区域本底材的像素（主扫描已分桶），不再全图扫描。
+            const std::vector<quint32>& bucket = job.buckets[size_t(dotBaseSilk * 2)];
+            if (bucket.empty()) continue;
 
-            for (int y = 0; y < h; ++y) {
-                const int gy = y / step;
-                const size_t rowBase = size_t(y) * size_t(w);
-                const size_t gRow = size_t(gy) * size_t(gridW);
-                for (int x = 0; x < w; ++x) {
-                    const size_t idx = rowBase + size_t(x);
-                    if (hasOwners && ownersPtr[idx] != targetOwner) continue;
-                    const quint8 fl = baseFlags[idx];
-                    if (fl & 3u) continue; // 沉金/金属与裸露基材绝对不参与网点
-                    if (((fl >> 2) & 1u) != quint8(dotBaseSilk)) continue;
-                    const double tone = double(toneBuf[idx]);
-                    if (tone < rt.lo) continue;
-                    double exposure = qBound(0.0, (tone - rt.lo) / span + rt.bias, 1.0);
-                    if (rt.polarity) exposure = 1.0 - exposure;
-                    const double f = dotBaseSilk ? (1.0 - exposure) : exposure;
-                    const size_t c = gRow + size_t(x / step);
-                    ++validCount[c];
-                    sumF[c] += f;
-                    sumFX[c] += f * double(x);
-                    sumFY[c] += f * double(y);
-                }
+            // AUD-06 残余优化：只在本 job 本底材实际像素覆盖的 grid 包围盒内分配/遍历数组。
+            // 盒外单元格 validCount 恒为 0：旧循环对它们 continue，也不会向它们扩散误差，
+            // 因此包围盒裁剪不改变任何有效单元格的处理顺序（蛇形方向仍按绝对 gy 奇偶）和结果。
+            int minGx = gridW, maxGx = -1, minGy = gridH, maxGy = -1;
+            for (const quint32 rawIdx : bucket) {
+                const size_t idx = size_t(rawIdx);
+                const int gx = int(idx % size_t(w)) / step;
+                const int gy = int(idx / size_t(w)) / step;
+                if (gx < minGx) minGx = gx;
+                if (gx > maxGx) maxGx = gx;
+                if (gy < minGy) minGy = gy;
+                if (gy > maxGy) maxGy = gy;
+            }
+            const int bw = maxGx - minGx + 1;
+            const int bh = maxGy - minGy + 1;
+            const size_t boxCount = size_t(bw) * size_t(bh);
+            std::vector<int> validCount(boxCount, 0);
+            std::vector<double> sumF(boxCount, 0.0);
+            std::vector<double> sumFX(boxCount, 0.0);
+            std::vector<double> sumFY(boxCount, 0.0);
+            std::vector<double> err(boxCount, 0.0);
+            std::vector<float> placedX(boxCount, 0.0f);
+            std::vector<float> placedY(boxCount, 0.0f);
+            std::vector<float> placedR(boxCount, -1.0f);
+
+            for (const quint32 rawIdx : bucket) {
+                const size_t idx = size_t(rawIdx);
+                const int y = int(idx / size_t(w));
+                const int x = int(idx % size_t(w));
+                const double tone = double(toneBuf[idx]);
+                double exposure = qBound(0.0, (tone - rt.lo) / span + rt.bias, 1.0);
+                if (rt.polarity) exposure = 1.0 - exposure;
+                const double f = dotBaseSilk ? (1.0 - exposure) : exposure;
+                const size_t c = size_t(y / step - minGy) * size_t(bw) + size_t(x / step - minGx);
+                ++validCount[c];
+                sumF[c] += f;
+                sumFX[c] += f * double(x);
+                sumFY[c] += f * double(y);
             }
 
             const bool newSilk = (dotBaseSilk == 0);
@@ -360,11 +463,11 @@ static void applyHalftoneImpl(
             const QRgb newSilkRgb = newSilk ? 0xFFFFFFFFu : 0xFF000000u;
             const QRgb newCompRgb = newSilk ? silkCompRgb : maskCompRgb;
 
-            for (int gy = 0; gy < gridH; ++gy) {
+            for (int gy = minGy; gy <= maxGy; ++gy) {
                 const int dir = (gy & 1) ? -1 : 1;
-                const int gxStart = (dir > 0) ? 0 : (gridW - 1);
-                for (int gx = gxStart; gx >= 0 && gx < gridW; gx += dir) {
-                    const size_t c = size_t(gy) * size_t(gridW) + size_t(gx);
+                const int gxStart = (dir > 0) ? minGx : maxGx;
+                for (int gx = gxStart; gx >= minGx && gx <= maxGx; gx += dir) {
+                    const size_t c = size_t(gy - minGy) * size_t(bw) + size_t(gx - minGx);
                     if (validCount[c] <= 0) continue;
 
                     const double fEff = qBound(0.0, sumF[c] / double(validCount[c]), 1.0);
@@ -400,15 +503,15 @@ static void applyHalftoneImpl(
                             ? 0.88
                             : (0.88 - 0.45 * ((fEff - 0.65) / 0.35));
                         const int sr = qBound(2, int(std::ceil(2.0 * r / double(step))), 4);
-                        const int ny0 = qMax(0, gy - sr), ny1 = qMin(gridH - 1, gy + sr);
-                        const int nx0 = qMax(0, gx - sr), nx1 = qMin(gridW - 1, gx + sr);
+                        const int ny0 = qMax(minGy, gy - sr), ny1 = qMin(maxGy, gy + sr);
+                        const int nx0 = qMax(minGx, gx - sr), nx1 = qMin(maxGx, gx + sr);
                         for (int ny = ny0; ny <= ny1 && !tooClose; ++ny) {
-                            const size_t nRow = size_t(ny) * size_t(gridW);
+                            const size_t nRow = size_t(ny - minGy) * size_t(bw);
                             for (int nx = nx0; nx <= nx1; ++nx) {
-                                const float orad = placedR[nRow + size_t(nx)];
+                                const float orad = placedR[nRow + size_t(nx - minGx)];
                                 if (orad <= 0.0f) continue;
-                                const double ddx = px - double(placedX[nRow + size_t(nx)]);
-                                const double ddy = py - double(placedY[nRow + size_t(nx)]);
+                                const double ddx = px - double(placedX[nRow + size_t(nx - minGx)]);
+                                const double ddy = py - double(placedY[nRow + size_t(nx - minGx)]);
                                 const double minD = sep * (r + double(orad));
                                 if (ddx * ddx + ddy * ddy < minD * minD) {
                                     tooClose = true;
@@ -495,16 +598,16 @@ static void applyHalftoneImpl(
                     double wSum = 0.0;
                     for (int k = 0; k < 4; ++k) {
                         const int nx = nCoords[k][0], ny = nCoords[k][1];
-                        if (nx >= 0 && nx < gridW && ny >= 0 && ny < gridH) {
-                            if (validCount[size_t(ny) * size_t(gridW) + size_t(nx)] > 0) wSum += nWeights[k];
+                        if (nx >= minGx && nx <= maxGx && ny >= minGy && ny <= maxGy) {
+                            if (validCount[size_t(ny - minGy) * size_t(bw) + size_t(nx - minGx)] > 0) wSum += nWeights[k];
                         }
                     }
                     if (wSum > 0.0) {
                         const double invW = owed / wSum;
                         for (int k = 0; k < 4; ++k) {
                             const int nx = nCoords[k][0], ny = nCoords[k][1];
-                            if (nx >= 0 && nx < gridW && ny >= 0 && ny < gridH) {
-                                const size_t nc = size_t(ny) * size_t(gridW) + size_t(nx);
+                            if (nx >= minGx && nx <= maxGx && ny >= minGy && ny <= maxGy) {
+                                const size_t nc = size_t(ny - minGy) * size_t(bw) + size_t(nx - minGx);
                                 if (validCount[nc] > 0) err[nc] += invW * nWeights[k];
                             }
                         }
@@ -534,6 +637,33 @@ ImageProcessor::ImageProcessor() {
 }
 
 ImageProcessor::~ImageProcessor() {
+}
+
+void ImageProcessor::releaseBaseCache()
+{
+    m_cachedSourceKey = 0;
+    m_cachedRegionRevision = 0;
+    m_cachedMeshSignature = 0;
+    m_cachedMaskColor = QColor();
+    m_cachedMetalColor = QColor();
+    m_cachedBareColor = QColor();
+    m_cachedGoldThresh = -1;
+    m_cachedSilkThresh = -1;
+    m_cachedTransThresh = -1;
+    m_cachedCopperUnderMaskThresh = -1;
+    m_cachedMaskColorName.clear();
+    m_cachedFinishType.clear();
+    m_cachedIsWhiteMask = false;
+    m_cachedEnableBareSubstrate = false;
+    m_cachedBareSubstrateUseGrayBinding = false;
+    m_cachedBareSubstrateGrayMinPct = -1;
+    m_cachedBareSubstrateGrayMaxPct = -1;
+    m_cachedBareSubstrateColorSimilarityPct = -1;
+    m_cachedCopper = QImage();
+    m_cachedMask = QImage();
+    m_cachedSilk = QImage();
+    m_cachedBottom = QImage();
+    m_cachedCompositeBase = QImage();
 }
 
 QColor ImageProcessor::getSolderMaskColor(const QString& colorName) {
@@ -602,6 +732,67 @@ QColor ImageProcessor::getBareSubstrateColor() {
     return getCustomBareSubstrateColor();
 }
 
+void ImageProcessor::buildCompositeLut(QRgb out[32], const QString& maskColorName,
+                                      const QString& finishType, bool isWhiteMask) {
+    if (!out) return;
+    const QColor maskColor = getSolderMaskColor(maskColorName);
+    const QColor silkColor = getSilkColor(maskColorName);
+    const QColor metalRenderColor = getMetalRenderColor(finishType);
+    const QColor bareSubstrateColor = getBareSubstrateColor();
+    const QColor pixelBase(40, 35, 25);
+    for (int idx = 0; idx < 32; ++idx) {
+        const bool lutMetal = (idx & 16) != 0;
+        const bool lutBare = (idx & 8) != 0;
+        const bool lutMaskOpen = (idx & 4) != 0;
+        const bool lutCopper = (idx & 2) != 0;
+        const bool lutSilk = (idx & 1) != 0;
+        QColor pixelRes = pixelBase;
+        if (lutMetal) {
+            pixelRes = metalRenderColor;
+        } else if (lutBare) {
+            pixelRes = bareSubstrateColor;
+        } else {
+            if (!lutMaskOpen) {
+                if (isWhiteMask) {
+                    QColor appliedMask = lutCopper
+                        ? blendColor(maskColor, QColor(200, 200, 210), 60)
+                        : maskColor;
+                    pixelRes = blendColor(pixelRes, appliedMask, 250);
+                } else {
+                    QColor appliedMask = lutCopper ? maskColor.lighter(135) : maskColor;
+                    pixelRes = blendColor(pixelRes, appliedMask, lutCopper ? 170 : 205);
+                }
+            }
+            if (lutSilk) {
+                pixelRes = silkColor;
+            }
+        }
+        out[idx] = pixelRes.rgb();
+    }
+}
+
+void ImageProcessor::buildSmootherLut(QRgb out[16], const QString& maskColorName,
+                                      const QString& finishType, bool isWhiteMask) {
+    if (!out) return;
+    QRgb full[32];
+    buildCompositeLut(full, maskColorName, finishType, isWhiteMask);
+    // EdgeSmoother 的 tuple = copper<<3 | mask<<2 | silk<<1 | bottom（4 位，共 16 项）。
+    // 投影到 5 位权威下标：metal=copper&&mask，bare=!copper&&mask&&!silk，
+    // maskOpen=mask，copperUnderMask=copper&&!mask，silk=silk（与基础层判定同一恒等式）。
+    for (int t = 0; t < 16; ++t) {
+        const bool copper = (t & 8) != 0;
+        const bool mask = (t & 4) != 0;
+        const bool silk = (t & 2) != 0;
+        const bool metal = copper && mask;
+        const bool bare = !copper && mask && !silk;
+        const bool maskOpen = mask;
+        const bool copperUnder = copper && !mask;
+        const int idx = (metal ? 16 : 0) | (bare ? 8 : 0) | (maskOpen ? 4 : 0)
+                      | (copperUnder ? 2 : 0) | (silk ? 1 : 0);
+        out[t] = full[idx];
+    }
+}
+
 bool ImageProcessor::isMetal(
     const QColor& col,
     const QString& finishType,
@@ -615,21 +806,27 @@ bool ImageProcessor::isMetal(
     if (goldThresh >= Regions::NoMetalThreshold) return false;
 
     if (finishType.contains("喷锡")) {
-        // 喷锡：检查是否为银色系
-        bool isSilverHue = (col.saturation() < 40 || (col.hue() > 160 && col.hue() < 260));
-        return isSilverHue && (col.value() > goldThresh);
+        // 喷锡：银色只按低饱和度判定。高饱和的蓝/紫/青色插画区域（例如蓝色阻焊配色）
+        // 不能因为色相落在 160..260 就被当作裸露焊锡。
+        return col.saturation() < 40 && col.value() > goldThresh;
     }
 
+    auto hueDistance = [](int a, int b) {
+        // 与 GPU 的 hueDistance 对齐：任一侧无色相（如 OSP 自定义色为灰/黑）视为不匹配。
+        if (a < 0 || b < 0) return 360;
+        const int d = std::abs(a - b) % 360;
+        return d > 180 ? 360 - d : d;
+    };
     if (finishType.contains("OSP")) {
         // OSP：色相接近自定义 OSP 色值（默认 #F0AA93，hue≈15°），逻辑与沉金一致
         const int ospHue = getCustomOspColor().hue();
-        return (std::abs(col.hue() - ospHue) < 25 &&
+        return (hueDistance(col.hue(), ospHue) < 25 &&
                 col.saturation() > saturationThresh &&
                 col.value() > valueThresh);
     }
 
     // 沉金：检查色相是否接近金色
-    return (std::abs(col.hue() - goldThresh) < 25 &&
+    return (hueDistance(col.hue(), goldThresh) < 25 &&
             col.saturation() > saturationThresh &&
             col.value() > valueThresh);
 }
@@ -752,55 +949,43 @@ void ImageProcessor::buildBaseLayers(
            : qBound(0, copperUnderMaskThresh, 254));
 
     // 合成颜色只取决于 5 个布尔判定（金属/基材/开窗/敷铜/丝印），共 32 种组合。
-    // 预先算好查表，热循环里不再构造 QColor、不再做逐像素混色。
+    // 统一由 buildCompositeLut 生成，曲线平滑的预览重着色复用同一套规则。
     QRgb compositeLut[32];
-    {
-        const QColor pixelBase(40, 35, 25);
-        for (int idx = 0; idx < 32; ++idx) {
-            const bool lutMetal = (idx & 16) != 0;
-            const bool lutBare = (idx & 8) != 0;
-            const bool lutMaskOpen = (idx & 4) != 0;
-            const bool lutCopper = (idx & 2) != 0;
-            const bool lutSilk = (idx & 1) != 0;
-            QColor pixelRes = pixelBase;
-            if (lutMetal) {
-                pixelRes = metalRenderColor;
-            } else if (lutBare) {
-                pixelRes = bareSubstrateColor;
-            } else {
-                if (!lutMaskOpen) {
-                    if (isWhiteMask) {
-                        QColor appliedMask = lutCopper
-                            ? blendColor(maskColor, QColor(200, 200, 210), 60)
-                            : maskColor;
-                        pixelRes = blendColor(pixelRes, appliedMask, 250);
-                    } else {
-                        QColor appliedMask = lutCopper ? maskColor.lighter(135) : maskColor;
-                        pixelRes = blendColor(pixelRes, appliedMask, lutCopper ? 170 : 205);
-                    }
-                }
-                if (lutSilk) {
-                    pixelRes = silkColor;
-                }
-            }
-            compositeLut[idx] = pixelRes.rgb();
-        }
-    }
+    buildCompositeLut(compositeLut, maskColorName, finishType, isWhiteMask);
 
     // 大图优先走 GPU 计算（小图调度开销大于收益，直接留在 CPU）。
     const bool gpuWanted = s_renderBackend != RenderBackend::Cpu;
+    // CORE-08：下面的 CPU 路径也用 reinterpret_cast<const QRgb*> 直接按 4 字节/像素读 srcImage，
+    // 且用 bytesPerLine()/sizeof(QRgb) 算行跨度。若调用方传入 Format_Indexed8/Format_RGB16 或
+    // 行跨度不等于 w*4 的图，就会读出错位像素甚至越界。GPU 分支已用同一条件把关，这里改为
+    // 「先把不满足的图像统一转成 RGB32」，而不是只在 GPU 分支里判定资格。
+    QImage normalized;
+    const QImage* srcPtr = &srcImage;
+    if (srcImage.format() != QImage::Format_RGB32 && srcImage.format() != QImage::Format_ARGB32) {
+        normalized = srcImage.convertToFormat(QImage::Format_RGB32);
+        srcPtr = &normalized;
+    } else if (srcImage.bytesPerLine() != w * int(sizeof(QRgb))) {
+        // 已是 RGB32/ARGB32 但行跨度被填充过（外部构造的图可能这样）：copy 一次得到紧凑行。
+        normalized = srcImage.copy();
+        if (normalized.format() != QImage::Format_RGB32
+            && normalized.format() != QImage::Format_ARGB32) {
+            normalized = srcImage.convertToFormat(QImage::Format_RGB32);
+        }
+        srcPtr = &normalized;
+    }
+    const QImage& srcImageSafe = *srcPtr;
     const bool gpuEligible = gpuWanted && qint64(w) * qint64(h) >= 200000
-        && (srcImage.format() == QImage::Format_RGB32 || srcImage.format() == QImage::Format_ARGB32)
-        && srcImage.bytesPerLine() == w * int(sizeof(QRgb));
+        && (srcImageSafe.format() == QImage::Format_RGB32 || srcImageSafe.format() == QImage::Format_ARGB32)
+        && srcImageSafe.bytesPerLine() == w * int(sizeof(QRgb));
     if (gpuEligible) {
-        if (GpuRenderBackend::instance().render(w, h, srcImage.cacheKey(), reinterpret_cast<const QRgb *>(srcImage.constBits()), finishType,
+        if (GpuRenderBackend::instance().render(w, h, srcImageSafe.cacheKey(), reinterpret_cast<const QRgb *>(srcImageSafe.constBits()), finishType,
                                                 goldThresh, silkThresh, transThresh, effectiveCopperThresh,
                                                 isWhiteMask, enableBareSubstrate, bareSubstrateUseGrayBinding,
                                                 grayMinPct, grayMaxPct, similarityThreshold, compositeLut,
                                                 regions, nullptr,
                                                 outCopper, outMask, outSilk, outBottom, outCompositeBase)) {
             s_activeRenderBackend = QStringLiteral("gpu");
-            applyHalftoneImpl(srcImage, isWhiteMask, silkThresh, compositeLut[(isWhiteMask ? 0 : 4) | 1], compositeLut[0],
+            applyHalftoneImpl(srcImageSafe, isWhiteMask, silkThresh, compositeLut[(isWhiteMask ? 0 : 4) | 1], compositeLut[0],
                               regions, globalMesh, outCopper, outMask, outSilk, outCompositeBase);
             return;
         }
@@ -819,16 +1004,25 @@ void ImageProcessor::buildBaseLayers(
     QRgb *silkBits = reinterpret_cast<QRgb *>(outSilk.bits());
     QRgb *bottomBits = reinterpret_cast<QRgb *>(outBottom.bits());
     QRgb *compBits = reinterpret_cast<QRgb *>(outCompositeBase.bits());
-    const QRgb *srcBits = reinterpret_cast<const QRgb *>(srcImage.constBits());
+    const QRgb *srcBits = reinterpret_cast<const QRgb *>(srcImageSafe.constBits());
     const qsizetype copperBpl = outCopper.bytesPerLine() / qsizetype(sizeof(QRgb));
     const qsizetype maskBpl = outMask.bytesPerLine() / qsizetype(sizeof(QRgb));
     const qsizetype silkBpl = outSilk.bytesPerLine() / qsizetype(sizeof(QRgb));
     const qsizetype bottomBpl = outBottom.bytesPerLine() / qsizetype(sizeof(QRgb));
     const qsizetype compBpl = outCompositeBase.bytesPerLine() / qsizetype(sizeof(QRgb));
-    const qsizetype srcBpl = srcImage.bytesPerLine() / qsizetype(sizeof(QRgb));
+    const qsizetype srcBpl = srcImageSafe.bytesPerLine() / qsizetype(sizeof(QRgb));
 
     const Regions::RenderContext *regionCtx = regions;
     const auto renderBand = [&](int y0, int y1) {
+        // CORE-10：isMetal/colorSimilarityPercent 只依赖「像素 RGB + 判定参数」，
+        // 真实插画里同一颜色会被成千上万个像素重复问到（1083×1160 实测 12.6% 唯一色，
+        // 4096² 合成图低至 4 种色），每次调用都要做多次 HSV 转换。
+        // 这里用「参数指纹 → 结果」的小缓存把重复查询折叠掉。
+        // 缓存建在 band 内部：生命周期与该线程一致，且参数变化时指纹不同、不会拿到陈旧结果。
+        // 直接映射表：键 = 像素 RGB ⊕ (金属判定阈值 / 相似度标记)。
+        // 冲突即覆盖（同槽只留最新一个），因此永远不会返回错误结果——只可能少命中。
+        // 这样既无锁、无生命期问题，也不会因淘汰策略写错而返回陈旧数据。
+        MetalSimCache pixelCache;
         for (int y = y0; y < y1; ++y) {
             QRgb *lineCopper = copperBits + qsizetype(y) * copperBpl;
             QRgb *lineMask = maskBits + qsizetype(y) * maskBpl;
@@ -863,7 +1057,13 @@ void ImageProcessor::buildBaseLayers(
                 // qGray 的等价整数写法，避免每像素函数调用。
                 const int gray = (qRed(pixel) * 11 + qGreen(pixel) * 16 + qBlue(pixel) * 5) >> 5;
 
-                const bool isMetalPixel = isMetal(QColor(pixel), finishType, pixelGold);
+                // 同一 (像素, pixelGold) 的金属判定复用上次结果（见上方 pixelCache 说明）。
+                const quint32 metalKey = quint32(pixelGold + 1);
+                bool isMetalPixel = false;
+                if (!pixelCache.getMetal(pixel, metalKey, isMetalPixel)) {
+                    isMetalPixel = isMetal(QColor(pixel), finishType, pixelGold);
+                    pixelCache.putMetal(pixel, metalKey, isMetalPixel);
+                }
                 // 丝印判定：-1 表示非金属区全部触发，>=256 表示全部不触发；
                 // 深色阻焊 = 源图亮像素（白墨印深色板）；白色阻焊 = 源图暗像素（黑墨印白板）。
                 bool silk = false;
@@ -891,7 +1091,13 @@ void ImageProcessor::buildBaseLayers(
                         const int grayPct = (gray * 200 + 255) / 510;
                         bareSubstratePixel = (grayPct >= pixelBareMin && grayPct <= pixelBareMax);
                     } else {
-                        bareSubstratePixel = (colorSimilarityPercent(QColor(pixel), bareSubstrateColor) >= pixelSimilarity);
+                        // 相似度只依赖像素（基材色在本调用内固定），与阈值无关，可缓存百分比本身。
+                        int sim = pixelCache.getSim(pixel);
+                        if (sim < 0) {
+                            sim = colorSimilarityPercent(QColor(pixel), bareSubstrateColor);
+                            pixelCache.putSim(pixel, sim);
+                        }
+                        bareSubstratePixel = (sim >= pixelSimilarity);
                     }
                 }
 
@@ -934,7 +1140,7 @@ void ImageProcessor::buildBaseLayers(
         }
     }
 
-    applyHalftoneImpl(srcImage, isWhiteMask, silkThresh, compositeLut[(isWhiteMask ? 0 : 4) | 1], compositeLut[0],
+    applyHalftoneImpl(srcImageSafe, isWhiteMask, silkThresh, compositeLut[(isWhiteMask ? 0 : 4) | 1], compositeLut[0],
                       regions, globalMesh, outCopper, outMask, outSilk, outCompositeBase);
 }
 

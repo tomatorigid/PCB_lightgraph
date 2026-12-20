@@ -12,6 +12,8 @@ static int clampOddKernelSize(int kernelSize) {
 
 static QVector<double> buildGaussian1DKernel(int kernelSize, double sigma) {
     kernelSize = clampOddKernelSize(kernelSize);
+    // sigma<=0 会让 2*sigma^2 为 0，i=0 时产生 NaN 权重并污染整幅图；非有限值同样回退到安全默认。
+    if (!std::isfinite(sigma) || sigma < 0.05) sigma = 1.0;
     int radius = kernelSize / 2;
     QVector<double> w(kernelSize);
     const double twoSigma2 = 2.0 * sigma * sigma;
@@ -77,4 +79,3 @@ QImage applyGaussianBlur(const QImage& srcImage, int kernelSize, double sigma) {
 
     return dst;
 }
-
