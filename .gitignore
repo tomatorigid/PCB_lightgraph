@@ -28,9 +28,21 @@ ui_*.h
 *.qmlc
 *.jsc
 Makefile*
-# Qt 本地构建目录及其编译缓存
-*build-*
+# Qt 本地构建目录及其编译缓存（仅根目录下的构建目录，避免误伤 scripts/build-*.bat）
+/build-*/
 /build/
+# scripts/build-and-package.bat 的默认打包输出（windeployqt 会拷入 Qt 运行时 DLL）
+/dist/
+# tests/tools/eprj3_matrix.py 的默认导出目录
+/eprj3-matrix/
+# tests/tools/mcp_dynamic_test.py 的默认工作目录
+/mcp-dyn/
+# tests/tools/stability_run.py 的默认工作目录
+/stability-work/
+# tests/tools/run_all.py 的工作目录
+/.verify-work/
+# Python 缓存（测试脚本被 import 时产生）
+__pycache__/
 *.qm
 *.prl
 
