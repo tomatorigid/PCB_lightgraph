@@ -42,16 +42,41 @@ static float segmentToSegmentDistance(const QPointF& a1, const QPointF& a2, cons
     return std::min(std::min(d1, d2), std::min(d3, d4));
 }
 
+static bool pointInNormalizedPolygon(const QVector<QPointF>& poly, double nx, double ny) {
+    bool inside = false;
+    for (int i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+        const double xi = poly[i].x(), yi = poly[i].y();
+        const double xj = poly[j].x(), yj = poly[j].y();
+        if (((yi > ny) != (yj > ny)) && (nx < (xj - xi) * (ny - yi) / (yj - yi) + xi))
+            inside = !inside;
+    }
+    return inside;
+}
+
 static bool pointInsideSafeBoard(const BoardShapeConfig& cfg, double x, double y, int w, int h, double marginPx) {
     if (x < marginPx || x > double(w - 1) - marginPx || y < marginPx || y > double(h - 1) - marginPx) {
         return false;
     }
     if (!cfg.isActive()) return true;
     const double shortSide = double(qMin(w, h));
+    if (cfg.hasCustomOutline()) {
+        // 自定义异形板框优先于圆角矩形：按归一化多边形判定内外，并保证离板边至少 marginPx。
+        if (!pointInNormalizedPolygon(cfg.customOutlineNorm, x / double(w), y / double(h)))
+            return false;
+        for (int i = 0; i < cfg.customOutlineNorm.size(); ++i) {
+            const QPointF& a = cfg.customOutlineNorm[i];
+            const QPointF& b = cfg.customOutlineNorm[(i + 1) % cfg.customOutlineNorm.size()];
+            const float ax = float(a.x() * w), ay = float(a.y() * h);
+            const float bx = float(b.x() * w), by = float(b.y() * h);
+            if (LEDLayoutEngine::distanceToSegmentF(float(x), float(y), ax, ay, bx, by) < float(marginPx))
+                return false;
+        }
+    } else {
     const double cornerR = (qBound(0, cfg.cornerRadiusPct, 50) / 100.0) * shortSide;
     if (cornerR > 0.5) {
         const double sdf = BoardShape::roundedRectSdf(x, y, double(w), double(h), cornerR);
         if (sdf > -marginPx) return false;
+    }
     }
     if (cfg.holeEnabled) {
         const BoardShape::PixelGeometry geom = BoardShape::resolvePixelGeometry(cfg, QSize(w, h), false);
@@ -133,6 +158,32 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
     const int h = srcImage.height();
     if (w <= 2 || h <= 2) return result;
 
+    // 统一像素格式：非 32 位输入先转 RGB32，避免按 QRgb 步长越界读。
+    const QImage src = (srcImage.format() == QImage::Format_RGB32 || srcImage.format() == QImage::Format_ARGB32)
+        ? srcImage : srcImage.convertToFormat(QImage::Format_RGB32);
+    const BoardShape::PixelGeometry maskGeom = BoardShape::resolvePixelGeometry(boardShape, QSize(w, h), false);
+    const bool bottomDirect = !bottomMask.isNull() && bottomMask.size() == srcImage.size();
+    const bool bottomPadded = !bottomDirect && !bottomMask.isNull()
+        && bottomMask.width() == maskGeom.width && bottomMask.height() == maskGeom.height;
+    const bool copperDirect = !copperMask.isNull() && copperMask.size() == srcImage.size();
+    const bool copperPadded = !copperDirect && !copperMask.isNull()
+        && copperMask.width() == maskGeom.width && copperMask.height() == maskGeom.height;
+    // 主线支持与扩展后画布同尺寸的带留边遮罩（外置挂耳）；其余尺寸不匹配的旧遮罩
+    // （如渐进预览缓存）重采样回源图坐标，同时统一转成 32 位格式避免按 QRgb 步长错位读。
+    auto normalizeMask = [&](const QImage& mask, bool direct, bool padded) {
+        if (mask.isNull()) return QImage();
+        QImage out = mask;
+        if (!direct && !padded)
+            out = out.scaled(src.size(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        if (out.format() != QImage::Format_RGB32 && out.format() != QImage::Format_ARGB32)
+            out = out.convertToFormat(QImage::Format_RGB32);
+        return out;
+    };
+    const QImage bottomFull = normalizeMask(bottomMask, bottomDirect, bottomPadded);
+    const QImage copperFull = normalizeMask(copperMask, copperDirect, copperPadded);
+    const bool hasBottom = !bottomFull.isNull();
+    const bool hasCopper = !copperFull.isNull();
+
     const int kCount = qBound(1, targetCount, 12);
     const double shortSide = double(qMin(w, h));
     const double edgeMargin = qMax(4.0, shortSide * 0.032);
@@ -143,16 +194,6 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
     const int step = qMax(1, int(std::ceil(double(longSide) / double(maxGrid))));
     const int gw = (w + step - 1) / step;
     const int gh = (h + step - 1) / step;
-
-    const BoardShape::PixelGeometry maskGeom = BoardShape::resolvePixelGeometry(boardShape, QSize(w, h), false);
-    const bool bottomDirect = !bottomMask.isNull() && bottomMask.size() == srcImage.size();
-    const bool bottomPadded = !bottomDirect && !bottomMask.isNull()
-        && bottomMask.width() == maskGeom.width && bottomMask.height() == maskGeom.height;
-    const bool copperDirect = !copperMask.isNull() && copperMask.size() == srcImage.size();
-    const bool copperPadded = !copperDirect && !copperMask.isNull()
-        && copperMask.width() == maskGeom.width && copperMask.height() == maskGeom.height;
-    const bool hasBottom = bottomDirect || bottomPadded;
-    const bool hasCopper = copperDirect || copperPadded;
 
     struct Sample {
         float x = 0.0f;
@@ -173,21 +214,21 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
         std::fill(gridWeights.begin(), gridWeights.end(), 0.0f);
         for (int gy = 0; gy < gh; ++gy) {
             const int sy = qMin(h - 1, gy * step + step / 2);
-            const QRgb* sRow = reinterpret_cast<const QRgb*>(srcImage.constScanLine(sy));
+            const QRgb* sRow = reinterpret_cast<const QRgb*>(src.constScanLine(sy));
             const int bRowY = sy + (bottomPadded ? maskGeom.padTop : 0);
             const int cRowY = sy + (copperPadded ? maskGeom.padTop : 0);
-            const QRgb* bRow = (hasBottom && bRowY >= 0 && bRowY < bottomMask.height())
-                ? reinterpret_cast<const QRgb*>(bottomMask.constScanLine(bRowY)) : nullptr;
-            const QRgb* cRow = (hasCopper && cRowY >= 0 && cRowY < copperMask.height())
-                ? reinterpret_cast<const QRgb*>(copperMask.constScanLine(cRowY)) : nullptr;
+            const QRgb* bRow = (hasBottom && bRowY >= 0 && bRowY < bottomFull.height())
+                ? reinterpret_cast<const QRgb*>(bottomFull.constScanLine(bRowY)) : nullptr;
+            const QRgb* cRow = (hasCopper && cRowY >= 0 && cRowY < copperFull.height())
+                ? reinterpret_cast<const QRgb*>(copperFull.constScanLine(cRowY)) : nullptr;
             for (int gx = 0; gx < gw; ++gx) {
                 const int sx = qMin(w - 1, gx * step + step / 2);
                 if (!pointInsideSafeBoard(boardShape, double(sx), double(sy), w, h, edgeMargin)) continue;
 
                 const int bx = sx + (bottomPadded ? maskGeom.padLeft : 0);
                 const int cx = sx + (copperPadded ? maskGeom.padLeft : 0);
-                const bool bottomOpen = !bRow || ((bRow[qBound(0, bx, bottomMask.width() - 1)] & 0xFFu) > 128u);
-                const bool copperFree = !cRow || ((cRow[qBound(0, cx, copperMask.width() - 1)] & 0xFFu) <= 128u);
+                const bool bottomOpen = !bRow || ((bRow[qBound(0, bx, bottomFull.width() - 1)] & 0xFFu) > 128u);
+                const bool copperFree = !cRow || ((cRow[qBound(0, cx, copperFull.width() - 1)] & 0xFFu) <= 128u);
                 if (requireTransmissive && !(bottomOpen && copperFree)) continue;
 
                 const QColor c = QColor::fromRgb(sRow[sx]);
@@ -342,7 +383,8 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
     }
 
     std::sort(stats.begin(), stats.end(), [](const ClusterStats& a, const ClusterStats& b) {
-        return a.totalW > b.totalW;
+        if (a.totalW != b.totalW) return a.totalW > b.totalW;
+        return a.id < b.id;
     });
 
     const double minHalfLen = qMax(8.0, shortSide * 0.045);
@@ -410,9 +452,45 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
         const QPointF p0 = trimEndpoint(-1.0);
         const QPointF p1 = trimEndpoint(+1.0);
 
+        // 端点安全不代表整条线段安全：孔位或凹形板框可能让灯条中段穿过禁区。
+        // 沿线段按约 4px 采样复核，不安全时两端同步向质心收缩，仍不安全则放弃该簇。
+        auto segmentSafe = [&](const QPointF& a, const QPointF& b) {
+            const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+            const int steps = qMax(8, int(std::ceil(len / 4.0)));
+            for (int i = 0; i <= steps; ++i) {
+                const double t = double(i) / double(steps);
+                const double px = a.x() + (b.x() - a.x()) * t;
+                const double py = a.y() + (b.y() - a.y()) * t;
+                if (!pointInsideSafeBoard(boardShape, px, py, w, h, edgeMargin))
+                    return false;
+            }
+            return true;
+        };
+        // 从质心沿灯条方向向外逐段推进，遇到第一个不安全点就停在上一个安全位置；
+        // 这样孔洞位于质心与端点之间时，端点会停在孔边，而不会被收缩进孔内。
+        auto trimRayToSafe = [&](const QPointF& endpoint) {
+            const double dx = endpoint.x() - centerX;
+            const double dy = endpoint.y() - centerY;
+            const double len = std::hypot(dx, dy);
+            if (len < 1e-6) return QPointF(centerX, centerY);
+            const int steps = qMax(8, int(std::ceil(len / 2.0)));
+            double lastSafeT = 0.0;
+            for (int i = 1; i <= steps; ++i) {
+                const double t = double(i) / double(steps);
+                if (!pointInsideSafeBoard(boardShape, centerX + dx * t, centerY + dy * t, w, h, edgeMargin))
+                    break;
+                lastSafeT = t;
+            }
+            return QPointF(centerX + dx * lastSafeT, centerY + dy * lastSafeT);
+        };
+        const QPointF s0 = trimRayToSafe(p0);
+        const QPointF s1 = trimRayToSafe(p1);
+        if (!segmentSafe(s0, s1)) continue;
+        if (std::hypot(s1.x() - s0.x(), s1.y() - s0.y()) < 2.0) continue;
+
         bool overlaps = false;
         for (const LEDStrip& existing : result) {
-            const float dist = segmentToSegmentDistance(p0, p1, QPointF(existing.start), QPointF(existing.end));
+            const float dist = segmentToSegmentDistance(s0, s1, QPointF(existing.start), QPointF(existing.end));
             if (dist < minStripClearance) {
                 overlaps = true;
                 break;
@@ -421,10 +499,10 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
         if (overlaps) continue;
 
         LEDStrip strip;
-        strip.start = QPoint(qBound(0, int(std::round(p0.x())), w - 1),
-                             qBound(0, int(std::round(p0.y())), h - 1));
-        strip.end   = QPoint(qBound(0, int(std::round(p1.x())), w - 1),
-                             qBound(0, int(std::round(p1.y())), h - 1));
+        strip.start = QPoint(qBound(0, int(std::round(s0.x())), w - 1),
+                             qBound(0, int(std::round(s0.y())), h - 1));
+        strip.end   = QPoint(qBound(0, int(std::round(s1.x())), w - 1),
+                             qBound(0, int(std::round(s1.y())), h - 1));
         strip.radius = ledRadius;
         strip.color = (st.colorW > 1e-6)
             ? normalizeLedFilamentColor(st.sumR / st.colorW, st.sumG / st.colorW, st.sumB / st.colorW)
@@ -473,11 +551,46 @@ void LEDLayoutEngine::renderCompositeWithLEDs(
     const int w = composite.width();
     const int h = composite.height();
 
+    // 遮罩契约：必须是 32 位格式且与合成图同尺寸。
+    // 旧实现直接按 QRgb 步长 scanLine(y)，遮罩偏小会越界读、非 32 位格式会错位读。
+    // 尺寸不符时按最近邻缩放补齐，格式不符时转换；两者都为空时才真正禁用对应判定。
+    auto normalizeMask = [&](const QImage& src) {
+        if (src.isNull()) return QImage();
+        QImage out = src;
+        if (out.format() != QImage::Format_RGB32 && out.format() != QImage::Format_ARGB32)
+            out = out.convertToFormat(QImage::Format_RGB32);
+        if (out.size() != QSize(w, h))
+            out = out.scaled(QSize(w, h), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        return out;
+    };
+    const QImage copperFull = normalizeMask(copperMask);
+    const QImage bottomFull = normalizeMask(bottomMask);
+
     if (centerAlpha > 0) {
-        QVector<float> aAcc(w * h, 0.0f);
-        QVector<float> rAcc(w * h, 0.0f);
-        QVector<float> gAcc(w * h, 0.0f);
-        QVector<float> bAcc(w * h, 0.0f);
+        // LED-F3：原先分配 4 张全帧 float 缓冲（16 字节/像素，1600 万像素即 256MB），
+        // 但灯光只影响各灯条包围矩形（灯条两端 ± ledRadius）内的像素。
+        // 这里先求所有灯条影响区域的并集包围盒，只在该盒内分配缓冲；
+        // 盒外像素累加值恒为 0，原实现后续对它们直接 continue，故输出完全一致。
+        int boxX0 = w, boxY0 = h, boxX1 = -1, boxY1 = -1;
+        for (const auto& s : ledStrips) {
+            const int minx = qMax(0, qMin(s.start.x(), s.end.x()) - ledRadius);
+            const int maxx = qMin(w - 1, qMax(s.start.x(), s.end.x()) + ledRadius);
+            const int miny = qMax(0, qMin(s.start.y(), s.end.y()) - ledRadius);
+            const int maxy = qMin(h - 1, qMax(s.start.y(), s.end.y()) + ledRadius);
+            if (maxx < minx || maxy < miny) continue;
+            boxX0 = qMin(boxX0, minx);
+            boxY0 = qMin(boxY0, miny);
+            boxX1 = qMax(boxX1, maxx);
+            boxY1 = qMax(boxY1, maxy);
+        }
+        if (boxX1 >= boxX0 && boxY1 >= boxY0) {
+        const int boxW = boxX1 - boxX0 + 1;
+        const int boxH = boxY1 - boxY0 + 1;
+        const size_t boxN = size_t(boxW) * size_t(boxH);
+        QVector<float> aAcc(int(boxN), 0.0f);
+        QVector<float> rAcc(int(boxN), 0.0f);
+        QVector<float> gAcc(int(boxN), 0.0f);
+        QVector<float> bAcc(int(boxN), 0.0f);
 
         const float intensityNorm = qBound(0.0f, float(centerAlpha) / 255.0f, 1.0f);
         const float radF = float(ledRadius);
@@ -494,14 +607,14 @@ void LEDLayoutEngine::renderCompositeWithLEDs(
             const float cb = float(s.color.blue());
 
             for (int y = miny; y <= maxy; ++y) {
-                const int rowOff = y * w;
+                const size_t rowOff = size_t(y - boxY0) * size_t(boxW);
                 for (int x = minx; x <= maxx; ++x) {
                     const float d = distanceToSegmentF(float(x), float(y), sx, sy, ex, ey);
                     if (d >= radF) continue;
                     const float atten = computeBacklightAttenuation(d, radF) * intensityNorm;
                     if (atten <= 0.004f) continue;
 
-                    const int idx = rowOff + x;
+                    const size_t idx = rowOff + size_t(x - boxX0);
                     aAcc[idx] += atten;
                     rAcc[idx] += cr * atten;
                     gAcc[idx] += cg * atten;
@@ -511,14 +624,14 @@ void LEDLayoutEngine::renderCompositeWithLEDs(
         }
 
         // 仅在底层开窗且顶层无铜的透光区域清晰透出背光，严禁向阻焊/铜皮渗出雾状光晕
-        for (int y = 0; y < h; ++y) {
+        for (int y = boxY0; y <= boxY1; ++y) {
             QRgb *lineComp = reinterpret_cast<QRgb*>(composite.scanLine(y));
-            const QRgb *lineCopper = copperMask.isNull() ? nullptr : reinterpret_cast<const QRgb*>(copperMask.constScanLine(y));
-            const QRgb *lineBottom = bottomMask.isNull() ? nullptr : reinterpret_cast<const QRgb*>(bottomMask.constScanLine(y));
-            const int rowOff = y * w;
+            const QRgb *lineCopper = copperFull.isNull() ? nullptr : reinterpret_cast<const QRgb*>(copperFull.constScanLine(y));
+            const QRgb *lineBottom = bottomFull.isNull() ? nullptr : reinterpret_cast<const QRgb*>(bottomFull.constScanLine(y));
+            const size_t rowOff = size_t(y - boxY0) * size_t(boxW);
 
-            for (int x = 0; x < w; ++x) {
-                const int idx = rowOff + x;
+            for (int x = boxX0; x <= boxX1; ++x) {
+                const size_t idx = rowOff + size_t(x - boxX0);
                 const float totalW = aAcc[idx];
                 if (totalW <= 0.004f) continue;
 
@@ -543,6 +656,7 @@ void LEDLayoutEngine::renderCompositeWithLEDs(
                 const int newB = qBound(0, int(std::round(baseB * (1.0f - af * 0.85f) + ovB * (af * 0.92f))), 255);
                 lineComp[x] = qRgb(newR, newG, newB);
             }
+        }
         }
     }
 
