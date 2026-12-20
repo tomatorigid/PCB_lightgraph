@@ -16,6 +16,7 @@ namespace {
 const int MaxRequestBytes = 8 * 1024 * 1024;
 const int MaxHeaderBytes = 64 * 1024;
 const int MaxLineBytes = 16 * 1024;
+const int MaxConnections = 32;
 
 QJsonObject schemaProperty(const QString &type, const QString &description)
 {
@@ -52,6 +53,11 @@ McpServer::McpServer(QObject *parent)
     : QObject(parent), m_server(new QTcpServer(this))
 {
     connect(m_server, &QTcpServer::newConnection, this, &McpServer::onConnection);
+    // R6：空闲超时。长期挂着的回环连接会占住连接数上限（32）并让 handle 数只增不减。
+    // 只清扫「不在处理中且缓冲区已空」的连接，长耗时工具调用不受影响。
+    m_idleTimer = new QTimer(this);
+    m_idleTimer->setInterval(1000);
+    connect(m_idleTimer, &QTimer::timeout, this, &McpServer::sweepIdleConnections);
 }
 
 bool McpServer::start(quint16 port, Handler handler)
@@ -65,6 +71,8 @@ bool McpServer::start(quint16 port, Handler handler)
         return false;
     }
     const bool listening = m_server->listen(QHostAddress::LocalHost, port);
+    if (listening && m_idleTimer && !m_idleTimer->isActive())
+        m_idleTimer->start();
     if (listening) {
         m_port = m_server->serverPort();
     } else {
@@ -76,17 +84,24 @@ bool McpServer::start(quint16 port, Handler handler)
 
 void McpServer::stop()
 {
+    if (m_idleTimer) m_idleTimer->stop();
     if (m_server->isListening())
         m_server->close();
     const QList<QTcpSocket*> sockets = m_buffers.keys();
     for (QTcpSocket* socket : sockets) {
-        m_readyReadConnections.take(socket);
+        const bool busy = m_processing.value(socket, false);
+        disableReadyRead(socket);
+        // 正在处理的请求仍持有该 socket，立即 deleteLater 会在嵌套事件循环中变成悬空指针。
+        if (busy)
+            m_closeWhenIdle.insert(socket);
         socket->disconnectFromHost();
-        socket->deleteLater();
+        if (!busy)
+            socket->deleteLater();
     }
     m_buffers.clear();
     m_processing.clear();
     m_readyReadConnections.clear();
+    m_activeSockets.clear();
     m_port = 0;
 }
 
@@ -182,6 +197,37 @@ QJsonArray McpServer::tools()
         result.append(tool(QStringLiteral("project_save"), QStringLiteral("保存工程"), p, QJsonArray{QStringLiteral("path")}));
     }
     {
+        // tutorial_control 早已在 automationCall 中实现，但此前没有 MCP 工具入口，
+        // 外部只能读 app_state.tutorial、无法驱动教程步骤，等于教程流程不可自动化验证。
+        QJsonObject p;
+        p.insert(QStringLiteral("action"), enumProperty(QStringLiteral("动作"),
+            QJsonArray{QStringLiteral("start_basic"), QStringLiteral("start_color_double"),
+                       QStringLiteral("set_scale"), QStringLiteral("goto"),
+                       QStringLiteral("resize_window")}));
+        p.insert(QStringLiteral("stepIndex"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：起始步骤序号")));
+        p.insert(QStringLiteral("lockBasicMode"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：锁定基础模式")));
+        p.insert(QStringLiteral("scale"), schemaProperty(QStringLiteral("number"), QStringLiteral("可选：卡片缩放（get/set_scale 用）")));
+        p.insert(QStringLiteral("persist"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否持久化缩放")));
+        p.insert(QStringLiteral("width"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：窗口宽度")));
+        p.insert(QStringLiteral("height"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：窗口高度")));
+        result.append(tool(QStringLiteral("tutorial_control"), QStringLiteral("驱动新手教程流程"), p,
+                           QJsonArray{QStringLiteral("action")}));
+    }
+    {
+        // 同理：lighting3d_set 已实现但无 MCP 入口，3D 灯光/材质设置无法被自动化验证。
+        QJsonObject p;
+        p.insert(QStringLiteral("reset"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：先重置为默认灯光")));
+        for (const char* key : {"keyIntensityPct", "fillIntensityPct", "rimIntensityPct",
+                                "lightAzimuthDeg", "lightElevationDeg", "colorTempK",
+                                "ambientIntensityPct", "envIntensityPct", "envRotationDeg",
+                                "ambientTempK", "metalReflectPct", "metalGlossPct",
+                                "maskReflectPct", "maskGlossPct"}) {
+            p.insert(QString::fromLatin1(key), schemaProperty(QStringLiteral("integer"),
+                     QStringLiteral("可选：%1").arg(QString::fromLatin1(key))));
+        }
+        result.append(tool(QStringLiteral("lighting3d_set"), QStringLiteral("设置 3D 灯光与材质"), p, QJsonArray{}));
+    }
+    {
         QJsonObject p;
         p.insert(QStringLiteral("directory"), schemaProperty(QStringLiteral("string"), QStringLiteral("导出目录")));
         result.append(tool(QStringLiteral("layers_export"), QStringLiteral("导出图层"), p, QJsonArray{QStringLiteral("directory")}));
@@ -203,11 +249,27 @@ void McpServer::onConnection()
 {
     while (m_server->hasPendingConnections()) {
         QTcpSocket *socket = m_server->nextPendingConnection();
+        if (m_buffers.size() >= MaxConnections) {
+            // 回环端口同样可能被本机进程耗尽：限制并发连接数，超限直接拒绝。
+            socket->disconnectFromHost();
+            socket->deleteLater();
+            continue;
+        }
         m_buffers.insert(socket, QByteArray());
         m_processing.insert(socket, false);
+        m_activeSockets.insert(socket);
+        m_lastActivity[socket].start();
         const QMetaObject::Connection readyRead = connect(socket, &QTcpSocket::readyRead, this, [this, socket] { onReadyRead(socket); });
         m_readyReadConnections.insert(socket, readyRead);
-        connect(socket, &QTcpSocket::disconnected, this, [this, socket] { removeSocket(socket); socket->deleteLater(); });
+        connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+            const bool busy = m_processing.value(socket, false);
+            m_activeSockets.remove(socket);
+            removeSocket(socket);
+            if (busy)
+                m_closeWhenIdle.insert(socket);
+            else
+                socket->deleteLater();
+        });
     }
 }
 
@@ -224,11 +286,12 @@ void McpServer::onReadyRead(QTcpSocket *socket)
     if (!socket || !m_buffers.contains(socket) || m_processing.value(socket))
         return;
     m_buffers[socket].append(socket->readAll());
+    m_lastActivity[socket].restart();
     if (m_buffers[socket].size() > MaxRequestBytes + MaxHeaderBytes) {
         sendResponse(socket, 431, QByteArray("{\"error\":\"request too large\"}"));
-        m_processing[socket] = true;
-        disableReadyRead(socket);
-        socket->disconnectFromHost();
+        // 必须走 finishRequest：否则 m_processing 残留 true，disconnected 会把 socket 记进
+        // m_closeWhenIdle 而永不 deleteLater，形成连接/socket 泄漏并绕过连接数上限。
+        finishRequest(socket);
         return;
     }
     const QByteArray &buffer = m_buffers[socket];
@@ -236,17 +299,13 @@ void McpServer::onReadyRead(QTcpSocket *socket)
     if (headerEnd < 0) {
         if (buffer.size() > MaxHeaderBytes) {
             sendResponse(socket, 431, QByteArray("{\"error\":\"headers too large\"}"));
-            m_processing[socket] = true;
-            disableReadyRead(socket);
-            socket->disconnectFromHost();
+            finishRequest(socket);
         }
         return;
     }
     if (headerEnd > MaxHeaderBytes) {
         sendResponse(socket, 431, QByteArray("{\"error\":\"headers too large\"}"));
-        m_processing[socket] = true;
-        disableReadyRead(socket);
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     const QByteArray headers = buffer.left(headerEnd);
@@ -256,9 +315,7 @@ void McpServer::onReadyRead(QTcpSocket *socket)
         line = line.trimmed();
         if (line.size() > MaxLineBytes) {
             sendResponse(socket, 431, QByteArray("{\"error\":\"header line too large\"}"));
-            m_processing[socket] = true;
-            disableReadyRead(socket);
-            socket->disconnectFromHost();
+            finishRequest(socket);
             return;
         }
         const int colon = line.indexOf(':');
@@ -271,9 +328,7 @@ void McpServer::onReadyRead(QTcpSocket *socket)
             contentLength = value.toLongLong(&ok);
             if (!ok || contentLength < 0 || contentLength > MaxRequestBytes) {
                 sendResponse(socket, 413, QByteArray("{\"error\":\"invalid content length\"}"));
-                m_processing[socket] = true;
-                disableReadyRead(socket);
-                socket->disconnectFromHost();
+                finishRequest(socket);
                 return;
             }
         }
@@ -284,9 +339,7 @@ void McpServer::onReadyRead(QTcpSocket *socket)
             contentLength = 0;
         else {
             sendResponse(socket, 411, QByteArray("{\"error\":\"Content-Length required\"}"));
-            m_processing[socket] = true;
-            disableReadyRead(socket);
-            socket->disconnectFromHost();
+            finishRequest(socket);
             return;
         }
     }
@@ -295,11 +348,21 @@ void McpServer::onReadyRead(QTcpSocket *socket)
     const QByteArray request = buffer.left(headerEnd + 4 + contentLength);
     m_processing[socket] = true;
     disableReadyRead(socket);
-    QTimer::singleShot(0, this, [this, socket, request] { processRequest(socket, request); });
+    QTimer::singleShot(0, this, [this, socket, request] {
+        // stop() 之后排队的请求直接丢弃，并回收被推迟销毁的连接。
+        if (!m_activeSockets.contains(socket)) {
+            if (m_closeWhenIdle.remove(socket))
+                socket->deleteLater();
+            return;
+        }
+        processRequest(socket, request);
+    });
 }
 
 void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
 {
+    if (!socket || !m_activeSockets.contains(socket))
+        return;
     const int headerEnd = request.indexOf("\r\n\r\n");
     const QList<QByteArray> lines = request.left(headerEnd).split('\n');
     const QList<QByteArray> requestLine = lines.value(0).trimmed().split(' ');
@@ -318,12 +381,12 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
     }
     if (!isAllowedHost(host) || !isAllowedOrigin(origin)) {
         sendResponse(socket, 403, QByteArray("{\"error\":\"forbidden host or origin\"}"));
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     if (method == "OPTIONS") {
         sendResponse(socket, 204, QByteArray(), "Allow: POST, GET, OPTIONS\r\n");
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     if (path == "/health") {
@@ -335,22 +398,22 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
             health.insert(QStringLiteral("service"), QStringLiteral("mcp"));
             sendJson(socket, 200, health);
         }
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     if (path != "/mcp") {
         sendResponse(socket, 404, QByteArray("{\"error\":\"not found\"}"));
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     if (method == "GET") {
         sendResponse(socket, 405, QByteArray("{\"error\":\"method not allowed\"}"), "Allow: POST, OPTIONS\r\n");
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     if (method != "POST") {
         sendResponse(socket, 405, QByteArray("{\"error\":\"method not allowed\"}"));
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     const QByteArray body = request.mid(headerEnd + 4);
@@ -358,7 +421,7 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
     QJsonDocument document = QJsonDocument::fromJson(body, &parseError);
     if (document.isNull() || !document.isObject()) {
         sendJson(socket, 400, errorObject(QJsonValue(), -32700, QStringLiteral("Parse error")));
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     const QJsonObject rpc = document.object();
@@ -370,7 +433,7 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
     if (!hasId) {
         // JSON-RPC notifications never invoke a tool handler and have no JSON body.
         sendResponse(socket, 202, QByteArray());
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     }
     QJsonObject response;
@@ -379,7 +442,7 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
     } else if (!hasId) {
         // JSON-RPC notifications never invoke a tool handler and have no JSON body.
         sendResponse(socket, 202, QByteArray());
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     } else if (rpcMethod == QStringLiteral("notifications/initialized")) {
         response = errorObject(id, -32600, QStringLiteral("Notification must not have an id"));
@@ -418,20 +481,33 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request)
             response = resultObject(id, callResult);
         }
     } else if (!hasId) {
-        socket->disconnectFromHost();
+        finishRequest(socket);
         return;
     } else {
         response = errorObject(id, -32601, QStringLiteral("Method not found"));
     }
     if (hasId || rpcMethod != QStringLiteral("notifications/initialized"))
         sendJson(socket, 200, response);
-    socket->disconnectFromHost();
+    finishRequest(socket);
 }
 
 void McpServer::sendResponse(QTcpSocket *socket, int status, const QByteArray &body, const QByteArray &extraHeaders)
 {
     if (!socket) return;
-    const QByteArray reason = status == 200 ? "OK" : status == 204 ? "No Content" : status == 400 ? "Bad Request" : status == 403 ? "Forbidden" : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" : status == 413 ? "Payload Too Large" : "Request Header Fields Too Large";
+    QByteArray reason;
+    switch (status) {
+    case 200: reason = "OK"; break;
+    case 202: reason = "Accepted"; break;
+    case 204: reason = "No Content"; break;
+    case 400: reason = "Bad Request"; break;
+    case 403: reason = "Forbidden"; break;
+    case 404: reason = "Not Found"; break;
+    case 405: reason = "Method Not Allowed"; break;
+    case 411: reason = "Length Required"; break;
+    case 413: reason = "Payload Too Large"; break;
+    case 431: reason = "Request Header Fields Too Large"; break;
+    default: reason = "Error"; break;
+    }
     QByteArray response = "HTTP/1.1 " + QByteArray::number(status) + " " + reason + "\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n" + extraHeaders + "\r\n" + body;
     socket->write(response);
 }
@@ -441,10 +517,37 @@ void McpServer::sendJson(QTcpSocket *socket, int status, const QJsonObject &json
     sendResponse(socket, status, jsonBytes(json));
 }
 
+void McpServer::sweepIdleConnections()
+{
+    const QList<QTcpSocket*> sockets = m_buffers.keys();
+    for (QTcpSocket* socket : sockets) {
+        if (!socket) continue;
+        if (m_processing.value(socket, false)) continue;      // 正在跑工具：绝不打断
+        if (!m_buffers.value(socket).isEmpty()) continue;      // 半截请求：交给超时/对端关闭
+        auto it = m_lastActivity.find(socket);
+        if (it == m_lastActivity.end() || !it->isValid()) continue;
+        if (it->elapsed() < IdleTimeoutMs) continue;
+        // 走 finishRequest，保证 m_processing/m_closeWhenIdle 状态一致（见 onReadyRead 的注释）。
+        socket->disconnectFromHost();
+    }
+}
+
 void McpServer::removeSocket(QTcpSocket *socket)
 {
     m_buffers.remove(socket);
     m_processing.remove(socket);
+    m_lastActivity.remove(socket);   // 否则空闲计时表只增不减
+}
+
+void McpServer::finishRequest(QTcpSocket *socket)
+{
+    if (!socket) return;
+    // 请求已收尾：此后对端断开可直接 deleteLater。
+    if (m_processing.contains(socket))
+        m_processing[socket] = false;
+    socket->disconnectFromHost();
+    if (m_closeWhenIdle.remove(socket))
+        socket->deleteLater();
 }
 
 bool McpServer::isAllowedHost(const QByteArray &hostHeader)

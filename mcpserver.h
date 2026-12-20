@@ -5,12 +5,15 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QHash>
+#include <QSet>
 #include <QByteArray>
 #include <QMetaObject>
 #include <functional>
+#include <QElapsedTimer>
 
 class QTcpServer;
 class QTcpSocket;
+class QTimer;
 
 class McpServer : public QObject
 {
@@ -37,7 +40,10 @@ private:
                       const QByteArray &extraHeaders = QByteArray());
     void sendJson(QTcpSocket *socket, int status, const QJsonObject &json);
     void removeSocket(QTcpSocket *socket);
+    // 关闭空闲过久的连接：只处理「不在处理中且缓冲区已空」的，避免打断长耗时工具调用。
+    void sweepIdleConnections();
     void disableReadyRead(QTcpSocket *socket);
+    void finishRequest(QTcpSocket *socket);
 
     static bool isAllowedHost(const QByteArray &hostHeader);
     static bool validateToolArguments(const QString &name, const QJsonObject &arguments,
@@ -55,6 +61,14 @@ private:
     QHash<QTcpSocket *, QByteArray> m_buffers;
     QHash<QTcpSocket *, bool> m_processing;
     QHash<QTcpSocket *, QMetaObject::Connection> m_readyReadConnections;
+    // 已接受且服务未停止的连接。stop() 后清空，用于丢弃尚未执行的排队请求。
+    QSet<QTcpSocket *> m_activeSockets;
+    // 请求处理期间连接被关闭或服务被停止时，推迟到请求收尾再销毁，避免悬空指针。
+    QSet<QTcpSocket *> m_closeWhenIdle;
+    // 每个连接最后一次「读到数据 / 完成请求」的时刻，用于空闲超时。
+    QHash<QTcpSocket *, QElapsedTimer> m_lastActivity;
+    QTimer *m_idleTimer = nullptr;
+    static constexpr int IdleTimeoutMs = 30000;
 };
 
 #endif // MCPSERVER_H
