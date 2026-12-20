@@ -60,6 +60,10 @@ public:
     static QString sanitizeProjectName(const QString& rawName);
     static QString defaultProjectsDirectory();
     static Eprj3ExportResult exportProject(const Eprj3ExportInput& input, const Eprj3ExportOptions& options);
+
+    // F15：若某工程目录里残留导出事务日志（说明上次导出在 PCB 与清单两次提交之间被中断），
+    // 回滚到一致状态（删掉半成品 PCB，保留原清单）。返回是否做过修复。
+    static bool recoverInterruptedExport(const QString& projectDirPath, QString* outDetail = nullptr);
 };
 
 #endif // EPRJ3EXPORTER_H
