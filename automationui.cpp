@@ -643,13 +643,53 @@ QJsonObject AutomationUi::queue(QObject* object, const std::function<void(QObjec
     QTimer::singleShot(0, this, [this, guard, operation]() {
         --m_queued;
         refresh();
-        if (guard && permissionError(guard).isEmpty()) operation(guard);
+        if (guard && permissionError(guard).isEmpty()) {
+            operation(guard);
+            recordApplied(guard);
+        } else {
+            recordRejected(guard, guard ? permissionError(guard) : QStringLiteral("Control was destroyed"));
+        }
     });
     QJsonObject result = success();
     result.insert(QStringLiteral("id"), ensureId(object));
     result.insert(QStringLiteral("accepted"), true);
     result.insert(QStringLiteral("queued"), true);
+    // accepted/queued 只代表已入队，不代表已生效；实际应用在下一轮事件循环发生。
+    result.insert(QStringLiteral("applied"), QStringLiteral("pending"));
     return result;
+}
+
+QJsonObject AutomationUi::lastRejected() const
+{
+    return m_lastRejected;
+}
+
+void AutomationUi::recordRejected(QObject* object, const QString& error)
+{
+    // 入队后被禁用/隐藏/销毁的操作会被丢弃，记录下来以便调用方通过 app_state 发现。
+    QJsonObject rej;
+    rej.insert(QStringLiteral("id"), object ? ensureId(object) : QString());
+    rej.insert(QStringLiteral("error"), error);
+    rej.insert(QStringLiteral("serial"), double(++m_opSerial));
+    m_lastRejected = rej;
+}
+
+void AutomationUi::recordApplied(QObject* object)
+{
+    QJsonObject done;
+    done.insert(QStringLiteral("id"), object ? ensureId(object) : QString());
+    done.insert(QStringLiteral("serial"), double(++m_opSerial));
+    m_lastApplied = done;
+}
+
+QJsonObject AutomationUi::lastApplied() const
+{
+    return m_lastApplied;
+}
+
+QWidget* AutomationUi::widgetForId(const QString& id) const
+{
+    return qobject_cast<QWidget*>(m_objects.value(id));
 }
 
 void AutomationUi::stopSlider(QObject* object)
@@ -684,11 +724,13 @@ QJsonObject AutomationUi::animateSlider(QAbstractSlider* slider, int value, int 
     const QString id = ensureId(slider);
     slider->setSliderDown(true);
     if (guard && animationGuard && m_animations.value(guard) == animationGuard) animation->start();
+    if (guard) recordApplied(guard);
     QJsonObject result = success();
     result.insert(QStringLiteral("id"), id);
     result.insert(QStringLiteral("accepted"), true);
     result.insert(QStringLiteral("targetValue"), value);
     result.insert(QStringLiteral("animating"), true);
+    result.insert(QStringLiteral("applied"), QStringLiteral("pending"));
     return result;
 }
 
@@ -728,18 +770,26 @@ QJsonObject AutomationUi::act(QJsonObject args)
         QTimer::singleShot(0, this, [this, guard, source]() {
             --m_queued;
             refresh();
-            if (!guard || !source || !m_current.contains(source) || !enabled(source) || !modalAllowed(source)) return;
+            if (!guard || !source || !m_current.contains(source) || !enabled(source) || !modalAllowed(source)) {
+                recordRejected(source, !source ? QStringLiteral("Control was destroyed")
+                                               : (!m_current.contains(source) ? QStringLiteral("Object is no longer in the root UI")
+                                                                              : (!enabled(source) ? QStringLiteral("Control is disabled")
+                                                                                                  : QStringLiteral("Control is outside the active modal dialog"))));
+                return;
+            }
             QWidget* owner = qobject_cast<QWidget*>(actionOwner(guard));
             if (!owner) owner = guard->parentWidget();
             if (!owner) owner = m_root;
             if (!owner) return;
             const QPoint position = owner->mapToGlobal(QPoint(0, owner->height()));
             guard->popup(position);
+            recordApplied(source);
         });
         QJsonObject result = success();
         result.insert(QStringLiteral("id"), ensureId(object));
         result.insert(QStringLiteral("accepted"), true);
         result.insert(QStringLiteral("queued"), true);
+        result.insert(QStringLiteral("applied"), QStringLiteral("pending"));
         return result;
     }
     if (action == QStringLiteral("close")) {
@@ -750,11 +800,20 @@ QJsonObject AutomationUi::act(QJsonObject args)
         QTimer::singleShot(0, this, [this, guard]() {
             --m_queued;
             refresh();
-            if (guard && m_current.contains(guard) && enabled(guard) && modalAllowed(guard)) guard->close();
+            if (guard && m_current.contains(guard) && enabled(guard) && modalAllowed(guard)) {
+                guard->close();
+                recordApplied(guard);
+            } else {
+                recordRejected(guard, !guard ? QStringLiteral("Control was destroyed")
+                                             : (!m_current.contains(guard) ? QStringLiteral("Object is no longer in the root UI")
+                                                                           : (!enabled(guard) ? QStringLiteral("Control is disabled")
+                                                                                              : QStringLiteral("Control is outside the active modal dialog"))));
+            }
         });
         QJsonObject result = success();
         result.insert(QStringLiteral("accepted"), true);
         result.insert(QStringLiteral("queued"), true);
+        result.insert(QStringLiteral("applied"), QStringLiteral("pending"));
         return result;
     }
     if (action == QStringLiteral("expand") || action == QStringLiteral("collapse")) {
@@ -771,12 +830,32 @@ QJsonObject AutomationUi::act(QJsonObject args)
             result.insert(QStringLiteral("animating"), true);
             return result;
         }
-        const bool invoked = QMetaObject::invokeMethod(m_root, "automationSetExpanded", Qt::QueuedConnection,
-                                                       Q_ARG(QObject*, object), Q_ARG(bool, expand));
-        if (!invoked) return failure(QStringLiteral("Root has no invokable automationSetExpanded(QObject*, bool)"));
+        // 无 automationToggle 的分组：同样排队并在执行前复查权限；被丢弃时记录到 lastRejected。
+        QPointer<QObject> guard(object);
+        QPointer<QWidget> root = m_root;
+        ++m_queued;
+        QTimer::singleShot(0, this, [this, guard, root, expand]() {
+            --m_queued;
+            refresh();
+            if (!guard || !root || !m_current.contains(guard) || !enabled(guard) || !modalAllowed(guard)) {
+                recordRejected(guard, !guard ? QStringLiteral("Control was destroyed")
+                                             : (!root ? QStringLiteral("Root was destroyed")
+                                                      : (!m_current.contains(guard) ? QStringLiteral("Object is no longer in the root UI")
+                                                                                    : (!enabled(guard) ? QStringLiteral("Control is disabled")
+                                                                                                       : QStringLiteral("Control is outside the active modal dialog")))));
+                return;
+            }
+            if (!QMetaObject::invokeMethod(root, "automationSetExpanded", Qt::DirectConnection,
+                                           Q_ARG(QObject*, guard.data()), Q_ARG(bool, expand))) {
+                recordRejected(guard, QStringLiteral("Root has no invokable automationSetExpanded(QObject*, bool)"));
+            } else {
+                recordApplied(guard);
+            }
+        });
         QJsonObject result = success();
         result.insert(QStringLiteral("accepted"), true);
         result.insert(QStringLiteral("queued"), true);
+        result.insert(QStringLiteral("applied"), QStringLiteral("pending"));
         result.insert(QStringLiteral("targetValue"), expand);
         result.insert(QStringLiteral("animating"), true);
         return result;

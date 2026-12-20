@@ -9,6 +9,12 @@
 #include "speckfilter.h"
 #include "edgesmoother.h"
 #include "gpurenderbackend.h"
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX   // 否则 windows.h 的 min/max 宏会和 std::min/std::max 打架
+#endif
+#include <windows.h>
+#endif
 #include <tuple>
 #include <algorithm>
 #include <functional>
@@ -187,14 +193,20 @@ static bool isSupportedImageExtension(const QString& extLower) {
     return extLower == "png" || extLower == "jpg" || extLower == "jpeg" || extLower == "bmp" || extLower == "gif" || extLower == "webp";
 }
 
-static QString psSingleQuoted(const QString& value) {
-    QString escaped = value;
-    escaped.replace("'", "''");
-    return QString("'%1'").arg(escaped);
-}
-
 static qint64 fileStampMs(const QFileInfo& fi) {
     return fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : -1;
+}
+
+// 删除临时图片前先清除只读属性：从只读源文件（如网络盘/只读压缩包解出的图片）
+// QFile::copy 得到的副本会继承只读属性，Windows 上 QFile::remove 会静默失败，
+// 导致旧 source.<ext> 残留、再次导入同格式图片时 QFile::copy 因目标已存在而失败。
+static bool removeFileForcing(const QString& path) {
+    QFile f(path);
+    if (!f.exists()) return true;
+    if (!(f.permissions() & QFileDevice::WriteOwner)) {
+        f.setPermissions(f.permissions() | QFileDevice::WriteOwner | QFileDevice::WriteUser);
+    }
+    return f.remove();
 }
 
 static QBoxLayout* findOwnerBoxLayout(QLayout* root, QWidget* target) {
@@ -837,13 +849,21 @@ void MainWindow::setupUI() {
     connect(check_showLEDOverlay, &QCheckBox::toggled, [=](bool){ updateProcess(); });
     lightDetailLayout->addWidget(check_showLEDOverlay);
 
-    s_autoSense = createSlider("自动布灯敏感度(0关)", 0, 10, 3, lightDetailLayout);
+    // LED-F7：这个滑块的实际语义是「自动布多少根灯条」（值直接作为 targetCount 传给
+    // autoSuggestLEDs，0 表示清空、不布灯），不是"敏感度"。原文案会让人以为在调灵敏度。
+    s_autoSense = createSlider("自动布灯数量(0不开)", 0, 10, 3, lightDetailLayout);
     m_btnAutoLed = new QPushButton;
     connect(m_btnAutoLed, &QPushButton::clicked, this, &MainWindow::autoSuggestLEDs);
     lightDetailLayout->addWidget(m_btnAutoLed);
 
     s_ledRad = createSlider("灯光散射半径", 20, 500, 150, lightDetailLayout);
     s_ledIntensity = createSlider("灯光中心不透明度", 0, 255, 200, lightDetailLayout);
+    // LED-F6：渲染始终使用全局滑块值（乘预览比例），而每条灯条的 radius 只是创建时的快照，
+    // 滑块后续变化不会同步，工程里保存的半径就与实际渲染值脱节。这里把 radius 同步为滑块值，
+    // 让“存下来的半径”与“真正用于渲染的半径”一致；渲染路径本身不变。
+    connect(s_ledRad, &QSlider::valueChanged, this, [this](int v) {
+        for (LEDStrip& strip : m_ledStrips) strip.radius = v;
+    });
     lightLayout->addWidget(lightDetailWidget);
     ctrl->addWidget(group_light);
 
@@ -1247,13 +1267,14 @@ void MainWindow::setupUI() {
         act->setCheckable(true);
         act->setChecked(qFuzzyCompare(s, currentScale));
         scaleGroup->addAction(act);
-        connect(act, &QAction::triggered, this, [s]() {
+        connect(act, &QAction::triggered, this, [this, s]() {
             QSettings().setValue(QStringLiteral("ui/scale"), s);
             QFont f;
             f.setFamily(QStringLiteral("Microsoft YaHei"));
             f.setPixelSize(qMax(8, qRound(13.0 * s)));
             f.setHintingPreference(QFont::PreferNoHinting);
             qApp->setFont(f);
+            if (m_tutorial) m_tutorial->refreshTexts();
         });
     }
 
@@ -1573,10 +1594,7 @@ void MainWindow::saveCurrent3DLightingSettings() const {
 void MainWindow::open3DLightingSettingsDialog() {
     if (!m_pcb3dWidget) return;
 
-    // 若已打开该悬浮设置面板，直接前置激活
-    if (m_tutorial) {
-        m_tutorial->setCardScale(1.0, false);
-    }
+    // 若已打开该悬浮设置面板，直接前置激活（不改动教程卡片的用户缩放设置）
     if (m_3dLightingDialog) {
         m_3dLightingDialog->show();
         m_3dLightingDialog->raise();
@@ -2314,6 +2332,14 @@ void MainWindow::resetAllSettings() {
     if (m_pcb3dWidget) {
         m_pcb3dWidget->setLightingSettings(Pcb3DPreviewWidget::LightingSettings{});
     }
+    // 清空磁盘设置后，运行时副本也必须回到默认值，否则本次会话仍沿用旧状态。
+    if (action_antialias) action_antialias->setChecked(false);
+    m_previewSmooth = false;
+    m_mcpEnabled = true;
+    m_mcpPort = 18765;
+    applyMcpState();
+    applyRenderBackend(0);
+    m_savedNormalFinishIndex = 0;
 
     // 恢复默认字体（13px 微软雅黑），并同步缩放菜单勾选态
     QFont f;
@@ -2759,7 +2785,7 @@ void MainWindow::retranslateUi() {
     setTitles(s_globalMeshGrayMin, "灰度下限 (%)", "Gray Min (%)");
     setTitles(s_globalMeshGrayMax, "灰度上限 (%)", "Gray Max (%)");
     setTitles(s_globalMeshVariation, "斑点起伏 (大小不均)", "Dot Variation");
-    setTitles(s_autoSense, "自动布灯敏感度(0关)", "Auto LED Sensitivity (0=Off)");
+    setTitles(s_autoSense, "自动布灯数量(0不开)", "Auto LED Count (0=Off)");
     setTitles(s_ledRad, "灯光散射半径", "LED Scatter Radius");
     setTitles(s_ledIntensity, "灯光中心不透明度", "LED Center Opacity");
     setTitles(s_bareSubstrateGrayA, "灰度下限A (%)", "Gray Min A (%)");
@@ -2912,16 +2938,9 @@ QSlider* MainWindow::createSlider(QString title, int min, int max, int def, QVBo
     });
     connect(s, &QSlider::sliderPressed, this, [this, s]() {
         beginRegionSlider(s);
-        if (!m_origin.isNull()) {
-            m_progressiveRenderController.sliderPressed(m_origin.size());
-        }
     });
     connect(s, &QSlider::sliderReleased, this, [this, s]() {
         endRegionSlider(s);
-        if (!m_origin.isNull()) {
-            // 松手后不等待固定延迟，按图片大小选择是否经过中间细化再恢复原图。
-            m_progressiveRenderController.sliderReleased(m_origin.size());
-        }
     });
     return s;
 }
@@ -3546,6 +3565,8 @@ void MainWindow::setPreviewSide(BoardSide side) {
 
     if (isDoubleSidedMode()) {
         if (sideChanged) {
+            // 切换板面时丢弃尚未执行的渐进细化，避免旧面的排队帧在新面继续执行并写入导出缓存。
+            m_progressiveRenderController.invalidate();
             cancelRegionGesture();
             m_sliderBefore.reset();
             m_historySlider.clear();
@@ -3612,7 +3633,9 @@ void MainWindow::renderInactiveSideIfNeeded() {
     const int otherIdx = 1 - activeIdx;
     if (m_sides[otherIdx].origin.isNull()) return;
     if (!m_sides[otherIdx].rawCopper.isNull() && !m_sides[otherIdx].previewComposite.isNull()
-        && m_sides[otherIdx].exportLayers.size() >= 3) {
+        && m_sides[otherIdx].exportLayers.size() >= 3
+        && m_sides[otherIdx].fullResolutionGeneration == m_progressiveRenderController.currentGeneration()
+        && m_sides[otherIdx].rawCopper.size() == m_sides[otherIdx].origin.size()) {
         return;
     }
 
@@ -4087,6 +4110,10 @@ Regions::Mesh MainWindow::globalMesh() const
 }
 
 void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool authoritative) {
+    // 过期代次的请求直接丢弃（例如切换板面后残留的细化阶段）。
+    if (generation != m_progressiveRenderController.currentGeneration()) {
+        return;
+    }
     // 作用域计时：任何返回路径都会记录本帧耗时，供状态接口与性能排查使用。
     struct RenderTimerGuard {
         QElapsedTimer timer;
@@ -5326,11 +5353,10 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     if (filePath.isEmpty()) return false;
     // R8：换图/重开工程时先释放上一张图的基础层缓存，降低新旧图像同时驻留的峰值内存。
     m_imageProcessor.releaseBaseCache();
-
     // 根据二进制头判断真实格式，防止因错误后缀引起的误导
     QString actualExt = detectImageExtensionFromContent(filePath);
     QString providedExt = QFileInfo(filePath).suffix().toLower();
-    if (!actualExt.isEmpty() && !providedExt.isEmpty() && actualExt != providedExt) {
+    if (!actualExt.isEmpty() && !providedExt.isEmpty() && actualExt != providedExt && !m_automationSuppressDialogs) {
         QMessageBox::warning(this, "Warning",
             QString("[Warning] 此图片格式应为.%1而非.%2\n本程序兼容，但请修改").arg(actualExt).arg(providedExt));
     }
@@ -5346,9 +5372,10 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
         m_sides[0].tempImagePath.clear();
         cleanupTempImages(tempImageTarget);
 
-        if (QFile::exists(tempImageTarget)) QFile::remove(tempImageTarget);
+        removeFileForcing(tempImageTarget);
         if (!QFile::copy(filePath, tempImageTarget)) {
-            QMessageBox::warning(this, "加载失败", "复制图片到 temp 目录失败。 ");
+            if (!m_automationSuppressDialogs)
+                QMessageBox::warning(this, "加载失败", "复制图片到 temp 目录失败。 ");
             return false;
         }
         sourcePath = tempImageTarget;
@@ -5367,7 +5394,8 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
             reader.setFormat(fmt);
         }
         if (!reader.canRead()) {
-            QMessageBox::warning(this, "加载失败", QString("无法读取图片文件：%1").arg(reader.errorString()));
+            if (!m_automationSuppressDialogs)
+                QMessageBox::warning(this, "加载失败", QString("无法读取图片文件：%1").arg(reader.errorString()));
             return false;
         }
     }
@@ -5380,21 +5408,21 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
             QSize targetSize = scaleDownToPixelLimit(srcSize, maxPixels);
             if (targetSize.isValid() && !targetSize.isEmpty() && targetSize != srcSize) {
                 reader.setScaledSize(targetSize);
-                QMessageBox::information(
-                    this,
-                    "提示",
-                    QString("图片像素数过大（%1 x %2 = %3），已自动按比例缩放到低于 %4 像素后导入。\n如需完整分辨率，请先在外部软件缩小图片。")
-                        .arg(srcSize.width())
-                        .arg(srcSize.height())
-                        .arg(srcPixels)
-                        .arg(maxPixels));
+                const QString notice = QString("图片像素数过大（%1 x %2 = %3），已自动按比例缩放到低于 %4 像素后导入。\n如需完整分辨率，请先在外部软件缩小图片。")
+                    .arg(srcSize.width())
+                    .arg(srcSize.height())
+                    .arg(srcPixels)
+                    .arg(maxPixels);
+                if (m_automationSuppressDialogs) statusBar()->showMessage(notice, 8000);
+                else QMessageBox::information(this, "提示", notice);
             }
         }
     }
 
     QImage loaded = reader.read();
     if (loaded.isNull()) {
-        QMessageBox::warning(this, "加载失败", QString("无法读取图片文件：%1").arg(reader.errorString()));
+        if (!m_automationSuppressDialogs)
+            QMessageBox::warning(this, "加载失败", QString("无法读取图片文件：%1").arg(reader.errorString()));
         return false;
     }
 
@@ -5415,7 +5443,8 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     if (qint64(m_origin.width()) * m_origin.height() < 200000)
         GpuRenderBackend::instance().releaseCaches();
     updatePreviewEmptyState();
-    if (changedRegionSize) QMessageBox::information(this, AppLang::tr("区域已清空", "Regions Cleared"), AppLang::tr("图片尺寸改变，已清空区域与局部调整。", "Image size changed; regions and local overrides have been cleared."));
+    if (changedRegionSize && !m_automationSuppressDialogs)
+        QMessageBox::information(this, AppLang::tr("区域已清空", "Regions Cleared"), AppLang::tr("图片尺寸改变，已清空区域与局部调整。", "Image size changed; regions and local overrides have been cleared."));
     // 源图更换后立即作废旧缩放缓存，避免残留上一张图的预览输入导致串图。
     m_cachedRenderOrigin = QImage();
     m_cachedRenderOriginSourceKey = 0;
@@ -5466,10 +5495,11 @@ bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTe
         m_sides[1].tempImagePath.clear();
         cleanupTempImages(tempBackTarget);
 
-        if (QFile::exists(tempBackTarget)) QFile::remove(tempBackTarget);
+        removeFileForcing(tempBackTarget);
         if (!QFile::copy(filePath, tempBackTarget)) {
-            QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
-                                 AppLang::tr("复制背面图片到 temp 目录失败。", "Failed to copy back image to temp directory."));
+            if (!m_automationSuppressDialogs)
+                QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
+                                     AppLang::tr("复制背面图片到 temp 目录失败。", "Failed to copy back image to temp directory."));
             return false;
         }
         sourcePath = tempBackTarget;
@@ -5483,8 +5513,9 @@ bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTe
         reader.setFormat(fmt);
     }
     if (!reader.canRead()) {
-        QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
-                             AppLang::tr("无法读取背面图片文件：%1", "Unable to read back image: %1").arg(reader.errorString()));
+        if (!m_automationSuppressDialogs)
+            QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
+                                 AppLang::tr("无法读取背面图片文件：%1", "Unable to read back image: %1").arg(reader.errorString()));
         return false;
     }
 
@@ -5502,8 +5533,9 @@ bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTe
 
     QImage loaded = reader.read();
     if (loaded.isNull()) {
-        QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
-                             AppLang::tr("无法读取背面图片文件：%1", "Unable to read back image: %1").arg(reader.errorString()));
+        if (!m_automationSuppressDialogs)
+            QMessageBox::warning(this, AppLang::tr("加载失败", "Load Failed"),
+                                 AppLang::tr("无法读取背面图片文件：%1", "Unable to read back image: %1").arg(reader.errorString()));
         return false;
     }
     loaded = loaded.convertToFormat(QImage::Format_RGB32);
@@ -5591,14 +5623,55 @@ bool MainWindow::loadDoubleSidedImages(const QString& frontPath, const QString& 
     return true;
 }
 
+namespace {
+// 该 PID 是否仍是一个活着的 PCB_lightgraph 进程。仅 Windows 有实现；其它平台返回 true
+// （保守：不认识的平台一律当“还活着”，绝不误删）。
+bool pidLooksAlive(qint64 pid) {
+#ifdef Q_OS_WIN
+    if (pid <= 0) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    if (!h) return false;                      // 打不开 ⇒ 进程已不在
+    DWORD code = 0;
+    const bool ok = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return ok;
+#else
+    Q_UNUSED(pid);
+    return true;
+#endif
+}
+}  // namespace
+
+// 回收 temp/<PID> 中“owner 已死”的目录。只处理纯数字命名的直接子目录，
+// 其它名字（以及当前进程自己的目录）一律跳过。
+void MainWindow::purgeStaleTempDirs(const QString& tempRoot) {
+    QDir root(tempRoot);
+    if (!root.exists()) return;
+    const qint64 self = QCoreApplication::applicationPid();
+    const QStringList subs = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    int removed = 0;
+    for (const QString& name : subs) {
+        bool isPid = false;
+        const qint64 pid = name.toLongLong(&isPid);
+        if (!isPid || pid == self) continue;
+        if (pidLooksAlive(pid)) continue;       // 另一个实例还在用，别动
+        if (QDir(root.filePath(name)).removeRecursively()) ++removed;
+    }
+    if (removed > 0) qInfo("purged %d stale temp dir(s) under %s", removed, qPrintable(tempRoot));
+}
+
 void MainWindow::initTempWorkspace() {
     // 改动：临时工作目录从固定的 temp/ 改为按进程隔离的 temp/<PID>/。
     // 原因：原实现所有实例共用同一个 temp 目录与固定的 source.*/args.json 文件名，
     //       多实例同时运行时会发生互相删图、互相覆盖参数、自动重载串图等问题；
     // 目的：每个实例使用独立的临时目录，互不干扰，彻底隔离导入/编辑/保存的副作用。
     if (m_tempDirPath.isEmpty()) {
-        m_tempDirPath = QDir(QCoreApplication::applicationDirPath())
-                            .filePath(QString("temp/%1").arg(QCoreApplication::applicationPid()));
+        const QDir appDir(QCoreApplication::applicationDirPath());
+        m_tempDirPath = appDir.filePath(QString("temp/%1").arg(QCoreApplication::applicationPid()));
+        // 正常退出由 ~MainWindow 删掉本进程目录；但崩溃/被强杀/断电时走不到析构，
+        // 这些 <PID> 目录会一直堆着（实测本机累积 400+ 个、300+ MiB）。
+        // 这里只回收「owner 进程已不存在」的目录：仍有实例在跑的目录一律不碰。
+        purgeStaleTempDirs(appDir.filePath(QStringLiteral("temp")));
     }
     QDir tempDir(m_tempDirPath);
     if (!tempDir.exists()) {
@@ -5631,7 +5704,7 @@ void MainWindow::cleanupTempImages(const QString& keepImagePath) {
         if (keepSet.contains(currentAbs.toLower())) {
             continue;
         }
-        QFile::remove(currentAbs);
+        removeFileForcing(currentAbs);
         if (QString::compare(m_tempImagePath, currentAbs, Qt::CaseInsensitive) == 0) {
             m_tempImagePath.clear();
         }
@@ -5669,6 +5742,9 @@ QJsonObject MainWindow::projectArgs() const {
     const SideControlState frontState = editingBack ? m_sides[0].controls : readSideControlsFromUI();
     QJsonObject controls = sideControlsToJson(frontState);
     controls["surfaceFinishIndex"] = combo_surfaceFinish ? combo_surfaceFinish->currentIndex() : 0;
+    // 彩色丝印模式下界面工艺索引被锁为 0，但用户此前的普通丝印工艺（如喷锡）必须随工程保存，
+    // 否则重载后切回普通丝印会错误恢复成 ENIG。
+    controls["normalSurfaceFinishIndex"] = m_savedNormalFinishIndex;
     controls["maskColorIndex"] = combo_maskColor ? combo_maskColor->currentIndex() : 0;
     controls["lightEnable"] = check_lightEnable ? check_lightEnable->isChecked() : false;
     controls["showLEDOverlay"] = check_showLEDOverlay ? check_showLEDOverlay->isChecked() : false;
@@ -5786,7 +5862,8 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
     m_isApplyingArgs = true;
 
     const int finishIdx = controls.value("surfaceFinishIndex").toInt(combo_surfaceFinish ? combo_surfaceFinish->currentIndex() : 0);
-    m_savedNormalFinishIndex = finishIdx;
+    const int normalFinishIdx = controls.value("normalSurfaceFinishIndex").toInt(finishIdx);
+    m_savedNormalFinishIndex = (normalFinishIdx >= 0 && normalFinishIdx < 3) ? normalFinishIdx : finishIdx;
     setCombo(combo_surfaceFinish, m_silkMode == SilkMode::Color ? 0 : finishIdx);
     setCombo(combo_maskColor, controls.value("maskColorIndex").toInt(combo_maskColor ? combo_maskColor->currentIndex() : 0));
 
@@ -5832,6 +5909,11 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
             o.value("a").toInt(255)
         );
         m_ledStrips.append(s);
+    }
+    // LED-F6：工程里存的每条 radius 只是历史快照；渲染用的是全局滑块值。
+    // 载入后统一同步为当前滑块值，避免同一工程里 radius 字段与实际渲染半径长期不一致。
+    if (s_ledRad) {
+        for (LEDStrip& strip : m_ledStrips) strip.radius = s_ledRad->value();
     }
 
     m_regions.clear(m_origin.size()); m_regions.items = regions;
@@ -5891,9 +5973,6 @@ bool MainWindow::saveProjectToBlg(const QString& blgPath) {
     QJsonObject args = projectArgs();
     args["imageFileName"] = "source.png";
 
-    QStringList archiveFiles;
-    archiveFiles << psSingleQuoted(stageImagePath) << psSingleQuoted(stageArgsPath);
-
     if (isDoubleSidedMode() && !m_sides[1].origin.isNull()) {
         const QString stageBackPath = QDir(stagePath).filePath("source_back.png");
         if (!m_sides[1].origin.save(stageBackPath, "PNG")) {
@@ -5901,7 +5980,6 @@ bool MainWindow::saveProjectToBlg(const QString& blgPath) {
             return fail(QStringLiteral("暂存背面源图写入失败"));
         }
         args["backImageFileName"] = "source_back.png";
-        archiveFiles << psSingleQuoted(stageBackPath);
     }
 
     QSaveFile file(stageArgsPath);
@@ -5911,13 +5989,21 @@ bool MainWindow::saveProjectToBlg(const QString& blgPath) {
     const QString zipTempPath = QDir(stagePath).filePath("project.zip");
     if (QFile::exists(zipTempPath)) QFile::remove(zipTempPath);
 
-    const QString command = QString(
-        "$ErrorActionPreference='Stop'; Compress-Archive -LiteralPath @(%1) -DestinationPath %2 -Force")
-        .arg(archiveFiles.join(QStringLiteral(", ")), psSingleQuoted(zipTempPath));
+    // 路径全部经环境变量传入 PowerShell，不拼接进 -Command 文本：
+    // 用户名/目录名里的引号（包括 Unicode 智能引号）不会再破坏命令或被当作代码执行。
+    const QString command = QStringLiteral(
+        "$ErrorActionPreference='Stop';"
+        "$d=$env:PCBLG_STAGE;"
+        "$items=@((Join-Path $d 'source.png'),(Join-Path $d 'args.json'));"
+        "if(Test-Path (Join-Path $d 'source_back.png')){$items+=(Join-Path $d 'source_back.png')};"
+        "Compress-Archive -LiteralPath $items -DestinationPath (Join-Path $d 'project.zip') -Force");
 
     QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("PCBLG_STAGE"), stagePath);
+    proc.setProcessEnvironment(env);
     proc.start("powershell", QStringList() << "-NoProfile" << "-Command" << command);
-    if (!proc.waitForFinished(60000) || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+    if (!proc.waitForFinished(120000) || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
         const QString detail = QStringLiteral("工程归档失败：%1；exit=%2；%3").arg(proc.errorString()).arg(proc.exitCode()).arg(QString::fromLocal8Bit(proc.readAllStandardError()));
         setProperty("projectArchiveError", detail);
         statusBar()->showMessage(detail);
@@ -5959,13 +6045,32 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
     const QString extractRoot = QDir(unpackPath).filePath("content");
     QDir().mkpath(extractRoot);
 
-    const QString command = QString(
-        "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath %1 -DestinationPath %2 -Force")
-        .arg(psSingleQuoted(zipPath), psSingleQuoted(extractRoot));
+    // 解压前先校验条目数量、总解压体积、压缩比与路径，防止 ZIP 炸弹写满磁盘或目录穿越。
+    const QString command = QStringLiteral(
+        "$ErrorActionPreference='Stop';"
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem;"
+        "$z=[System.IO.Compression.ZipFile]::OpenRead($env:PCBLG_ZIP);"
+        "try{"
+        "if($z.Entries.Count -gt 64){throw 'too many entries'};"
+        "[long]$total=0;"
+        "foreach($e in $z.Entries){"
+        "$name=$e.FullName;"
+        "if($name.StartsWith('/') -or $name.StartsWith('\\') -or $name.Contains(':') -or $name.Contains('..')){throw 'unsafe entry path'};"
+        "if($e.Length -lt 0){throw 'invalid entry'};"
+        "$total+=$e.Length;"
+        "if($total -gt 536870912){throw 'archive expands beyond 512 MiB'};"
+        "if($e.Length -gt 8388608 -and ($e.CompressedLength -le 0 -or ($e.Length/$e.CompressedLength) -gt 200)){throw 'suspicious compression ratio'}"
+        "};"
+        "[System.IO.Compression.ZipFileExtensions]::ExtractToDirectory($z,$env:PCBLG_EXTRACT)"
+        "}finally{$z.Dispose()}");
 
     QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("PCBLG_ZIP"), zipPath);
+    env.insert(QStringLiteral("PCBLG_EXTRACT"), extractRoot);
+    proc.setProcessEnvironment(env);
     proc.start("powershell", QStringList() << "-NoProfile" << "-Command" << command);
-    if (!proc.waitForFinished(60000) || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+    if (!proc.waitForFinished(120000) || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
         const QString detail = QStringLiteral("工程归档失败：%1；exit=%2；%3").arg(proc.errorString()).arg(proc.exitCode()).arg(QString::fromLocal8Bit(proc.readAllStandardError()));
         setProperty("projectArchiveError", detail);
         statusBar()->showMessage(detail);
@@ -5989,6 +6094,8 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
     }
 
     if (extractedImages.isEmpty() || extractedArgsPath.isEmpty()) return false;
+    // 用 QFileInfo 取大小：未 open 的 QFile::size() 不保证 stat，上限会变成死代码。
+    if (QFileInfo(extractedArgsPath).size() > 16 * 1024 * 1024) return false;
     QFile argsFile(extractedArgsPath);
     if (!argsFile.open(QIODevice::ReadOnly)) return false;
     QJsonParseError parseError;
@@ -6013,7 +6120,8 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
     const QSize rawSize = reader.size();
     if (qint64(rawSize.width()) * rawSize.height() >= getMaxImportPixels()) {
         if (root.contains("regions")) {
-            QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("含区域的工程超过像素上限，不能自动缩放。"));
+            if (!m_automationSuppressDialogs)
+                QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("含区域的工程超过像素上限，不能自动缩放。"));
             return false;
         }
         reader.setScaledSize(scaleDownToPixelLimit(rawSize, getMaxImportPixels()));
@@ -6024,7 +6132,13 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
 
     // 若为双面艺术画工程，尝试解包背面源图
     QImage loadedBack;
-    if (root.value("artMode").toString() == QStringLiteral("double_sided") && root.contains("backImageFileName")) {
+    const bool projectWantsDoubleSided = root.value("artMode").toString() == QStringLiteral("double_sided");
+    if (projectWantsDoubleSided) {
+        if (!root.contains("backImageFileName") || root["backImageFileName"].toString().isEmpty()) {
+            if (!m_automationSuppressDialogs)
+                QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("双面工程缺少背面图信息，已取消导入以保护原工程数据。"));
+            return false;
+        }
         const QString backName = root["backImageFileName"].toString();
         if (!backName.isEmpty() && !backName.contains('/') && !backName.contains('\\')) {
             QString extractedBackPath;
@@ -6037,6 +6151,15 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
             if (!extractedBackPath.isEmpty()) {
                 QImageReader backReader(extractedBackPath);
                 backReader.setAutoTransform(true);
+                const QSize backRawSize = backReader.size();
+                if (qint64(backRawSize.width()) * backRawSize.height() >= getMaxImportPixels()) {
+                    if (root.contains("regions")) {
+                        if (!m_automationSuppressDialogs)
+                            QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("含区域的工程背面图超过像素上限，不能自动缩放。"));
+                        return false;
+                    }
+                    backReader.setScaledSize(scaleDownToPixelLimit(backRawSize, getMaxImportPixels()));
+                }
                 QImage backImg = backReader.read();
                 if (!backImg.isNull()) {
                     backImg = backImg.convertToFormat(QImage::Format_RGB32);
@@ -6047,6 +6170,11 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
                     loadedBack = backImg;
                 }
             }
+        }
+        if (loadedBack.isNull()) {
+            if (!m_automationSuppressDialogs)
+                QMessageBox::warning(this, QStringLiteral("导入失败"), QStringLiteral("双面工程缺少可解码的背面图，已取消导入以保护原工程数据。"));
+            return false;
         }
     }
 
@@ -6198,12 +6326,34 @@ void MainWindow::exportEprj3Project() {
     const QSize refSize = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
     const double aspect = (refSize.height() > 0) ? (double(refSize.width()) / double(refSize.height())) : 1.0;
     const bool hasImportedPhys = (m_boardPhysicalWidthMm > 0.5 && m_boardPhysicalHeightMm > 0.5);
-    const double defaultW = hasImportedPhys
-        ? m_boardPhysicalWidthMm
-        : ((aspect >= 1.0) ? 100.0 : std::round(100.0 * aspect * 10.0) / 10.0);
-    const double defaultH = hasImportedPhys
-        ? m_boardPhysicalHeightMm
-        : ((aspect >= 1.0) ? std::round((100.0 / aspect) * 10.0) / 10.0 : 100.0);
+    double defaultW = 0.0, defaultH = 0.0;
+    if (hasImportedPhys) {
+        defaultW = m_boardPhysicalWidthMm;
+        defaultH = m_boardPhysicalHeightMm;
+    } else if (aspect > 0.0 && std::isfinite(aspect)) {
+        if (aspect >= 1.0) {
+            defaultW = 100.0;
+            defaultH = std::round((100.0 / aspect) * 100.0) / 100.0;
+        } else {
+            defaultH = 100.0;
+            defaultW = std::round(100.0 * aspect * 100.0) / 100.0;
+        }
+        // 极端长宽比：若短边四舍五入后低于对话框下限 0.1mm，则由下限短边反推长边，
+        // 避免“默认值自己就违反宽高比容差”。
+        if (defaultW < 0.1) {
+            defaultW = 0.1;
+            defaultH = std::round((0.1 / aspect) * 100.0) / 100.0;
+        }
+        if (defaultH < 0.1) {
+            defaultH = 0.1;
+            defaultW = std::round((0.1 * aspect) * 100.0) / 100.0;
+        }
+        defaultW = qBound(0.1, defaultW, 500.0);
+        defaultH = qBound(0.1, defaultH, 500.0);
+    } else {
+        defaultW = 100.0;
+        defaultH = 100.0;
+    }
 
     QSettings settings;
     const QString savedDir = settings.value(QStringLiteral("eprj3/lastDir"), Eprj3Exporter::defaultProjectsDirectory()).toString();
@@ -6240,14 +6390,15 @@ void MainWindow::exportEprj3Project() {
     form->addWidget(btnBrowse, 1, 2);
 
     QDoubleSpinBox *spinW = new QDoubleSpinBox(&dlg);
-    spinW->setRange(5.0, 500.0);
-    spinW->setDecimals(1);
+    // 2 位小数 + 下限 0.1mm：极端长宽比（如 22:1）或小尺寸下等比计算不会被舍入/夹取破坏。
+    spinW->setRange(0.1, 500.0);
+    spinW->setDecimals(2);
     spinW->setSuffix(QStringLiteral(" mm"));
     spinW->setValue(defaultW);
 
     QDoubleSpinBox *spinH = new QDoubleSpinBox(&dlg);
-    spinH->setRange(5.0, 500.0);
-    spinH->setDecimals(1);
+    spinH->setRange(0.1, 500.0);
+    spinH->setDecimals(2);
     spinH->setSuffix(QStringLiteral(" mm"));
     spinH->setValue(defaultH);
 
