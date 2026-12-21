@@ -1,10 +1,10 @@
 ---
 name: pcb-lightgraph-mcp
-version: 1.8.1
-description: "用内置 MCP 服务操作 PCB_lightgraph 桌面应用：把 2D 插画调成可制造的 PCB 分层图纸（铜/阻焊/丝印/透光，支持透光/双面艺术画与普通/彩色丝印），支持 3D 金属质感与灯光材质预览、圆角/钥匙链圆孔与长条圆角开槽/外置挂耳、拖拽导入与提高兼容性开关、截图核对，以及导出图层与嘉立创 EDA 专业版 .eprj3 工程。当用户要求把图片做成 PCB 艺术画/灯光画，或提到 PCB_lightgraph 时使用。"
+version: 1.8.2-preRelease
+description: "用内置 MCP 服务操作 PCB_lightgraph 桌面应用：把 2D 插画调成可制造的 PCB 分层图纸（铜/阻焊/丝印/透光，支持透光/双面艺术画与普通/彩色丝印），支持 3D 金属质感与灯光材质预览、圆角/钥匙链圆孔与长条圆角开槽/外置挂耳、DXF/SVG 矢量板框、拖拽导入与提高兼容性开关、截图核对，以及导出图层、.eprj3 工程与非阻塞触发嘉立创 EDA 专业版 3D 预览。当用户要求把图片做成 PCB 艺术画/灯光画，或提到 PCB_lightgraph 时使用。"
 ---
 
-# PCB_lightgraph MCP 操作说明 (v1.8.1)
+# PCB_lightgraph MCP 操作说明 (v1.8.2-preRelease)
 
 PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程接口。你（agent）通过它导入图片、切换 2D/3D 与正背面视角、拖滑杆、开关分组、截图核对效果，并导出分层图纸或嘉立创 EDA 专业版 `.eprj3` 工程。
 
