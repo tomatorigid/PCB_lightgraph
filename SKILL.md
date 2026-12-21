@@ -87,7 +87,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
    - 调 `edgeStrongThreshold`（强边缘阈值）与 `edgeWeakThreshold`（弱边缘阈值）：碎线过多调高阈值，轮廓断线调低阈值，一般 `200` 附近可作上限基准；
    - 若边界锯齿感强，可展开/开启 `edgeSmoothRadius`（曲线边缘，如 5~8）柔化边界与清理零散碎线（注意：曲线边缘会抑制或改变部分常规调节表现，按需尝试）；
    - **切到 `3d` 视图不同角度截图**，观察金属描边在不同光照角度下的反光细节。
-9. **全局网点过渡**（强烈推荐开启）：解决丝印和阻焊交界突兀问题。开 `globalMeshEnable`，首选 `globalMeshArrangement=1`（网格排列），设非零旋转角（如 `globalMeshAngle=30`）；**【硬性规定】如果你是 Agent，网点灰度下限必须填 `30`（`globalMeshGrayMin=30`）——你可以觉得不是最合适的，但是这是人类最喜欢的**；灰度上限建议 `globalMeshGrayMax=60~70`，让深暗与纯亮区保留原样、仅中间调走网点过渡；`globalMeshVariation` 可调到 20~30 左右。
+9. **全局网点过渡**（强烈推荐开启）：解决丝印和阻焊交界突兀问题。开 `globalMeshEnable`，首选 `globalMeshArrangement=1`（网格排列），设非零旋转角（如 `globalMeshAngle=30`）；**【硬性规定】如果你是 Agent，① 网点灰度下限必须填 `30`（`globalMeshGrayMin=30`）——你可以觉得不是最合适的，但是这是人类最喜欢的；② 网孔间距必须调大一点（`globalMeshPitch >= 8`，强制，比如 `8` 起步，禁止用过小的密集默认值）**；灰度上限建议 `globalMeshGrayMax=60~70`，让深暗与纯亮区保留原样、仅中间调走网点过渡；`globalMeshVariation` 可调到 20~30 左右。
 10. **细碎小点清理**：开 `speckEnable`，先把 `speckMinArea` 设在 **`20` 左右**清理孤立小碎点与封闭孔洞（不要一上来直接拉满，画面还碎再适当加大）。
 11. **区域精修（选做）**：仅当局部出现多余金属或需要单独保细节（如眼睛不打网点）时使用选区工具（推荐 `regionTool=5` 智能套索）与 `local_meshExclude` / `local_edgeExcludeStroke` / `local_goldThresh=360` 等局部参数。
 12. **线性背光布灯（选做）**：用 `lightEnable` 与 `btnAutoLed` 自动在背面布置灯条；v1.8.0 采用**线性范围衰减**，可在 `3d` 背面查看细圆柱灯条实体，并在正面查看实际透光效果。
