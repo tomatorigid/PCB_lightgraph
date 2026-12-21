@@ -74,6 +74,8 @@ void MainWindow::setupAutomation() {
     if (s_copperDepth) s_copperDepth->setObjectName(QStringLiteral("copperDepthThreshold"));
     s_speckArea->setObjectName(QStringLiteral("speckMinArea"));
     check_speckEnable->setObjectName(QStringLiteral("speckEnable"));
+    if (s_edgeSpeckArea) s_edgeSpeckArea->setObjectName(QStringLiteral("edgeSpeckMinArea"));
+    if (check_edgeSpeckEnable) check_edgeSpeckEnable->setObjectName(QStringLiteral("edgeSpeckEnable"));
     check_expandPreviews->setObjectName(QStringLiteral("expandPreviews"));
     if (s_edgeSmooth) s_edgeSmooth->setObjectName(QStringLiteral("edgeSmoothRadius"));
     if (radio_edgeStroke) radio_edgeStroke->setObjectName(QStringLiteral("edgeStroke"));
@@ -386,7 +388,9 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
                 {"strokeCornerEffective",edgeEnabled && strokeMode && metal},
                 {"requirement",QStringLiteral("圆角/倒角仅在边缘操作开启、描边模式且使用金属时生效")}}},
             {"speck", QJsonObject{{"enabled",check_speckEnable && check_speckEnable->isChecked()},
-                {"minArea",s_speckArea ? s_speckArea->value() : 0}}},
+                {"minArea",s_speckArea ? s_speckArea->value() : 0},
+                {"edgeEnabled",check_edgeSpeckEnable && check_edgeSpeckEnable->isChecked()},
+                {"edgeMinArea",s_edgeSpeckArea ? s_edgeSpeckArea->value() : 0}}},
             {"display", QJsonObject{{"antialias", m_previewSmooth}}},
             {"curveEdge", QJsonObject{{"radius", s_edgeSmooth->value()}, {"enabled",check_edgeSmooth->isChecked()},
                 {"effectiveRadius",globalEdge.smoothRadius}}},

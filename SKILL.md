@@ -54,7 +54,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | 强/弱边缘阈值 | `edgeStrongThreshold` (`global_edgeMin`) / `edgeWeakThreshold` (`global_edgeMax`) | Canny 高/低边缘检测阈值；强边缘决定主轮廓触发，弱边缘决定相连细节线的延伸范围 |
 | 曲线边缘 | `groupEdgeSmooth` / `edgeSmoothEnable` / `edgeSmoothRadius` | 半径 0~12（在开启金属描边时打开可提升清晰感并消锯齿碎线，但会改变/抑制部分其他调节表现） |
 | 全局网点 | `globalMeshEnable` + `globalMeshShape/Arrangement/Polarity/Pitch/Angle/Jitter/GrayMin/GrayMax/Variation` | 形状：`0`圆孔 `1`方孔 `2`不规则圆点 `3`不规则方块；排列：`0`自适应灰度 `1`网格排列（首选） `2`交错 `3`散乱；极性：`0`越亮越实心 `1`越亮越透 |
-| 细碎小点 | `speckEnable` / `speckMinArea` | 面积 0~200 像素（含被金属线围住的封闭小碎点，建议从 `20` 左右起步按需微调） |
+| 细碎小点 / 细碎描边 | `speckEnable` / `speckMinArea`、`edgeSpeckEnable` / `edgeSpeckMinArea` | `speckMinArea`（0~200 像素）清理各层孤立小块（建议从 `20` 起步）；`edgeSpeckMinArea`（0~500 像素）专门清理描边/金属勾线产生的细碎小点与短碎线，不影响丝印/底色细节 |
 | 背面布灯与自动布灯 | `lightEnable` / `btnAutoLed` / `autoLedSense` | 线性衰减光照模型，3D 下可在背面看到立体细灯柱及对正面的透光影响（无雾状光晕） |
 | 导出 `.eprj3` 工程 | `btnExportEprj3` / `actionExportEprj3` | 弹出导出与嘉立创 EDA CLI 联动对话框（Agent 建议优先直接调用 `eprj3_export` 工具） |
 | 抗锯齿显示 | `antialiasDisplay` | 关掉后 2D 预览最多 5 色，适合核对分色 |

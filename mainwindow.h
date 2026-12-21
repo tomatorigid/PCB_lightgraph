@@ -73,6 +73,8 @@ private:
         int copperDepth = 150;
         bool speckEnable = false;
         int speckMinArea = 0;
+        bool edgeSpeckEnable = false;
+        int edgeSpeckMinArea = 0;
         bool edgeSmoothEnable = false;
         int edgeSmoothRadius = 8;
         bool globalMeshEnable = false;
@@ -419,6 +421,8 @@ private:
     QSlider *s_copperDepth; // 敷铜层较深阈值
     QCheckBox *check_speckEnable = nullptr; // 清除细碎小点（按连通面积）
     QSlider *s_speckArea = nullptr; // 细碎小点面积阈值（像素）
+    QCheckBox *check_edgeSpeckEnable = nullptr; // 清除细碎描边（按描边连通面积）
+    QSlider *s_edgeSpeckArea = nullptr; // 细碎描边面积阈值（像素）
     QSlider *s_edgeSmooth = nullptr; // 曲线边缘：交界平滑强度（像素半径）
     QCheckBox *check_globalMesh = nullptr; // 全局网点开关
     QComboBox *combo_globalMeshShape = nullptr;
@@ -531,6 +535,7 @@ private:
     QCheckBox *check_holeMetalRing = nullptr;
     QSlider *s_holeRingWidth = nullptr;
     QGroupBox *m_groupSpeck = nullptr;
+    QGroupBox *m_groupEdgeSpeck = nullptr;
     QGroupBox *m_groupGlobalMesh = nullptr;
     QGroupBox *m_groupLight = nullptr;
     QGroupBox *m_groupBareSubstrate = nullptr;

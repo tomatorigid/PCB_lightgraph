@@ -567,6 +567,31 @@ void MainWindow::setupUI() {
         if (!m_origin.isNull() && !m_isApplyingArgs) updateProcess();
     });
 
+    // 细碎描边的面积阈值：独立可折叠开关栏目（展开 = 启用，收起 = 关闭）
+    QGroupBox *group_edgeSpeck = new QGroupBox;
+    m_groupEdgeSpeck = group_edgeSpeck;
+    QVBoxLayout *edgeSpeckGroupLayout = new QVBoxLayout(group_edgeSpeck);
+    edgeSpeckGroupLayout->setContentsMargins(9, 4, 9, 9);
+    check_edgeSpeckEnable = new QCheckBox(group_edgeSpeck);
+    check_edgeSpeckEnable->setObjectName(QStringLiteral("edgeSpeckEnable"));
+    check_edgeSpeckEnable->hide(); // 功能开关已并入分组展开状态：展开=启用，收起=关闭
+    QWidget *edgeSpeckDetailWidget = new QWidget(group_edgeSpeck);
+    QVBoxLayout *edgeSpeckDetailLayout = new QVBoxLayout(edgeSpeckDetailWidget);
+    edgeSpeckDetailLayout->setContentsMargins(0, 0, 0, 0);
+    s_edgeSpeckArea = createSlider(QStringLiteral("细碎描边面积 (像素)"), 0, 500, 0, edgeSpeckDetailLayout);
+    edgeSpeckGroupLayout->addWidget(edgeSpeckDetailWidget);
+    ctrl->addWidget(group_edgeSpeck);
+    m_collapsibleGroups.insert(group_edgeSpeck, edgeSpeckDetailWidget);
+    m_groupToggleCheckbox.insert(group_edgeSpeck, check_edgeSpeckEnable);
+    group_edgeSpeck->installEventFilter(this);
+    edgeSpeckDetailWidget->setMaximumHeight(0);
+    edgeSpeckDetailWidget->hide();
+    connect(check_edgeSpeckEnable, &QCheckBox::toggled, this, [this, edgeSpeckDetailWidget](bool enabled) {
+        toggleContent(edgeSpeckDetailWidget, enabled);
+        if (s_edgeSpeckArea) s_edgeSpeckArea->setEnabled(enabled);
+        if (!m_origin.isNull() && !m_isApplyingArgs) updateProcess();
+    });
+
     // 全局网点：独立可折叠分组（展开 = 启用，收起 = 关闭）
     QGroupBox *group_globalMesh = new QGroupBox;
     m_groupGlobalMesh = group_globalMesh;
@@ -2629,6 +2654,12 @@ void MainWindow::retranslateUi() {
     if (s_speckArea) s_speckArea->setToolTip(AppLang::tr("连通块像素数小于该值时视为细碎小点；区域参数里可单独覆盖。",
                                                          "Connected components smaller than this area (px) are treated as specks; can be overridden per region."));
 
+    if (m_groupEdgeSpeck) m_groupEdgeSpeck->setTitle(AppLang::tr("细碎描边的面积阈值", "Edge Stroke Speck Threshold"));
+    if (check_edgeSpeckEnable) check_edgeSpeckEnable->setToolTip(AppLang::tr("展开启用后，在描边叠加到图层前自动过滤掉面积小于阈值的孤立碎点/短碎线，不影响正常丝印与底色细节。",
+                                                                              "When enabled, removes isolated tiny edge dots/fragments smaller than this area before compositing onto layers."));
+    if (s_edgeSpeckArea) s_edgeSpeckArea->setToolTip(AppLang::tr("仅针对边缘描边/金属勾线：连通面积小于该像素数的孤立碎描边会被直接清除（0 表示不过滤）。",
+                                                                 "Applies only to edge/metal strokes: isolated stroke components smaller than this area (px) are removed (0 = off)."));
+
     if (m_groupGlobalMesh) m_groupGlobalMesh->setTitle(AppLang::tr("全局网点（网孔灰度丝印）", "Global Halftone Mesh (Silkscreen)"));
     if (check_globalMesh) check_globalMesh->setToolTip(AppLang::tr("开启后整张图按网孔灰度渲染丝印，区域里单独开启的网点优先级更高。",
                                                                      "Renders silkscreen as halftone dots globally; per-region halftone overrides when enabled."));
@@ -2720,6 +2751,7 @@ void MainWindow::retranslateUi() {
     setTitles(s_copperDepth, "敷铜层较深阈值", "Copper Depth Threshold");
     if (s_copperDepth) s_copperDepth->setToolTip(AppLang::tr("拖到 -1：全部触发（非金属非丝印区全部阻焊下铺铜）；拖到 256：全部不触发（无阻焊下铺铜）", "Drag to -1: all on (copper under mask everywhere except metal/silk); drag to 256: all off"));
     setTitles(s_speckArea, "细碎小点面积 (像素)", "Speck Min Area (px)");
+    setTitles(s_edgeSpeckArea, "细碎描边面积 (像素)", "Min Edge Stroke Area (px)");
     setTitles(s_globalMeshPitch, "网孔间距 (像素)", "Dot Pitch (px)");
     setTitles(s_globalMeshAngle, "排列角度", "Grid Angle");
     setTitles(s_globalMeshJitter, "抖动灰度 (曝光 -100..+100)", "Exposure Bias (-100..+100)");
@@ -2926,6 +2958,8 @@ MainWindow::SideControlState MainWindow::readSideControlsFromUI() const {
     if (s_copperDepth) st.copperDepth = s_copperDepth->value();
     if (check_speckEnable) st.speckEnable = check_speckEnable->isChecked();
     if (s_speckArea) st.speckMinArea = s_speckArea->value();
+    if (check_edgeSpeckEnable) st.edgeSpeckEnable = check_edgeSpeckEnable->isChecked();
+    if (s_edgeSpeckArea) st.edgeSpeckMinArea = s_edgeSpeckArea->value();
     if (check_edgeSmooth) st.edgeSmoothEnable = check_edgeSmooth->isChecked();
     if (s_edgeSmooth) st.edgeSmoothRadius = s_edgeSmooth->value();
     if (check_globalMesh) st.globalMeshEnable = check_globalMesh->isChecked();
@@ -2996,6 +3030,10 @@ void MainWindow::applySideControlsToUI(const SideControlState& st) {
     setSlider(s_speckArea, st.speckMinArea);
     if (s_speckArea && check_speckEnable) s_speckArea->setEnabled(check_speckEnable->isChecked());
 
+    setCheck(check_edgeSpeckEnable, st.edgeSpeckEnable);
+    setSlider(s_edgeSpeckArea, st.edgeSpeckMinArea);
+    if (s_edgeSpeckArea && check_edgeSpeckEnable) s_edgeSpeckArea->setEnabled(check_edgeSpeckEnable->isChecked());
+
     setSlider(s_edgeSmooth, st.edgeSmoothRadius);
     setCheck(check_edgeSmooth, st.edgeSmoothEnable);
 
@@ -3033,6 +3071,8 @@ QJsonObject MainWindow::sideControlsToJson(const SideControlState& st) const {
     controls["copperDepth"] = st.copperDepth;
     controls["speckEnable"] = st.speckEnable;
     controls["speckMinArea"] = st.speckMinArea;
+    controls["edgeSpeckEnable"] = st.edgeSpeckEnable;
+    controls["edgeSpeckMinArea"] = st.edgeSpeckMinArea;
     controls["edgeSmoothEnable"] = st.edgeSmoothEnable;
     controls["edgeSmoothRadius"] = st.edgeSmoothRadius;
     controls["globalMeshEnable"] = st.globalMeshEnable;
@@ -3069,6 +3109,8 @@ MainWindow::SideControlState MainWindow::sideControlsFromJson(const QJsonObject&
     st.copperDepth = controls.value("copperDepth").toInt(st.copperDepth);
     st.speckEnable = controls.value("speckEnable").toBool(st.speckEnable);
     st.speckMinArea = controls.value("speckMinArea").toInt(st.speckMinArea);
+    st.edgeSpeckEnable = controls.value("edgeSpeckEnable").toBool(st.edgeSpeckEnable);
+    st.edgeSpeckMinArea = controls.value("edgeSpeckMinArea").toInt(st.edgeSpeckMinArea);
     const bool legacySmooth = !controls.contains("edgeSmoothEnable") && controls.contains("edgeSmoothRadius")
         && controls.value("edgeSmoothRadius").toInt() > 0;
     const int savedSmooth = controls.value("edgeSmoothRadius").toInt(st.edgeSmoothRadius);
@@ -4171,6 +4213,62 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             groups[{params[Regions::EdgeMin], params[Regions::EdgeMax], edge.mode, edge.useMetal,
                     width, edge.useMetal && edge.exposeMetal}].insert(it.key());
         }
+        const int edgeSpeckMinAreaOrig = (check_edgeSpeckEnable && check_edgeSpeckEnable->isChecked() && s_edgeSpeckArea)
+            ? s_edgeSpeckArea->value() : 0;
+        const double edgeAreaRatio = (m_origin.width() > 0 && m_origin.height() > 0)
+            ? (double(renderOrigin.width()) * double(renderOrigin.height()))
+                / (double(m_origin.width()) * double(m_origin.height()))
+            : 1.0;
+        const int edgeSpeckMinAreaScaled = (edgeSpeckMinAreaOrig > 0)
+            ? qMax(1, int(std::llround(double(edgeSpeckMinAreaOrig) * edgeAreaRatio))) : 0;
+        auto filterEdgeMaskSpecks = [](QImage& mask, int minAreaPx) {
+            if (minAreaPx <= 1 || mask.isNull()) return;
+            const int mw = mask.width();
+            const int mh = mask.height();
+            if (mw <= 0 || mh <= 0) return;
+            const size_t total = size_t(mw) * size_t(mh);
+            std::vector<uint8_t> visited(total, 0);
+            std::vector<int> queue;
+            std::vector<int> comp;
+            queue.reserve(256);
+            comp.reserve(256);
+            static constexpr int dx8[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+            static constexpr int dy8[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+            for (int y = 0; y < mh; ++y) {
+                const uchar* row = mask.constScanLine(y);
+                for (int x = 0; x < mw; ++x) {
+                    const size_t startIdx = size_t(y) * size_t(mw) + size_t(x);
+                    if (row[x] == 0 || visited[startIdx]) continue;
+                    visited[startIdx] = 1;
+                    queue.clear();
+                    comp.clear();
+                    queue.push_back(int(startIdx));
+                    size_t head = 0;
+                    while (head < queue.size()) {
+                        const int cur = queue[head++];
+                        comp.push_back(cur);
+                        const int cx = cur % mw;
+                        const int cy = cur / mw;
+                        for (int d = 0; d < 8; ++d) {
+                            const int nx = cx + dx8[d];
+                            const int ny = cy + dy8[d];
+                            if (nx < 0 || ny < 0 || nx >= mw || ny >= mh) continue;
+                            const size_t nidx = size_t(ny) * size_t(mw) + size_t(nx);
+                            if (visited[nidx]) continue;
+                            if (mask.constScanLine(ny)[nx] == 0) continue;
+                            visited[nidx] = 1;
+                            queue.push_back(int(nidx));
+                        }
+                    }
+                    if (int(comp.size()) < minAreaPx) {
+                        for (int idx : comp) {
+                            mask.scanLine(idx / mw)[idx % mw] = 0;
+                        }
+                    }
+                }
+            }
+        };
+
         const quint32* owners = regionContext.owners.constData();
         for (auto group = groups.cbegin(); group != groups.cend(); ++group) {
             const auto [minimum, maximum, mode, useMetal, width, exposeMetal] = group.key();
@@ -4180,6 +4278,7 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             QImage edgeMask = m_edgeSharpener.buildEdgeMaskForImage(renderOrigin, edgeMode, minimum, maximum,
                 m_edgePrefilterEnabled, m_edgePrefilterKernelSize, m_edgePrefilterSigma);
             if (width > 1) edgeMask = EdgeSharpener::thickenMask(edgeMask, width, m_edgeCorner);
+            if (edgeSpeckMinAreaScaled > 1) filterEdgeMaskSpecks(edgeMask, edgeSpeckMinAreaScaled);
             const bool allOwners = !owned || group.value().size() == regionContext.edges.size();
             auto belongs = [&](int x, int y) {
                 return allOwners || group.value().contains(owners[qsizetype(y) * renderOrigin.width() + x]);
