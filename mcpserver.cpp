@@ -241,6 +241,15 @@ QJsonArray McpServer::tools()
         p.insert(QStringLiteral("simplifyContours"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否轻度简化像素轮廓以减小文件体积（默认 false）")));
         result.append(tool(QStringLiteral("eprj3_export"), QStringLiteral("导出嘉立创 EDA 专业版 .eprj3 文件夹工程"), p, QJsonArray{QStringLiteral("directory")}));
     }
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("eprj3FilePath"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：.eprj3 文件完整路径（省略时自动使用最近一次 eprj3_export 导出的工程）")));
+        p.insert(QStringLiteral("isColorSilk"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否按彩色丝印同步 3D 预览（省略时自动按当前工程丝印模式）")));
+        result.append(tool(QStringLiteral("jlc_open_3d"), QStringLiteral("非阻塞启动嘉立创 EDA 专业版一键导入 .eprj3 并进入 3D 预览（立即返回，配合 jlc_3d_status 轮询进度）"), p, QJsonArray{}));
+    }
+    {
+        result.append(tool(QStringLiteral("jlc_3d_status"), QStringLiteral("非阻塞查询嘉立创 EDA 一键导入与 3D 预览的实时加载进度与状态"), QJsonObject()));
+    }
     result.append(tool(QStringLiteral("app_state"), QStringLiteral("读取应用状态"), QJsonObject()));
     return result;
 }

@@ -438,6 +438,25 @@ private:
     bool m_compatMode = false;
     bool m_mcpEnabled = true;
     int m_mcpPort = 18765;
+
+    // MCP 非阻塞嘉立创 EDA 3D 预览任务状态
+    struct Jlc3DTaskState {
+        QString state = QStringLiteral("idle"); // "idle" | "detecting" | "running" | "done" | "error"
+        int percent = 0;
+        QString stage;
+        QString error;
+        QString eprj3FilePath;
+        QString cliMode;
+        QString exePath;
+        QString sessionId;
+        bool cliFound = false;
+        bool isColorSilk = false;
+        bool silkSyncedIn3D = false;
+        qint64 startedAtMs = 0;
+        qint64 finishedAtMs = 0;
+    };
+    Jlc3DTaskState m_jlc3dTask;
+    QString m_lastExportedEprj3Path;
     QSlider *s_ledIntensity; // 灯光中心不透明度控制 (0-255)
     QCheckBox *check_showLEDOverlay; // 在主预览上叠加显示灯光与范围
     QCheckBox *check_bareSubstrateEnable;

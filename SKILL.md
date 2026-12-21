@@ -27,6 +27,8 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | `preview_state` / `preview_zoom` / `preview_pointer` | 预览区状态 / 缩放 / 模拟鼠标 |
 | `layers_export` | 导出生产图层到 `directory`（透光艺术画 4 层 / 双面艺术画 6 层，按工艺自动命名 ENIG/HASL/OSP） |
 | `eprj3_export` | 导出嘉立创 EDA 专业版 `.eprj3` 文件夹工程（`directory`、`projectName`、可选 `widthMm`、`heightMm`、`simplifyContours`，生成在 `directory/projectName/` 下） |
+| `jlc_open_3d` | **非阻塞**启动嘉立创 EDA 一键导入 `.eprj3` 并进入 3D 预览（可选 `eprj3FilePath`，省略时默认使用最近一次 `eprj3_export` 产物），立即返回 |
+| `jlc_3d_status` | **非阻塞**轮询嘉立创 EDA 一键导入与 3D 预览的实时进度（`state`: `idle`/`detecting`/`running`/`done`/`error`、`percent`: 0..100、`stage`、`elapsedMs`） |
 
 预览视图名：`composite`（合成）、`3d`（3D 金属/透光实时预览）、`Top_Copper`、`Top_Mask`、`Top_Silk`、`Bottom_Copper`、`Bottom_Mask`、`Bottom_Silk`。
 
@@ -90,7 +92,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 11. **区域精修（选做）**：仅当局部出现多余金属或需要单独保细节（如眼睛不打网点）时使用选区工具（推荐 `regionTool=5` 智能套索）与 `local_meshExclude` / `local_edgeExcludeStroke` / `local_goldThresh=360` 等局部参数。
 12. **线性背光布灯（选做）**：用 `lightEnable` 与 `btnAutoLed` 自动在背面布置灯条；v1.8.0 采用**线性范围衰减**，可在 `3d` 背面查看细圆柱灯条实体，并在正面查看实际透光效果。
 13. **自动开圆角与包边挂孔（默认收尾步骤）**：展开 `groupBoardShape`，自动设置合适的圆角（如 `cornerRadius=8~15`），并开启包边钥匙链孔（`holeEnable=true`、`holeMetalRing=true`，按画面构图选择不遮挡主体的 `holePreset` 或开启 `holeExternalTab=true` 外置挂耳）。
-14. **收尾与导出**：向用户确认满意后，`project_save` 存 `.pcblg` 工程，按需要执行 `layers_export` 导出图层和/或 `eprj3_export` 导出嘉立创 EDA 专业版 `.eprj3` 工程，并报告 `enig.percent` 等关键数字。
+14. **收尾、导出与尝试打开嘉立创 3D 预览**：向用户确认满意后，`project_save` 存 `.pcblg` 工程，按需要执行 `layers_export` 与 `eprj3_export` 导出 `.eprj3` 工程；导出完成后**主动尝试调用 `jlc_open_3d`**（非阻塞），并间隔几秒轮询 `jlc_3d_status` 向用户播报加载进度（`percent` / `stage`）直至 `state == "done"`（若本机未安装嘉立创 EDA 或未开半离线/离线模式，`state == "error"` 时如实提示即可），最后报告 `enig.percent` 等关键数字。
 
 ## 工作流 B：彩色丝印 · 双面艺术画（v1.8.0 新增）
 
@@ -105,8 +107,9 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
    - **覆铜层较深阈值（`copperDepthThreshold`）**：在阻焊与暗部之间拉开一层质感层次。
 4. **背面独立调参**：点击 `previewSideBack` 切换到背面，重复上述「金属裸露 → 细碎小点 → 金属描边与 3D 反光核对 → 覆铜较深阈值」流程（双面模式正背面参数完全独立）。
 5. **自动开圆角与包边挂孔（默认收尾步骤）**：展开 `groupBoardShape`，自动设置合适的圆角（如 `cornerRadius=8~15`），开启 `holeEnable=true` 与 `holeMetalRing=true`（PTH 沉金包边环），按画面构图选择不遮挡主体的 `holePreset`（或勾选 `holeExternalTab=true` 外置凸出挂耳），如需条带挂孔可通过 `holeShape=1` 切换居中长条圆角开槽（`holeSlotLength` 上限自动计算，拉满即最宽安全开槽）。
-6. **导出与嘉立创打样注意**：
+6. **导出、尝试打开嘉立创 3D 预览与打样注意**：
    - `layers_export` 会输出正反共 6 层图纸；`eprj3_export` 会自动附带彩色丝印贴图与板框/开孔，直接兼容嘉立创 EDA 专业版。
+   - 导出 `.eprj3` 后，**主动尝试调用 `jlc_open_3d`**（非阻塞）并通过 `jlc_3d_status` 轮询加载进度直至完成，让用户直接在嘉立创 EDA 专业版中查看最终 3D 彩印效果（若未检测到 CLI 或未在半离线/离线模式则提示用户手动打开）。
    - 若使用 `.eprj3` 去嘉立创下单，**彩色丝印工艺下单时务必在下单页核对并选择：白色阻焊 + 沉金工艺 + 彩色丝印**，同时注意 `enig.percent` 控制在 20% 以内。
 
 ## 补充说明与参考示例

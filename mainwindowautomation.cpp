@@ -4,8 +4,10 @@
 #include "gpurenderbackend.h"
 #include "automationui.h"
 #include "mcpserver.h"
+#include "jlcedacli.h"
 #include <QApplication>
 #include <QBuffer>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QVariantAnimation>
@@ -531,6 +533,30 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
             }}
         };
     }
+    auto buildJlc3DStatusJson = [this]() -> QJsonObject {
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        const qint64 elapsedMs = (m_jlc3dTask.startedAtMs > 0)
+            ? ((m_jlc3dTask.finishedAtMs > 0 ? m_jlc3dTask.finishedAtMs : nowMs) - m_jlc3dTask.startedAtMs)
+            : 0;
+        return QJsonObject{
+            {"ok", true},
+            {"state", m_jlc3dTask.state},
+            {"busy", m_jlc3dTask.state == QStringLiteral("detecting") || m_jlc3dTask.state == QStringLiteral("running")},
+            {"percent", m_jlc3dTask.percent},
+            {"stage", m_jlc3dTask.stage},
+            {"error", m_jlc3dTask.error},
+            {"eprj3FilePath", m_jlc3dTask.eprj3FilePath},
+            {"lastExportedEprj3Path", m_lastExportedEprj3Path},
+            {"cliFound", m_jlc3dTask.cliFound},
+            {"cliMode", m_jlc3dTask.cliMode},
+            {"isColorSilk", m_jlc3dTask.isColorSilk},
+            {"silkSyncedIn3D", m_jlc3dTask.silkSyncedIn3D},
+            {"elapsedMs", double(qMax<qint64>(0, elapsedMs))}
+        };
+    };
+    if (name == "jlc_3d_status") {
+        return buildJlc3DStatusJson();
+    }
     if (QApplication::activeModalWidget()) return failure("Close the active modal dialog before operating the project or preview");
     if (name == "project_open") {
         if (m_automationUi->busy()) return failure("Wait for slider animation to finish");
@@ -597,6 +623,7 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
 
         const Eprj3ExportResult res = exportEprj3ToDirectory(opts);
         if (!res.ok) return failure(res.errorMessage.isEmpty() ? QStringLiteral("eprj3 export failed") : res.errorMessage);
+        m_lastExportedEprj3Path = res.eprj3FilePath;
         if (args.value("showResultDialog").toBool(false)) {
             showEprj3ExportResultDialog(res);
         }
@@ -611,6 +638,104 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
             {"colorImageCount", res.colorImageCount},
             {"totalSubpaths", res.totalSubpaths}
         };
+    }
+    if (name == "jlc_open_3d") {
+        if (m_jlc3dTask.state == QStringLiteral("detecting") || m_jlc3dTask.state == QStringLiteral("running")) {
+            QJsonObject st = buildJlc3DStatusJson();
+            st.insert(QStringLiteral("started"), false);
+            st.insert(QStringLiteral("alreadyRunning"), true);
+            return st;
+        }
+        QString eprj3Path = args.value("eprj3FilePath").toString().trimmed();
+        if (eprj3Path.isEmpty()) eprj3Path = m_lastExportedEprj3Path;
+        if (eprj3Path.isEmpty() || !QFileInfo::exists(eprj3Path)) {
+            return failure(QStringLiteral("未找到可用的 .eprj3 文件，请先调用 eprj3_export 或传入有效的 eprj3FilePath"));
+        }
+
+        const bool colorSilk = args.contains("isColorSilk")
+            ? args.value("isColorSilk").toBool()
+            : isColorSilkMode();
+        const QString maskColorKey = currentMaskColorKey();
+        const QString finishKey = currentSurfaceFinishKey();
+        const QString prevSessionId = m_jlc3dTask.sessionId;
+
+        m_jlc3dTask = Jlc3DTaskState{};
+        m_jlc3dTask.state = QStringLiteral("detecting");
+        m_jlc3dTask.percent = 3;
+        m_jlc3dTask.stage = QStringLiteral("正在检测嘉立创 EDA 专业版 CLI 与运行模式...");
+        m_jlc3dTask.eprj3FilePath = eprj3Path;
+        m_jlc3dTask.isColorSilk = colorSilk;
+        m_jlc3dTask.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+
+        JlcEdaCli::detectModeAsync(this, [this, eprj3Path, prevSessionId, colorSilk, maskColorKey, finishKey](const JlcEdaCli::ModeInfo& info) {
+            m_jlc3dTask.cliFound = info.cliFound;
+            m_jlc3dTask.cliMode = info.mode;
+            m_jlc3dTask.exePath = info.exePath;
+            if (!info.cliFound || info.exePath.isEmpty()) {
+                m_jlc3dTask.state = QStringLiteral("error");
+                m_jlc3dTask.percent = 0;
+                m_jlc3dTask.stage = QStringLiteral("未检测到嘉立创 EDA 专业版 CLI");
+                m_jlc3dTask.error = info.error.isEmpty()
+                    ? QStringLiteral("未检测到嘉立创 EDA 专业版 CLI，请确认已安装嘉立创 EDA 专业版。")
+                    : info.error;
+                m_jlc3dTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                return;
+            }
+            if (!info.isHalfOfflineOrOffline()) {
+                m_jlc3dTask.state = QStringLiteral("error");
+                m_jlc3dTask.percent = 0;
+                m_jlc3dTask.stage = QStringLiteral("嘉立创 EDA 未处于半离线或离线模式");
+                m_jlc3dTask.error = QStringLiteral("当前嘉立创 EDA 模式为 %1，需要半离线（HALF_OFFLINE）或离线（OFFLINE）模式才能通过 CLI 自动打开 3D 预览。")
+                    .arg(info.mode.isEmpty() ? QStringLiteral("未连接/在线") : info.mode);
+                m_jlc3dTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                return;
+            }
+
+            m_jlc3dTask.state = QStringLiteral("running");
+            m_jlc3dTask.percent = 8;
+            m_jlc3dTask.stage = QStringLiteral("已连接嘉立创 EDA（%1），正在导入工程并打开 3D 预览...").arg(info.mode);
+
+            JlcEdaCli::openIn3DPreviewAsync(
+                info.exePath,
+                eprj3Path,
+                prevSessionId,
+                colorSilk,
+                maskColorKey,
+                finishKey,
+                this,
+                [this](int pct, const QString& msg) {
+                    m_jlc3dTask.percent = qBound(0, pct, 100);
+                    m_jlc3dTask.stage = msg;
+                },
+                [this, exePath = info.exePath](const JlcEdaCli::ActionResult& ar) {
+                    m_jlc3dTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                    m_jlc3dTask.silkSyncedIn3D = ar.silkSyncedIn3D;
+                    if (!ar.sessionId.isEmpty()) {
+                        m_jlc3dTask.sessionId = ar.sessionId;
+                    }
+                    if (ar.ok) {
+                        m_jlc3dTask.state = QStringLiteral("done");
+                        m_jlc3dTask.percent = 100;
+                        m_jlc3dTask.stage = QStringLiteral("已在嘉立创 EDA 专业版中打开 3D 预览");
+                        m_jlc3dTask.error.clear();
+                        if (!ar.sessionId.isEmpty()) {
+                            JlcEdaCli::releaseSessionAsync(exePath, ar.sessionId, false);
+                            m_jlc3dTask.sessionId.clear();
+                        }
+                    } else {
+                        m_jlc3dTask.state = QStringLiteral("error");
+                        m_jlc3dTask.stage = QStringLiteral("打开嘉立创 3D 预览失败");
+                        m_jlc3dTask.error = ar.error.isEmpty()
+                            ? QStringLiteral("嘉立创 CLI 导入或进入 3D 预览失败")
+                            : ar.error;
+                    }
+                });
+        });
+
+        QJsonObject st = buildJlc3DStatusJson();
+        st.insert(QStringLiteral("started"), true);
+        st.insert(QStringLiteral("alreadyRunning"), false);
+        return st;
     }
     const QString view = args.value("view").toString("composite");
     if (name == "preview_screenshot" && view.compare(QStringLiteral("eprj3_dialog"), Qt::CaseInsensitive) == 0) {
