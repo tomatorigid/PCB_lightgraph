@@ -224,24 +224,49 @@ VectorizedLayer vectorizeBinaryMask(
     // 方向定义（屏幕坐标 gy 向下）：0=右(+1,0)  1=下(0,+1)  2=左(-1,0)  3=上(0,-1)
     // 映射到 PCB Y-up 坐标后：前景在边左侧 => 外轮廓逆时针 (+面积)，内洞顺时针 (-面积)
     std::vector<uint8_t> outEdges(size_t(gw) * size_t(gh), 0);
-    auto fg = [&](int lx, int ly) -> bool {
-        if (lx < 0 || lx >= bw || ly < 0 || ly >= bh) return false;
-        return bin[size_t(ly + minY) * size_t(imgW) + size_t(lx + minX)] != 0;
-    };
-
+    // 用“相邻像素 0/1 转场”一次生成全部边界边，替代原先对每个前景像素做 4 次
+    // neighbor 判断（含越界检查与两次乘加）。转场只发生在真实边界上，写入次数与
+    // 边数同阶，且每条边的方向/位置与原实现逐条对应，输出位图完全一致。
+    // 水平转场：决定竖直边（dir=1 下 / dir=3 上）。
     for (int ly = 0; ly < bh; ++ly) {
         const uint8_t *row = bin.data() + size_t(ly + minY) * size_t(imgW) + minX;
+        uint8_t *e0 = outEdges.data() + size_t(ly) * size_t(gw);
+        uint8_t *e1 = e0 + gw;
+        int prev = 0;
         for (int lx = 0; lx < bw; ++lx) {
-            if (!row[lx]) continue;
-            // 上边（若上方为背景）：(lx+1, ly) -> (lx, ly)，dir=2 (左)
-            if (!fg(lx, ly - 1)) outEdges[size_t(ly) * size_t(gw) + size_t(lx + 1)] |= (1u << 2);
-            // 左边（若左方为背景）：(lx, ly) -> (lx, ly+1)，dir=1 (下)
-            if (!fg(lx - 1, ly)) outEdges[size_t(ly) * size_t(gw) + size_t(lx)] |= (1u << 1);
-            // 下边（若下方为背景）：(lx, ly+1) -> (lx+1, ly+1)，dir=0 (右)
-            if (!fg(lx, ly + 1)) outEdges[size_t(ly + 1) * size_t(gw) + size_t(lx)] |= (1u << 0);
-            // 右边（若右方为背景）：(lx+1, ly+1) -> (lx+1, ly)，dir=3 (上)
-            if (!fg(lx + 1, ly)) outEdges[size_t(ly + 1) * size_t(gw) + size_t(lx + 1)] |= (1u << 3);
+            const int cur = row[lx];
+            if (cur != prev) {
+                if (cur) e0[lx] |= uint8_t(1u << 1);       // 左方为背景：左边 (lx,ly)->(lx,ly+1)，dir=1
+                else     e1[lx] |= uint8_t(1u << 3);       // 右方为背景：右边 (lx,ly+1)->(lx,ly)，dir=3
+            }
+            prev = cur;
         }
+        if (prev) e1[bw] |= uint8_t(1u << 3);              // 行末仍为前景：最右侧边 dir=3
+    }
+    // 垂直转场：决定水平边（dir=2 左 / dir=0 右）。
+    for (int ly = 0; ly + 1 < bh; ++ly) {
+        const uint8_t *row = bin.data() + size_t(ly + minY) * size_t(imgW) + minX;
+        const uint8_t *nrow = row + imgW;
+        uint8_t *e1 = outEdges.data() + size_t(ly + 1) * size_t(gw);
+        for (int lx = 0; lx < bw; ++lx) {
+            if (row[lx] == nrow[lx]) continue;
+            if (nrow[lx]) e1[lx + 1] |= uint8_t(1u << 2);  // 下方为前景、上方背景：上边 dir=2
+            else          e1[lx] |= uint8_t(1u << 0);      // 下方为背景：下边 dir=0
+        }
+    }
+    // 首行上边、末行下边（越过 bbox 即视为背景）。
+    {
+        const uint8_t *row = bin.data() + size_t(minY) * size_t(imgW) + minX;
+        uint8_t *e0 = outEdges.data();
+        for (int lx = 0; lx < bw; ++lx)
+            if (row[lx]) e0[lx + 1] |= uint8_t(1u << 2);
+    }
+    // 末行下边：bh==1 时与首行同一行，按位或幂等，无需额外分支。
+    {
+        const uint8_t *row = bin.data() + size_t(bh - 1 + minY) * size_t(imgW) + minX;
+        uint8_t *e1 = outEdges.data() + size_t(bh) * size_t(gw);
+        for (int lx = 0; lx < bw; ++lx)
+            if (row[lx]) e1[lx] |= uint8_t(1u << 0);
     }
 
     static constexpr int kDx[4] = { 1, 0, -1, 0 };
@@ -250,6 +275,10 @@ VectorizedLayer vectorizeBinaryMask(
     // 3. 追踪全部闭合无交轮廓环并合并共线顶点
     std::vector<std::vector<GridPt>> loops;
     loops.reserve(256);
+    // 复用单个追踪缓冲：每环都新建 vector 会产生十万级 malloc/free（148,887 环实测）。
+    // 追踪完再拷贝进 loops，输出顺序与内容不变。
+    std::vector<GridPt> loopBuf;
+    loopBuf.reserve(256);
 
     for (int gy = 0; gy < gh; ++gy) {
         for (int gx = 0; gx < gw; ++gx) {
@@ -259,8 +288,7 @@ VectorizedLayer vectorizeBinaryMask(
                 while (startDir < 4 && !(outEdges[startIdx] & (1u << startDir))) ++startDir;
                 if (startDir >= 4) break;
 
-                std::vector<GridPt> loop;
-                loop.reserve(32);
+                loopBuf.clear();
 
                 int cx = gx;
                 int cy = gy;
@@ -273,7 +301,7 @@ VectorizedLayer vectorizeBinaryMask(
                     outEdges[idx] &= uint8_t(~(1u << dir));
 
                     if (dir != prevDir) {
-                        loop.push_back(GridPt{cx, cy});
+                        loopBuf.push_back(GridPt{cx, cy});
                     }
                     prevDir = dir;
                     cx += kDx[dir];
@@ -281,8 +309,8 @@ VectorizedLayer vectorizeBinaryMask(
 
                     if (cx == gx && cy == gy) {
                         // 若末尾方向与起点方向一致，合并首尾共线点
-                        if (loop.size() > 2 && prevDir == firstDir) {
-                            loop.erase(loop.begin());
+                        if (loopBuf.size() > 2 && prevDir == firstDir) {
+                            loopBuf.erase(loopBuf.begin());
                         }
                         break;
                     }
@@ -301,21 +329,21 @@ VectorizedLayer vectorizeBinaryMask(
                     dir = nextDir;
                 }
 
-                if (loop.size() >= 3) {
+                if (loopBuf.size() >= 3) {
                     if (simplifyContours) {
                         // 过滤 1 像素级不可制造的孤立粉尘环（面积 <= 1.5 px²），大幅减轻嘉立创 Gerber 布尔运算负担
                         qint64 area2 = 0;
-                        for (size_t i = 0; i < loop.size(); ++i) {
-                            const GridPt& a = loop[i];
-                            const GridPt& b = loop[(i + 1) % loop.size()];
+                        for (size_t i = 0; i < loopBuf.size(); ++i) {
+                            const GridPt& a = loopBuf[i];
+                            const GridPt& b = loopBuf[(i + 1) % loopBuf.size()];
                             area2 += qint64(a.x) * qint64(b.y) - qint64(b.x) * qint64(a.y);
                         }
                         if (std::abs(area2) <= 3) continue;
-                        if (loop.size() > 6) {
-                            loop = simplifyClosedLoop(loop, 0.68);
+                        if (loopBuf.size() > 6) {
+                            loopBuf = simplifyClosedLoop(loopBuf, 0.68);
                         }
                     }
-                    loops.push_back(std::move(loop));
+                    loops.push_back(loopBuf);
                 }
             }
         }
@@ -335,36 +363,42 @@ VectorizedLayer vectorizeBinaryMask(
     const double halfW = res.widthMil * 0.5;
     const double halfH = res.heightMil * 0.5;
 
+    // 坐标只依赖整数网格下标：x ∈ [0,bw]、y ∈ [0,bh]，全图最多 bw+1 + bh+1 个不同取值。
+    // 逐顶点调用 fmtNum 会重复格式化同一批数字上百万次，这里先建好字符串表再查表，
+    // 输出与逐次 fmtNum 完全一致（同一个 double 的同一个格式化结果）。
+    std::vector<QByteArray> coordX(size_t(bw) + 1);
+    std::vector<QByteArray> coordY(size_t(bh) + 1);
+    for (int i = 0; i <= bw; ++i) coordX[size_t(i)] = fmtNum(double(i) * scaleX - halfW, 2);
+    for (int i = 0; i <= bh; ++i) coordY[size_t(i)] = fmtNum(halfH - double(i) * scaleY, 2);
+
     // 估算输出字节数以减少重分配
     size_t estVertices = 0;
     for (const auto& lp : loops) estVertices += lp.size();
     QByteArray json;
-    json.reserve(int(estVertices * 18 + loops.size() * 16 + 16));
+    json.reserve(int(estVertices * 18 + loops.size() * 40 + 16));
     json.append('[');
 
     for (size_t li = 0; li < loops.size(); ++li) {
         const auto& lp = loops[li];
         if (li > 0) json.append(',');
         json.append('[');
-        const double x0 = double(lp[0].x) * scaleX - halfW;
-        const double y0 = halfH - double(lp[0].y) * scaleY;
-        json.append(fmtNum(x0, 2));
+        const QByteArray &x0 = coordX[size_t(lp[0].x)];
+        const QByteArray &y0 = coordY[size_t(lp[0].y)];
+        json.append(x0);
         json.append(',');
-        json.append(fmtNum(y0, 2));
+        json.append(y0);
         json.append(",\"L\"");
         for (size_t vi = 1; vi < lp.size(); ++vi) {
-            const double vx = double(lp[vi].x) * scaleX - halfW;
-            const double vy = halfH - double(lp[vi].y) * scaleY;
             json.append(',');
-            json.append(fmtNum(vx, 2));
+            json.append(coordX[size_t(lp[vi].x)]);
             json.append(',');
-            json.append(fmtNum(vy, 2));
+            json.append(coordY[size_t(lp[vi].y)]);
         }
         // 显式闭合回起点
         json.append(',');
-        json.append(fmtNum(x0, 2));
+        json.append(x0);
         json.append(',');
-        json.append(fmtNum(y0, 2));
+        json.append(y0);
         json.append(']');
     }
     json.append(']');
@@ -454,6 +488,137 @@ QString Eprj3Exporter::defaultProjectsDirectory() {
     return docs.isEmpty() ? QDir::homePath() : docs;
 }
 
+bool Eprj3Exporter::recoverInterruptedExport(const QString& projectDirPath, QString* outDetail) {
+    if (projectDirPath.isEmpty()) return false;
+    const QDir projectDir(projectDirPath);
+    const QString journalPath = projectDir.filePath(QStringLiteral(".eprj3-export.journal"));
+    QFile journal(journalPath);
+    if (!journal.exists()) return false;
+    if (!journal.open(QIODevice::ReadOnly)) {
+        if (outDetail) *outDetail = QStringLiteral("检测到未完成的导出，但无法读取事务日志：%1").arg(journalPath);
+        return false;
+    }
+    const QByteArray journalBytes = journal.readAll();
+    journal.close();
+    QJsonParseError parseErr{};
+    const QJsonDocument jdoc = QJsonDocument::fromJson(journalBytes, &parseErr);
+    if (jdoc.isNull() || !jdoc.isObject()) {
+        // 日志损坏（截断/非 JSON）时旧路径会得到空对象：所有摘要为空 ⇒ 落入“无需回滚”的
+        // 末尾分支 ⇒ 把 .prev 与日志一并删除，唯一可信的旧 PCB 备份就丢了。
+        // 正确做法是保留现场、交人工检查（EPRJ-4）。
+        if (outDetail) *outDetail = QStringLiteral(
+            "检测到事务日志损坏、无法解析，无法判断上次导出中断在哪一步；已保留备份与日志：%1").arg(journalPath);
+        return false;
+    }
+    const QJsonObject obj = jdoc.object();
+
+    const QString pcbName = obj.value(QStringLiteral("epcb2")).toString(QStringLiteral("PCB1.epcb2"));
+    const QString pcbPath = projectDir.filePath(QStringLiteral("pcb/") + pcbName);
+    const QString eprj3Name = projectDir.dirName() + QStringLiteral(".eprj3");
+    const QString eprj3Path = projectDir.filePath(eprj3Name);
+    const QString prevPath = pcbPath + QStringLiteral(".prev");
+    const QString newPcbSha = obj.value(QStringLiteral("newPcbSha256")).toString();
+    const QString newManifestSha = obj.value(QStringLiteral("newManifestSha256")).toString();
+    const QString prevPcbSha = obj.value(QStringLiteral("prevPcbSha256")).toString();
+    if (newPcbSha.isEmpty() || newManifestSha.isEmpty()) {
+        // 结构上能解析但缺关键摘要：同样无法判断状态，不能静默当作“无需回滚”而删备份。
+        if (outDetail) *outDetail = QStringLiteral(
+            "事务日志缺少关键字段、无法判断上次导出中断在哪一步；已保留备份与日志：%1").arg(journalPath);
+        return false;
+    }
+
+    auto digest = [](const QString& path) -> QString {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return QString();
+        return QString::fromLatin1(QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256).toHex());
+    };
+
+    const QString pcbSha = digest(pcbPath);
+    const QString manifestSha = digest(eprj3Path);
+
+    bool repaired = false;
+    // 修复失败（回滚写入失败、备份恢复失败、清理新 PCB 失败）时必须保留 .prev 与日志：
+    // 它们是唯一可信的备份与重试线索。旧代码在分支判完后无条件删除，等于把工程最后的
+    // 退路也清掉，停在「新 PCB + 旧清单」且无法再次自动恢复（EPRJ-3）。
+    bool keepArtifacts = false;
+    QString detail;
+    if (!newManifestSha.isEmpty() && manifestSha == newManifestSha) {
+        // 清单已是本次导出的新内容 ⇒ PCB 与清单都已提交，只需收尾。
+        detail = QStringLiteral("上次导出实际已完成，仅残留事务日志，已清理。");
+    } else if (!newPcbSha.isEmpty() && pcbSha == newPcbSha) {
+        // PCB 已替换而清单仍是旧的 ⇒ 回滚 PCB 到 .prev，恢复“旧 PCB + 旧清单”。
+        // 只有在日志里记过旧 PCB 摘要、且 .prev 确实与之相符时才敢回滚：
+        // 否则 .prev 可能是被截断的备份或上一次留下的陈旧文件，rename 回去等于毁掉工程。
+        bool canRollback = false;
+        QByteArray prevBytes;
+        if (!prevPcbSha.isEmpty() && QFile::exists(prevPath)) {
+            QFile prevFile(prevPath);
+            if (prevFile.open(QIODevice::ReadOnly)) {
+                prevBytes = prevFile.readAll();
+                prevFile.close();
+                const QString actualPrev = QString::fromLatin1(
+                    QCryptographicHash::hash(prevBytes, QCryptographicHash::Sha256).toHex());
+                canRollback = (actualPrev == prevPcbSha);
+            }
+        }
+        if (canRollback) {
+            // 回滚本身也必须抗断电：用 QSaveFile 原子替换（写同目录临时文件后改名）。
+            // 旧实现是「先 QFile::remove(pcbPath) 再 rename(.prev→pcb)」——两步之间断电会留下
+            // 「PCB 缺失 + .prev 仍在」，而下次恢复会把 .prev 当无用文件删掉，唯一一份旧 PCB 就丢了。
+            QSaveFile rf(pcbPath);
+            bool rolled = rf.open(QIODevice::WriteOnly) && rf.write(prevBytes) == prevBytes.size();
+            if (rolled) rolled = rf.commit();
+            else rf.cancelWriting();
+            repaired = rolled;
+            keepArtifacts = !rolled;
+            detail = repaired ? QStringLiteral("上次导出在提交清单前被中断，已把 PCB 回滚到上一版本。")
+                              : QStringLiteral("上次导出被中断，PCB 回滚失败（已保留 .prev 与日志，可重试）：%1").arg(pcbPath);
+        } else {
+            // 没有可信的旧 PCB 备份：只能移除这次写进去的新 PCB，让工程停在
+            // 「旧清单 + 缺 PCB」这种一眼可见的缺失状态，而不是静默的不一致。
+            const bool removed = QFile::remove(pcbPath);
+            repaired = removed || !QFile::exists(pcbPath);
+            keepArtifacts = !repaired;
+            detail = repaired
+                ? QStringLiteral("上次导出在提交清单前被中断，且没有可用的 PCB 备份，已移除新建的 PCB；请重新导出该工程。")
+                : QStringLiteral("上次导出被中断，清理 PCB 失败：%1").arg(pcbPath);
+        }
+    } else if (!QFile::exists(pcbPath) && !prevPcbSha.isEmpty() && QFile::exists(prevPath)) {
+        // PCB 缺失但备份可信：上次恢复在回滚途中被打断（旧版 remove→rename 的窗口），
+        // 或其它原因留下的状态。把 .prev 放回，而不是当「无需回滚」把它一并删掉。
+        QFile prevFile(prevPath);
+        QByteArray prevBytes;
+        bool ok = false;
+        if (prevFile.open(QIODevice::ReadOnly)) {
+            prevBytes = prevFile.readAll();
+            prevFile.close();
+            ok = QString::fromLatin1(QCryptographicHash::hash(prevBytes, QCryptographicHash::Sha256).toHex())
+                 == prevPcbSha;
+        }
+        if (ok) {
+            QSaveFile rf(pcbPath);
+            bool restored = rf.open(QIODevice::WriteOnly) && rf.write(prevBytes) == prevBytes.size();
+            if (restored) restored = rf.commit();
+            else rf.cancelWriting();
+            repaired = restored;
+            keepArtifacts = !restored;
+            detail = restored ? QStringLiteral("检测到 PCB 缺失但备份可信，已从备份恢复上一版本 PCB。")
+                              : QStringLiteral("PCB 缺失，备份恢复失败（已保留 .prev 与日志，可重试）：%1").arg(pcbPath);
+        } else {
+            detail = QStringLiteral("上次导出已中断，PCB 保持上一版本，未发现不一致。");
+        }
+    } else {
+        // PCB 未被替换（仍是旧的或不存在）⇒ 无需回滚。
+        detail = QStringLiteral("上次导出已中断，PCB 保持上一版本，未发现不一致。");
+    }
+    if (!keepArtifacts) {
+        QFile::remove(prevPath);
+        QFile::remove(journalPath);
+    }
+    if (outDetail) *outDetail = detail;
+    return repaired;
+}
+
 Eprj3ExportResult Eprj3Exporter::exportProject(const Eprj3ExportInput& input, const Eprj3ExportOptions& options) {
     Eprj3ExportResult result;
 
@@ -461,9 +626,35 @@ Eprj3ExportResult Eprj3Exporter::exportProject(const Eprj3ExportInput& input, co
         result.errorMessage = QStringLiteral("导出父目录不能为空。");
         return result;
     }
-    if (options.widthMm <= 0.1 || options.heightMm <= 0.1) {
-        result.errorMessage = QStringLiteral("板子物理尺寸必须大于 0.1 mm。");
+    if (!std::isfinite(options.widthMm) || !std::isfinite(options.heightMm)
+        || options.widthMm < 0.1 || options.heightMm < 0.1
+        || options.widthMm > 1000.0 || options.heightMm > 1000.0) {
+        result.errorMessage = QStringLiteral("板子物理尺寸必须是 0.1–1000 mm 之间的有限数值。");
         return result;
+    }
+    // F06：层按 X/Y 独立比例拉伸，但板框圆角与孔 PAD 目前按短边等比生成，
+    // 宽高比与源图不一致时圆角会变成圆而非椭圆、孔与开窗错位。在几何支持非等比之前，
+    // 明确拒绝非等比尺寸，避免静默产出错误的制造文件。
+    {
+        const QSize refSize = input.sourceSize.isValid() && !input.sourceSize.isEmpty()
+            ? input.sourceSize
+            : (!input.topCopper.isNull() ? input.topCopper.size() : QSize());
+        if (refSize.width() > 0 && refSize.height() > 0) {
+            const double srcAspect = double(refSize.width()) / double(refSize.height());
+            // 用「按源图比例由宽度推得的高度」与用户高度比较：
+            // 容差 = expectedH × 1% + 高度舍入 0.005mm + 宽度舍入 0.005mm 经比例放大的量。
+            // 这样极端长宽比下（由宽度反推的 expectedH 很大时）宽度两位小数的舍入不会被误判为不等比。
+            const double expectedH = options.widthMm / srcAspect;
+            const double tolH = expectedH * 0.01 + 0.005 + 0.005 / srcAspect;
+            if (std::abs(options.heightMm - expectedH) > tolH) {
+                result.errorMessage = QStringLiteral(
+                    "板子宽高比（%1:%2）与源图宽高比（%3:%4）不一致，会导致板框圆角与孔位错位；"
+                    "请使用与源图等比的宽高尺寸（可勾选锁定纵横比自动计算）后再导出。")
+                    .arg(options.widthMm, 0, 'f', 2).arg(options.heightMm, 0, 'f', 2)
+                    .arg(refSize.width()).arg(refSize.height());
+                return result;
+            }
+        }
     }
 
     const QString projectName = sanitizeProjectName(options.projectName);
@@ -476,6 +667,26 @@ Eprj3ExportResult Eprj3Exporter::exportProject(const Eprj3ExportInput& input, co
 
     const QString eprj3Path = QDir(projectDir).filePath(projectName + QStringLiteral(".eprj3"));
     const QString epcb2Path = QDir(pcbDir).filePath(QStringLiteral("PCB1.epcb2"));
+
+    // F15 崩溃原子性：PCB 与清单纯 rename 无法做到跨文件原子，进程在两次提交之间被杀
+    // 会留下“新 PCB + 旧清单”。这里在动手前先写一份事务日志（记录旧文件的字节数/摘要），
+    // 成功提交后删除；若日志残留，说明上次导出被中断，由 Eprj3Exporter::recoverInterruptedExport
+    // 在下次打开该工程时回滚到一致状态。
+    const QString journalPath = QDir(projectDir).filePath(QStringLiteral(".eprj3-export.journal"));
+
+    // F15：若上次导出在本目录被中断（日志残留），先把它修复到一致状态再开始新导出。
+    // 这样即使调用方不主动调用恢复接口，下一次导出也会自愈。
+    recoverInterruptedExport(projectDir, nullptr);
+    // 恢复没成功时（.prev 与日志被刻意保留），**不能**继续：下面这段导出会把磁盘上那份
+    // 不一致的新 PCB 当作“上一版本”备份，覆盖掉唯一可信的旧备份；若随后写 PCB 又失败，
+    // 还会把刚保护下来的日志删掉，工程停在「新 PCB + 旧清单」且再无恢复线索。
+    if (QFile::exists(journalPath)) {
+        result.errorMessage = QStringLiteral(
+            "该工程上一次导出被中断，且自动恢复未成功（已保留备份与事务日志）：%1\n"
+            "常见原因是磁盘空间不足或目录/文件只读。请先解决后重新导出；本次未改动任何文件。")
+            .arg(journalPath);
+        return result;
+    }
 
     const QString ownerUuid = randomHex32();
     const QString clientId  = randomHex16();
@@ -560,19 +771,6 @@ Eprj3ExportResult Eprj3Exporter::exportProject(const Eprj3ExportInput& input, co
     manifest[QStringLiteral("profile")] = profile;
     manifest[QStringLiteral("config")] = cfg;
 
-    {
-        QSaveFile mf(eprj3Path);
-        if (!mf.open(QIODevice::WriteOnly)) {
-            result.errorMessage = QStringLiteral("无法写入工程清单：%1").arg(eprj3Path);
-            return result;
-        }
-        mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
-        if (!mf.commit()) {
-            result.errorMessage = QStringLiteral("提交工程清单失败：%1").arg(eprj3Path);
-            return result;
-        }
-    }
-
     // ==================== 2. 生成 pcb/PCB1.epcb2（UTF-8, LF, '|' 结尾） ====================
     QByteArray out;
     out.reserve(512 * 1024);
@@ -600,7 +798,11 @@ Eprj3ExportResult Eprj3Exporter::exportProject(const Eprj3ExportInput& input, co
     meta[QStringLiteral("parent")] = QString();
     meta[QStringLiteral("source")] = QString();
     meta[QStringLiteral("board")] = boardUuid;
-    meta[QStringLiteral("zIndex")] = QJsonValue::Null;
+    // 官方 TMPcb 的必填字段是 board/parent/title/source/zIndex/folder。
+    // 早期这里把 zIndex 写成 null 且漏了 folder，用官方 validate-source.js 校验会报
+    // SCHEMA_REQUIRED（缺少必填字段 "folder"）。zIndex 实际含义是 PCB 在工程树中的排序位。
+    meta[QStringLiteral("zIndex")] = 1;
+    meta[QStringLiteral("folder")] = QString();
     out.append(makeRecordObj(QStringLiteral("META"), ticket, QStringLiteral("META"), meta));
 
     QJsonObject canvas;
@@ -949,18 +1151,143 @@ Eprj3ExportResult Eprj3Exporter::exportProject(const Eprj3ExportInput& input, co
         }
     }
 
+    // F15：记录旧 PCB 内容，若随后清单提交失败则恢复旧 PCB，
+    // 避免留下“新 PCB + 旧清单”的不一致工程。
+    QByteArray previousPcbBytes;
+    bool hadPreviousPcb = false;
+    {
+        QFile oldPcb(epcb2Path);
+        if (oldPcb.open(QIODevice::ReadOnly)) {
+            previousPcbBytes = oldPcb.readAll();
+            hadPreviousPcb = true;
+        }
+    }
+    auto restorePreviousPcb = [&]() -> bool {
+        // 测试用故障注入（仅当显式设置 PCBLG_TEST_FAIL_RESTORE_PCB 时生效）：模拟恢复写不进去，
+        // 用于验证「恢复失败时必须保留 .prev 与事务日志」这一约束。
+        if (qEnvironmentVariableIsSet("PCBLG_TEST_FAIL_RESTORE_PCB")) return false;
+        if (hadPreviousPcb) {
+            QSaveFile rb(epcb2Path);
+            if (!rb.open(QIODevice::WriteOnly)) return false;
+            if (rb.write(previousPcbBytes) != previousPcbBytes.size()) return false;
+            return rb.commit();
+        }
+        return QFile::remove(epcb2Path) || !QFile::exists(epcb2Path);
+    };
+
+    // F15：先备份旧 PCB 为 .prev，再写事务日志（记录本次新 PCB/清单摘要），
+    // 随后才动正式文件。进程在两次提交之间被杀时，recoverInterruptedExport 可据摘要
+    // 判定“已完成 / 需回滚 / 无需回滚”，从而不留下“新 PCB + 旧清单”。
+    const QString prevPath = epcb2Path + QStringLiteral(".prev");
+    // 备份必须完整：磁盘将满时 write 可能返回短写，留下被截断的 .prev。
+    // 一旦恢复时把它 rename 回去，用户的 PCBlg 就被换成坏文件——所以这里要求
+    // 「写入字节数相符且 commit 成功」，否则视为没有可用备份并记入日志摘要校验。
+    QString prevPcbSha;
+    if (hadPreviousPcb) {
+        QFile::remove(prevPath);
+        QFile prev(prevPath);
+        bool backupOk = false;
+        if (prev.open(QIODevice::WriteOnly)) {
+            backupOk = (prev.write(previousPcbBytes) == previousPcbBytes.size());
+            if (backupOk) backupOk = prev.flush();
+            prev.close();
+        }
+        if (backupOk && QFileInfo(prevPath).size() == previousPcbBytes.size()) {
+            prevPcbSha = QString::fromLatin1(
+                QCryptographicHash::hash(previousPcbBytes, QCryptographicHash::Sha256).toHex());
+        } else {
+            // 备份不可用：删掉半成品，日志里不记 prevPcbSha256，恢复时就不会据此回滚。
+            QFile::remove(prevPath);
+        }
+    }
+    const QByteArray manifestBytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
+    const QString newPcbSha = QString::fromLatin1(
+        QCryptographicHash::hash(out, QCryptographicHash::Sha256).toHex());
+    const QString newManifestSha = QString::fromLatin1(
+        QCryptographicHash::hash(manifestBytes, QCryptographicHash::Sha256).toHex());
+    {
+        QJsonObject journal;
+        journal[QStringLiteral("version")] = 2;
+        journal[QStringLiteral("epcb2")] = QFileInfo(epcb2Path).fileName();
+        journal[QStringLiteral("newPcbSha256")] = newPcbSha;
+        journal[QStringLiteral("newManifestSha256")] = newManifestSha;
+        journal[QStringLiteral("prevPcbSha256")] = prevPcbSha;
+        QSaveFile jf(journalPath);
+        bool journalOk = false;
+        if (jf.open(QIODevice::WriteOnly)) {
+            const QByteArray bytes = QJsonDocument(journal).toJson(QJsonDocument::Compact);
+            if (jf.write(bytes) == bytes.size()) journalOk = jf.commit();
+        }
+        if (!journalOk) {
+            // 事务日志与清单写在同一目录：这里写不出来，多半磁盘满或权限不足，
+            // 清单随后也很可能失败。**不能**继续导出——否则崩溃原子性会静默失效
+            // （进程在 PCB 提交后被杀时，将没有任何线索能发现「新 PCB + 旧清单」）。
+            jf.cancelWriting();
+            QFile::remove(journalPath);
+            QFile::remove(prevPath);
+            result.errorMessage = QStringLiteral(
+                "无法写入导出事务日志（可能磁盘空间不足或目录无写权限）：%1\n"
+                "为避免导出中断后留下不一致的工程，已中止本次导出，磁盘上的旧工程未被改动。").arg(journalPath);
+            return result;
+        }
+    }
+
     {
         QSaveFile pf(epcb2Path);
         if (!pf.open(QIODevice::WriteOnly)) {
             result.errorMessage = QStringLiteral("无法写入 PCB 文件：%1").arg(epcb2Path);
+            QFile::remove(prevPath);
+            QFile::remove(journalPath);
             return result;
         }
-        pf.write(out);
+        if (pf.write(out) != out.size()) {
+            result.errorMessage = QStringLiteral("写入 PCB 文件不完整：%1").arg(epcb2Path);
+            QFile::remove(prevPath);
+            QFile::remove(journalPath);
+            return result;
+        }
         if (!pf.commit()) {
             result.errorMessage = QStringLiteral("提交 PCB 文件失败：%1").arg(epcb2Path);
+            QFile::remove(prevPath);
+            QFile::remove(journalPath);
             return result;
         }
     }
+
+    // 清单最后提交：它是整个工程的入口/提交标记。PCB 写入或提交失败时旧清单保持不变，
+    // 不会出现“新清单 + 旧 PCB”的 UUID/内容不一致状态。
+    {
+        QSaveFile mf(eprj3Path);
+        auto failManifest = [&](const QString &what) {
+            const bool restored = restorePreviousPcb();
+            if (restored) {
+                QFile::remove(prevPath);
+                QFile::remove(journalPath);
+            }
+            // 恢复失败时**保留 .prev 与日志**：此时磁盘上是「新 PCB + 旧清单」，
+            // 它们是唯一能回滚到一致状态的依据；删掉等于永久丢失旧 PCB 且再无自愈线索（EPRJ-3 同类）。
+            // 下一次 exportProject 开头会再次 recoverInterruptedExport，空间/权限解决后可回滚。
+            result.errorMessage = what + (restored ? QStringLiteral("（已恢复原 PCB 文件）")
+                                                   : QStringLiteral("（恢复原 PCB 文件失败，已保留备份与日志；请先解决磁盘/权限后重新导出）"));
+        };
+        if (!mf.open(QIODevice::WriteOnly)) {
+            failManifest(QStringLiteral("无法写入工程清单：%1").arg(eprj3Path));
+            return result;
+        }
+        if (mf.write(manifestBytes) != manifestBytes.size()) {
+            mf.cancelWriting();
+            failManifest(QStringLiteral("写入工程清单不完整：%1").arg(eprj3Path));
+            return result;
+        }
+        if (!mf.commit()) {
+            failManifest(QStringLiteral("提交工程清单失败：%1").arg(eprj3Path));
+            return result;
+        }
+    }
+
+    // 清单与 PCB 都已提交：事务完成，删除日志。删不掉也只是留下一个“会被下次打开时忽略”的残留。
+    QFile::remove(journalPath);
+    QFile::remove(prevPath);
 
     result.ok = true;
     result.projectDir = QDir::cleanPath(projectDir);
