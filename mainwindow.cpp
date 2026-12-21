@@ -5979,7 +5979,10 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
         m_sides[1].tempImageMTimeMs = fileStampMs(QFileInfo(targetBack));
         m_sides[1].tempImageSize = QFileInfo(targetBack).size();
     }
-    btn_export->setEnabled(true); if (action_exportLayers) action_exportLayers->setEnabled(true);
+    btn_export->setEnabled(true);
+    if (btn_exportEprj3) btn_exportEprj3->setEnabled(true);
+    if (action_exportLayers) action_exportLayers->setEnabled(true);
+    if (action_exportEprj3) action_exportEprj3->setEnabled(true);
     applyProjectArgs(applied, regions);
     cleanupTempImages(target);
     m_tempImageMTimeMs = fileStampMs(QFileInfo(target)); m_tempImageSize = QFileInfo(target).size();
