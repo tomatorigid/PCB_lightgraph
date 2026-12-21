@@ -80,6 +80,21 @@ bool imageHasAnyTransparentPixel(const QImage& img)
     return false;
 }
 
+QString extractValidDroppedVectorOutlinePath(const QMimeData* mime)
+{
+    if (!mime || !mime->hasUrls()) return QString();
+    const QList<QUrl> urls = mime->urls();
+    if (urls.size() != 1 || !urls.first().isLocalFile()) return QString();
+    const QString path = urls.first().toLocalFile();
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return QString();
+    const QString ext = fi.suffix().toLower();
+    if (ext == QStringLiteral("dxf") || ext == QStringLiteral("svg")) {
+        return fi.absoluteFilePath();
+    }
+    return QString();
+}
+
 QString extractValidDroppedImagePath(const QMimeData* mime)
 {
     if (!mime || !mime->hasUrls()) return QString();
@@ -88,6 +103,9 @@ QString extractValidDroppedImagePath(const QMimeData* mime)
     const QString path = urls.first().toLocalFile();
     const QFileInfo fi(path);
     if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return QString();
+    if (fi.suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0) {
+        return QString();
+    }
     if (!QImageReader::imageFormat(path).isEmpty()) {
         QImageReader reader(path);
         if (reader.canRead()) return fi.absoluteFilePath();
@@ -124,6 +142,7 @@ public:
     }
 
     std::function<void(const QString&)> onImageFileDropped;
+    std::function<void(const QString&)> onVectorOutlineDropped;
 
     void setDisplayData(const QImage& img,
                         double boardW,
@@ -422,7 +441,8 @@ protected:
 
     void dragEnterEvent(QDragEnterEvent* ev) override
     {
-        if (!extractValidDroppedImagePath(ev->mimeData()).isEmpty()) {
+        if (!extractValidDroppedImagePath(ev->mimeData()).isEmpty()
+            || !extractValidDroppedVectorOutlinePath(ev->mimeData()).isEmpty()) {
             m_dropHighlight = true;
             update();
             ev->acceptProposedAction();
@@ -435,7 +455,8 @@ protected:
 
     void dragMoveEvent(QDragMoveEvent* ev) override
     {
-        if (!extractValidDroppedImagePath(ev->mimeData()).isEmpty()) {
+        if (!extractValidDroppedImagePath(ev->mimeData()).isEmpty()
+            || !extractValidDroppedVectorOutlinePath(ev->mimeData()).isEmpty()) {
             ev->acceptProposedAction();
         } else {
             ev->ignore();
@@ -453,6 +474,14 @@ protected:
     {
         m_dropHighlight = false;
         update();
+        const QString vecPath = extractValidDroppedVectorOutlinePath(ev->mimeData());
+        if (!vecPath.isEmpty()) {
+            ev->acceptProposedAction();
+            if (onVectorOutlineDropped) {
+                onVectorOutlineDropped(vecPath);
+            }
+            return;
+        }
         const QString path = extractValidDroppedImagePath(ev->mimeData());
         if (path.isEmpty()) {
             ev->ignore();
@@ -639,6 +668,12 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
             setFrontImagePath(path);
         }
     };
+    m_canvas->onVectorOutlineDropped = [this](const QString& vecPath) {
+        QString err;
+        if (!loadDxfOutlinePath(vecPath, &err)) {
+            QMessageBox::warning(this, AppLang::tr("板框轮廓解析失败", "Outline Parse Failed"), err);
+        }
+    };
     leftCol->addWidget(m_canvas, 1);
 
     auto* canvasCtrl = new QHBoxLayout;
@@ -767,7 +802,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     fileLay->addWidget(m_backRowWidget);
     rightLay->addWidget(fileGroup);
 
-    // 3. 板框外形（矩形/圆形/透明PNG抠边/DXF）与预设尺寸
+    // 3. 板框外形（矩形/圆形/透明PNG抠边/DXF·SVG矢量板框）与预设尺寸
     auto* shapeGroup = new QGroupBox(AppLang::tr("3. 板框边缘形状与预设尺寸", "3. Board Outline & Presets"), rightContent);
     auto* shapeLay = new QVBoxLayout(shapeGroup);
     shapeLay->setSpacing(7);
@@ -780,7 +815,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     m_radioShapeCircle = new QRadioButton(AppLang::tr("圆形/椭圆", "Circle / Oval"), shapeGroup);
     m_radioShapeAlpha  = new QRadioButton(AppLang::tr("透明PNG自动抠边", "Alpha PNG Auto-Outline"), shapeGroup);
     m_radioShapeAlpha->setObjectName(QStringLiteral("radioShapeAlpha"));
-    m_radioShapeDxf    = new QRadioButton(AppLang::tr("DXF 边缘", "DXF Outline"), shapeGroup);
+    m_radioShapeDxf    = new QRadioButton(AppLang::tr("DXF / SVG 边缘", "DXF / SVG Outline"), shapeGroup);
     shapeBtnGrp->addButton(m_radioShapeRect);
     shapeBtnGrp->addButton(m_radioShapeCircle);
     shapeBtnGrp->addButton(m_radioShapeAlpha);
@@ -873,7 +908,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     shapeLay->addWidget(m_alphaPanel);
 
     auto* dxfRow = new QHBoxLayout;
-    m_btnLoadDxf = new QPushButton(AppLang::tr("导入 DXF 轮廓文件...", "Import DXF Outline..."), shapeGroup);
+    m_btnLoadDxf = new QPushButton(AppLang::tr("导入 DXF / SVG 轮廓...", "Import DXF / SVG Outline..."), shapeGroup);
     m_dxfInfoLabel = new QLabel(shapeGroup);
     m_dxfInfoLabel->setWordWrap(true);
     m_dxfInfoLabel->setStyleSheet(QStringLiteral("QLabel { color: #a8d4b0; font-size: 11px; }"));
@@ -1163,8 +1198,9 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
 
     connect(m_btnLoadDxf, &QPushButton::clicked, this, [this]() {
         const QString f = QFileDialog::getOpenFileName(
-            this, AppLang::tr("选择 DXF 板框轮廓文件", "Select DXF Outline File"), "",
-            "DXF Files (*.dxf);;All Files (*.*)");
+            this, AppLang::tr("选择 DXF / SVG 板框轮廓文件", "Select DXF / SVG Outline File"), "",
+            AppLang::tr("矢量板框文件 (*.dxf *.svg);;DXF 文件 (*.dxf);;SVG 文件 (*.svg);;所有文件 (*.*)",
+                        "Vector Outline Files (*.dxf *.svg);;DXF Files (*.dxf);;SVG Files (*.svg);;All Files (*.*)"));
         if (f.isEmpty()) {
             if (m_dxfOutlineNorm.size() < 3 && m_radioShapeDxf->isChecked()) {
                 m_radioShapeRect->setChecked(true);
@@ -1173,7 +1209,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
         }
         QString err;
         if (!loadDxfOutlinePath(f, &err)) {
-            QMessageBox::warning(this, AppLang::tr("DXF 解析失败", "DXF Parse Failed"), err);
+            QMessageBox::warning(this, AppLang::tr("板框轮廓解析失败", "Outline Parse Failed"), err);
             if (m_dxfOutlineNorm.size() < 3) m_radioShapeRect->setChecked(true);
         }
     });
@@ -1254,7 +1290,8 @@ void BoardImportDialog::setBackImagePath(const QString& path)
 
 void BoardImportDialog::dragEnterEvent(QDragEnterEvent* event)
 {
-    if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()) {
+    if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()
+        || !extractValidDroppedVectorOutlinePath(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
     } else {
         event->ignore();
@@ -1263,7 +1300,8 @@ void BoardImportDialog::dragEnterEvent(QDragEnterEvent* event)
 
 void BoardImportDialog::dragMoveEvent(QDragMoveEvent* event)
 {
-    if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()) {
+    if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()
+        || !extractValidDroppedVectorOutlinePath(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
     } else {
         event->ignore();
@@ -1277,6 +1315,15 @@ void BoardImportDialog::dragLeaveEvent(QDragLeaveEvent* event)
 
 void BoardImportDialog::dropEvent(QDropEvent* event)
 {
+    const QString vecPath = extractValidDroppedVectorOutlinePath(event->mimeData());
+    if (!vecPath.isEmpty()) {
+        event->acceptProposedAction();
+        QString err;
+        if (!loadDxfOutlinePath(vecPath, &err)) {
+            QMessageBox::warning(this, AppLang::tr("板框轮廓解析失败", "Outline Parse Failed"), err);
+        }
+        return;
+    }
     const QString path = extractValidDroppedImagePath(event->mimeData());
     if (path.isEmpty()) {
         event->ignore();
@@ -1292,7 +1339,7 @@ void BoardImportDialog::dropEvent(QDropEvent* event)
 
 bool BoardImportDialog::loadDxfOutlinePath(const QString& dxfPath, QString* outError)
 {
-    const BoardShape::DxfOutlineResult dr = BoardShape::parseDxfOutline(dxfPath);
+    const BoardShape::DxfOutlineResult dr = BoardShape::parseVectorOutline(dxfPath);
     if (!dr.ok) {
         if (outError) *outError = dr.error;
         return false;
@@ -1868,7 +1915,9 @@ void BoardImportDialog::syncCanvasState()
     QString badge;
     if (m_shapeMode == ShapeDxf && m_dxfOutlineNorm.size() >= 3) {
         activePoly = m_dxfOutlineNorm;
-        badge = AppLang::tr("DXF 轮廓 · %1 × %2 mm", "DXF Outline · %1 × %2 mm")
+        const bool isSvg = QFileInfo(m_dxfPath).suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0;
+        badge = (isSvg ? AppLang::tr("SVG 轮廓 · %1 × %2 mm", "SVG Outline · %1 × %2 mm")
+                       : AppLang::tr("DXF 轮廓 · %1 × %2 mm", "DXF Outline · %1 × %2 mm"))
             .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
     } else if (m_shapeMode == ShapeAlpha && m_alphaResult.ok && m_alphaResult.outlineNorm.size() >= 3) {
         activePoly = m_alphaResult.outlineNorm;
@@ -2051,7 +2100,11 @@ void BoardImportDialog::refreshUiState()
     const QSize outPx = computeOutputPixelSize();
     const int rPct = computeCornerRadiusPct();
     QString extraDesc;
-    if (isDxf && m_dxfOutlineNorm.size() >= 3) extraDesc = AppLang::tr(" · 自定义 DXF 轮廓", " · Custom DXF");
+    if (isDxf && m_dxfOutlineNorm.size() >= 3) {
+        const bool isSvg = QFileInfo(m_dxfPath).suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0;
+        extraDesc = isSvg ? AppLang::tr(" · 自定义 SVG 轮廓", " · Custom SVG")
+                          : AppLang::tr(" · 自定义 DXF 轮廓", " · Custom DXF");
+    }
     else if (isAlpha && m_alphaResult.ok) extraDesc = AppLang::tr(" · 透明PNG异形轮廓", " · Alpha PNG Outline");
 
     m_outputSummaryLabel->setText(AppLang::tr(

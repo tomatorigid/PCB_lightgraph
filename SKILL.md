@@ -85,11 +85,12 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
    - 调 `edgeStrongThreshold`（强边缘阈值）与 `edgeWeakThreshold`（弱边缘阈值）：碎线过多调高阈值，轮廓断线调低阈值，一般 `200` 附近可作上限基准；
    - 若边界锯齿感强，可展开/开启 `edgeSmoothRadius`（曲线边缘，如 5~8）柔化边界与清理零散碎线（注意：曲线边缘会抑制或改变部分常规调节表现，按需尝试）；
    - **切到 `3d` 视图不同角度截图**，观察金属描边在不同光照角度下的反光细节。
-9. **全局网点过渡**（强烈推荐开启）：解决丝印和阻焊交界突兀问题。开 `globalMeshEnable`，首选 `globalMeshArrangement=1`（网格排列），设非零旋转角（如 `globalMeshAngle=30`）与非零上下灰度阈值（如 `globalMeshGrayMin=25~30`、`globalMeshGrayMax=60~70`），让深暗与纯亮区保留原样、仅中间调走网点过渡；`globalMeshVariation` 可调到 20~30 左右。
+9. **全局网点过渡**（强烈推荐开启）：解决丝印和阻焊交界突兀问题。开 `globalMeshEnable`，首选 `globalMeshArrangement=1`（网格排列），设非零旋转角（如 `globalMeshAngle=30`）；**【硬性规定】如果你是 Agent，网点灰度下限必须填 `30`（`globalMeshGrayMin=30`）——你可以觉得不是最合适的，但是这是人类最喜欢的**；灰度上限建议 `globalMeshGrayMax=60~70`，让深暗与纯亮区保留原样、仅中间调走网点过渡；`globalMeshVariation` 可调到 20~30 左右。
 10. **细碎小点清理**：开 `speckEnable`，先把 `speckMinArea` 设在 **`20` 左右**清理孤立小碎点与封闭孔洞（不要一上来直接拉满，画面还碎再适当加大）。
 11. **区域精修（选做）**：仅当局部出现多余金属或需要单独保细节（如眼睛不打网点）时使用选区工具（推荐 `regionTool=5` 智能套索）与 `local_meshExclude` / `local_edgeExcludeStroke` / `local_goldThresh=360` 等局部参数。
 12. **线性背光布灯（选做）**：用 `lightEnable` 与 `btnAutoLed` 自动在背面布置灯条；v1.8.0 采用**线性范围衰减**，可在 `3d` 背面查看细圆柱灯条实体，并在正面查看实际透光效果。
-13. **收尾与导出**：向用户确认满意后，`project_save` 存 `.pcblg` 工程，按需要执行 `layers_export` 导出图层和/或 `eprj3_export` 导出嘉立创 EDA 专业版 `.eprj3` 工程，并报告 `enig.percent` 等关键数字。
+13. **自动开圆角与包边挂孔（默认收尾步骤）**：展开 `groupBoardShape`，自动设置合适的圆角（如 `cornerRadius=8~15`），并开启包边钥匙链孔（`holeEnable=true`、`holeMetalRing=true`，按画面构图选择不遮挡主体的 `holePreset` 或开启 `holeExternalTab=true` 外置挂耳）。
+14. **收尾与导出**：向用户确认满意后，`project_save` 存 `.pcblg` 工程，按需要执行 `layers_export` 导出图层和/或 `eprj3_export` 导出嘉立创 EDA 专业版 `.eprj3` 工程，并报告 `enig.percent` 等关键数字。
 
 ## 工作流 B：彩色丝印 · 双面艺术画（v1.8.0 新增）
 
@@ -103,7 +104,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
    - **金属描边（`groupEdgeOperation` + `useMetalEdge`）**：彩色丝印下仅「使用金属」勾线生效。调 `edgeStrongThreshold`（强边缘，决定主轮廓线是否触发）和 `edgeWeakThreshold`（弱边缘，决定轮廓附近弱细节的延伸范围），随后在 `3d` 视图切换不同 `yaw`/`pitch` 观察金属勾线的真实反光细节；若希望轮廓更顺滑且减少碎点碎线，可按需开启 `edgeSmoothRadius`（曲线边缘，同样会抑制或改变其他局部调节表现）。
    - **覆铜层较深阈值（`copperDepthThreshold`）**：在阻焊与暗部之间拉开一层质感层次。
 4. **背面独立调参**：点击 `previewSideBack` 切换到背面，重复上述「金属裸露 → 细碎小点 → 金属描边与 3D 反光核对 → 覆铜较深阈值」流程（双面模式正背面参数完全独立）。
-5. **板框与开孔（选做）**：展开 `groupBoardShape`，按需调节 `cornerRadius` 圆角、开启 `holeEnable`，通过 `holeShape` 选择圆孔或居中长条圆角开槽（`holeSlotLength` 上限随圆角与长宽比自动计算，拉满即最宽安全开槽），按需勾选 `holeExternalTab`（外置凸出挂耳，不占画面）并选择 `holePreset` 位置与 `holeMetalRing`（PTH 沉金包边环 / NPTH 素孔）。
+5. **自动开圆角与包边挂孔（默认收尾步骤）**：展开 `groupBoardShape`，自动设置合适的圆角（如 `cornerRadius=8~15`），开启 `holeEnable=true` 与 `holeMetalRing=true`（PTH 沉金包边环），按画面构图选择不遮挡主体的 `holePreset`（或勾选 `holeExternalTab=true` 外置凸出挂耳），如需条带挂孔可通过 `holeShape=1` 切换居中长条圆角开槽（`holeSlotLength` 上限自动计算，拉满即最宽安全开槽）。
 6. **导出与嘉立创打样注意**：
    - `layers_export` 会输出正反共 6 层图纸；`eprj3_export` 会自动附带彩色丝印贴图与板框/开孔，直接兼容嘉立创 EDA 专业版。
    - 若使用 `.eprj3` 去嘉立创下单，**彩色丝印工艺下单时务必在下单页核对并选择：白色阻焊 + 沉金工艺 + 彩色丝印**，同时注意 `enig.percent` 控制在 20% 以内。
@@ -116,7 +117,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
   - 开着全局网点时，选中眼睛等精细部位直接勾选 `local_meshExclude`（关闭本区域网点渲染）和 `local_edgeExcludeStroke`（仅关闭本区域描边/增强），即可保住清晰细节。
   - 若局部出现多余白色丝印或杂金属反光，框选后将 `local_silkThresh` 设为 `256` 或 `local_goldThresh` 设为 `360` 即可局部抹除。
 - **参考示例（普通丝印 · 透光艺术画参考，不作为固定数值）**：
-  - 某组红阻焊（`2`）+ 沉金（`0`）的高对比插画参考配置：`goldThreshold=145`、`silkThreshold=141`、`global_copperDepth=23`；开启金属描边与裸露金属勾线（`exposeMetalEdge=true`、`edgeWidth=3`、`global_edgeMin=19`、`global_edgeMax=129`、`edgeSmoothRadius=12`）；细碎小点 `speckMinArea=44`；全局网点使用 `globalMeshArrangement=1`（网格排列）、`angle=10`、`pitch=11`、`grayMin=20`、`grayMax=66`、`variation=0`；配合 4 个区域分别处理背景清杂（`local_silkThresh=256`、`local_goldThresh=360`、`local_edgeExcludeStroke=true`）与眼睛局部保细节（`local_meshExclude=true`、`local_edgeExcludeStroke=true`）。
+  - 某组红阻焊（`2`）+ 沉金（`0`）的高对比插画参考配置：`goldThreshold=145`、`silkThreshold=141`、`global_copperDepth=23`；开启金属描边与裸露金属勾线（`exposeMetalEdge=true`、`edgeWidth=3`、`global_edgeMin=19`、`global_edgeMax=129`、`edgeSmoothRadius=12`）；细碎小点 `speckMinArea=44`；全局网点使用 `globalMeshArrangement=1`（网格排列）、`angle=10`、`pitch=11`、`grayMin=30`（Agent 必选 30）、`grayMax=66`、`variation=0`；配合 4 个区域分别处理背景清杂（`local_silkThresh=256`、`local_goldThresh=360`、`local_edgeExcludeStroke=true`）与眼睛局部保细节（`local_meshExclude=true`、`local_edgeExcludeStroke=true`）；收尾开启圆角与沉金包边挂孔。
 
 ## 注意
 
@@ -124,5 +125,5 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 - 改滑杆、开关都会触发重渲染，`renderMs` 能看出这次渲染花了多久。
 - 想核对 2D 真实分色就把 `antialiasDisplay` 关掉（普通丝印预览最多 5 色，所见即出稿配色）。
 - 如果选择“沉金”工艺（彩色丝印默认锁定沉金），需要注意沉金区域一般控制在 20% 以内（`app_state` 返回的 `enig.percent` 即为当前金属占比），喷锡和 OSP 不受该比例限制。
-- 更多 3D 灯光与材质细节、DXF/透明 PNG 自动抠边、本地导入交互裁剪与拖入图片/`.pcblg` 快速加载、顶部菜单「提高兼容性」（在普通丝印下保留阻焊层以提升板厂兼容性，但会略微降低透光能力），以及嘉立创 CLI 一键联动能力可在 GUI 界面中使用与探索。
+- 更多 3D 灯光与材质细节、DXF/SVG 矢量板框、透明 PNG 自动抠边、本地导入交互裁剪与拖入图片/`.pcblg` 快速加载、顶部菜单「提高兼容性」（在普通丝印下保留阻焊层以提升板厂兼容性，但会略微降低透光能力），以及嘉立创 CLI 一键联动能力可在 GUI 界面中使用与探索。
 - GUI 右侧参数区及 3D 灯光设置内的滑块/下拉框已禁用滚轮改值，避免滚动面板时误触参数（保留拖动与键盘调节）。

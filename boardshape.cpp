@@ -1,13 +1,17 @@
 #include "boardshape.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QPainter>
 #include <QPainterPath>
 #include <QQueue>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSvgRenderer>
 #include <QTextStream>
+#include <QXmlStreamReader>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
@@ -2357,6 +2361,274 @@ AlphaOutlineResult extractOutlineFromAlpha(
     res.aspectRatio = res.islands[0].aspectRatio;
     res.outlineNorm = res.islands[0].outlineNorm;
     return res;
+}
+
+namespace {
+
+bool parseSvgLengthToMm(const QString& raw, double& outMm, bool& outIsPhysical)
+{
+    outMm = 0.0;
+    outIsPhysical = false;
+    const QString s = raw.trimmed();
+    if (s.isEmpty() || s.endsWith(QLatin1Char('%'))) return false;
+
+    static const QRegularExpression re(
+        QStringLiteral("^([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)\\s*([a-zA-Z]*)$"));
+    const QRegularExpressionMatch m = re.match(s);
+    if (!m.hasMatch()) return false;
+
+    bool ok = false;
+    const double val = m.captured(1).toDouble(&ok);
+    if (!ok || !std::isfinite(val) || val <= 0.0) return false;
+
+    const QString unit = m.captured(2).toLower();
+    if (unit == QStringLiteral("mm")) {
+        outMm = val;
+        outIsPhysical = true;
+        return true;
+    }
+    if (unit == QStringLiteral("cm")) {
+        outMm = val * 10.0;
+        outIsPhysical = true;
+        return true;
+    }
+    if (unit == QStringLiteral("in")) {
+        outMm = val * 25.4;
+        outIsPhysical = true;
+        return true;
+    }
+    if (unit == QStringLiteral("pt")) {
+        outMm = val * (25.4 / 72.0);
+        outIsPhysical = true;
+        return true;
+    }
+    if (unit == QStringLiteral("pc")) {
+        outMm = val * (25.4 / 6.0);
+        outIsPhysical = true;
+        return true;
+    }
+    if (unit.isEmpty() || unit == QStringLiteral("px")) {
+        outMm = val * (25.4 / 96.0);
+        outIsPhysical = false;
+        return true;
+    }
+    return false;
+}
+
+void readSvgRootPhysicalSize(const QString& svgFilePath, double& outWidthMm, double& outHeightMm, bool& outHasPhysical)
+{
+    outWidthMm = 0.0;
+    outHeightMm = 0.0;
+    outHasPhysical = false;
+
+    QFile f(svgFilePath);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    QXmlStreamReader xml(&f);
+    while (!xml.atEnd()) {
+        if (xml.readNext() == QXmlStreamReader::StartElement
+            && xml.name().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0) {
+            const auto attrs = xml.attributes();
+            double wMm = 0.0, hMm = 0.0;
+            bool wPhys = false, hPhys = false;
+            const bool hasW = parseSvgLengthToMm(attrs.value(QStringLiteral("width")).toString(), wMm, wPhys);
+            const bool hasH = parseSvgLengthToMm(attrs.value(QStringLiteral("height")).toString(), hMm, hPhys);
+            if (hasW && hasH && wPhys && hPhys) {
+                outWidthMm = wMm;
+                outHeightMm = hMm;
+                outHasPhysical = true;
+            }
+            break;
+        }
+    }
+}
+
+} // namespace
+
+DxfOutlineResult parseSvgOutline(const QString& svgFilePath)
+{
+    DxfOutlineResult res;
+    const QFileInfo fi(svgFilePath);
+    if (!fi.exists() || !fi.isFile()) {
+        res.error = QStringLiteral("无法打开 SVG 文件：%1").arg(svgFilePath);
+        return res;
+    }
+    constexpr qint64 kMaxSvgBytes = 32LL * 1024 * 1024;
+    if (fi.size() <= 0 || fi.size() > kMaxSvgBytes) {
+        res.error = QStringLiteral("SVG 文件为空或超过 32 MB 限制，已拒绝解析。");
+        return res;
+    }
+
+    QSvgRenderer renderer(svgFilePath);
+    if (!renderer.isValid()) {
+        res.error = QStringLiteral("SVG 文件格式无效或无法解析：%1").arg(fi.fileName());
+        return res;
+    }
+
+    double rootWidthMm = 0.0;
+    double rootHeightMm = 0.0;
+    bool hasRootPhysical = false;
+    readSvgRootPhysicalSize(svgFilePath, rootWidthMm, rootHeightMm, hasRootPhysical);
+
+    QSizeF svgSize = renderer.viewBoxF().size();
+    if (svgSize.width() <= 1e-4 || svgSize.height() <= 1e-4) {
+        svgSize = QSizeF(renderer.defaultSize());
+    }
+    if (svgSize.width() <= 1e-4 || svgSize.height() <= 1e-4) {
+        if (hasRootPhysical) {
+            svgSize = QSizeF(rootWidthMm, rootHeightMm);
+        } else {
+            res.error = QStringLiteral("SVG 缺少有效的 viewBox 或宽高定义。");
+            return res;
+        }
+    }
+
+    // 将 SVG 渲染到高分辨率透明画布（保留四周安全留边，防止贴边图形/描边被裁断）
+    const double aspect = svgSize.width() / qMax(1e-6, svgSize.height());
+    constexpr int kLongEdge = 1200;
+    constexpr int kMargin = 24;
+    int drawW = kLongEdge;
+    int drawH = kLongEdge;
+    if (aspect >= 1.0) {
+        drawW = kLongEdge;
+        drawH = qMax(32, int(std::round(double(kLongEdge) / aspect)));
+    } else {
+        drawH = kLongEdge;
+        drawW = qMax(32, int(std::round(double(kLongEdge) * aspect)));
+    }
+
+    const int canvasW = drawW + kMargin * 2;
+    const int canvasH = drawH + kMargin * 2;
+    QImage rendered(canvasW, canvasH, QImage::Format_ARGB32);
+    rendered.fill(Qt::transparent);
+    {
+        QPainter p(&rendered);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        renderer.render(&p, QRectF(kMargin, kMargin, drawW, drawH));
+    }
+
+    // 统计非透明像素并做外边界泛洪填充：
+    // - 实心填充 SVG：!exterior 即为精确实体轮廓
+    // - 仅描边（fill="none"）的闭合 SVG 轮廓：泛洪填充会自动把闭合线框内部变成实心板体
+    constexpr int kAlphaThresh = 16;
+    const size_t total = size_t(canvasW) * size_t(canvasH);
+    std::vector<uint8_t> ink(total, 0);
+    int inkCount = 0;
+    for (int y = 0; y < canvasH; ++y) {
+        const QRgb* row = reinterpret_cast<const QRgb*>(rendered.constScanLine(y));
+        const size_t base = size_t(y) * size_t(canvasW);
+        for (int x = 0; x < canvasW; ++x) {
+            if (qAlpha(row[x]) >= kAlphaThresh) {
+                ink[base + size_t(x)] = 1;
+                ++inkCount;
+            }
+        }
+    }
+    if (inkCount < 16) {
+        res.error = QStringLiteral("SVG 文件中未检测到可见的闭合板框图形。");
+        return res;
+    }
+
+    std::vector<uint8_t> exterior(total, 0);
+    QQueue<int> q;
+    auto pushBorder = [&](int x, int y) {
+        const size_t idx = size_t(y) * size_t(canvasW) + size_t(x);
+        if (!ink[idx] && !exterior[idx]) {
+            exterior[idx] = 1;
+            q.enqueue(int(idx));
+        }
+    };
+    for (int x = 0; x < canvasW; ++x) {
+        pushBorder(x, 0);
+        pushBorder(x, canvasH - 1);
+    }
+    for (int y = 1; y < canvasH - 1; ++y) {
+        pushBorder(0, y);
+        pushBorder(canvasW - 1, y);
+    }
+    static constexpr int dx4[4] = {1, -1, 0, 0};
+    static constexpr int dy4[4] = {0, 0, 1, -1};
+    while (!q.isEmpty()) {
+        const int cur = q.dequeue();
+        const int cx = cur % canvasW;
+        const int cy = cur / canvasW;
+        for (int d = 0; d < 4; ++d) {
+            const int nx = cx + dx4[d];
+            const int ny = cy + dy4[d];
+            if (nx < 0 || ny < 0 || nx >= canvasW || ny >= canvasH) continue;
+            const size_t nidx = size_t(ny) * size_t(canvasW) + size_t(nx);
+            if (!ink[nidx] && !exterior[nidx]) {
+                exterior[nidx] = 1;
+                q.enqueue(int(nidx));
+            }
+        }
+    }
+
+    QImage solidMask(canvasW, canvasH, QImage::Format_ARGB32);
+    solidMask.fill(Qt::transparent);
+    int minX = canvasW, maxX = -1, minY = canvasH, maxY = -1;
+    int solidCount = 0;
+    for (int y = 0; y < canvasH; ++y) {
+        QRgb* dst = reinterpret_cast<QRgb*>(solidMask.scanLine(y));
+        const size_t base = size_t(y) * size_t(canvasW);
+        for (int x = 0; x < canvasW; ++x) {
+            if (!exterior[base + size_t(x)]) {
+                dst[x] = qRgba(255, 255, 255, 255);
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                ++solidCount;
+            }
+        }
+    }
+    if (solidCount < 16 || maxX <= minX || maxY <= minY) {
+        res.error = QStringLiteral("SVG 图形面积过小或未形成有效外轮廓。");
+        return res;
+    }
+
+    // 复用成熟的透明轮廓提取管线（最大孤岛 + 边界追踪 + 平滑简化）
+    const AlphaOutlineResult alphaRes = extractOutlineFromAlpha(solidMask, 0.0, 2, 128);
+    if (!alphaRes.ok || alphaRes.outlineNorm.size() < 3) {
+        res.error = alphaRes.error.isEmpty()
+            ? QStringLiteral("SVG 外轮廓提取失败，请检查图形是否闭合。")
+            : alphaRes.error;
+        return res;
+    }
+
+    const double bboxW = double(maxX - minX + 1);
+    const double bboxH = double(maxY - minY + 1);
+    double outW = 0.0;
+    double outH = 0.0;
+    if (hasRootPhysical && rootWidthMm > 0.5 && rootHeightMm > 0.5) {
+        outW = rootWidthMm * (bboxW / double(drawW));
+        outH = rootHeightMm * (bboxH / double(drawH));
+    }
+    if (outW < 1.0 || outH < 1.0 || outW > 2000.0 || outH > 2000.0) {
+        const double bbAspect = bboxW / qMax(1.0, bboxH);
+        if (bbAspect >= 1.0) {
+            outW = 100.0;
+            outH = 100.0 / bbAspect;
+        } else {
+            outH = 100.0;
+            outW = 100.0 * bbAspect;
+        }
+    }
+
+    res.ok = true;
+    res.widthMm = outW;
+    res.heightMm = outH;
+    res.outlineNorm = alphaRes.outlineNorm;
+    return res;
+}
+
+DxfOutlineResult parseVectorOutline(const QString& filePath)
+{
+    const QString suffix = QFileInfo(filePath).suffix().toLower();
+    if (suffix == QStringLiteral("svg")) {
+        return parseSvgOutline(filePath);
+    }
+    return parseDxfOutline(filePath);
 }
 
 } // namespace BoardShape

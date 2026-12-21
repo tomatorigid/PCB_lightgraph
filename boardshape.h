@@ -244,6 +244,16 @@ struct DxfOutlineResult {
 DxfOutlineResult parseDxfOutline(const QString& dxfFilePath);
 
 /**
+ * @brief 从 SVG 矢量文件解析最大闭合外轮廓（支持任意填充图形或闭合描边路径，自动识别 mm/cm/in/pt/viewBox 尺寸）
+ */
+DxfOutlineResult parseSvgOutline(const QString& svgFilePath);
+
+/**
+ * @brief 统一解析矢量板框文件（按后缀自动分派 .dxf / .svg）
+ */
+DxfOutlineResult parseVectorOutline(const QString& filePath);
+
+/**
  * @brief 从带透明通道（Alpha）的图片自动提取闭合异形外轮廓（支持多孤岛识别与点击选择目标主体）
  */
 struct AlphaIsland {
