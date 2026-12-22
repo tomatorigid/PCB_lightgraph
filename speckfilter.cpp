@@ -4,7 +4,13 @@
 #include <algorithm>
 #include <vector>
 
+int SpeckFilter::lutIndexForState(quint8 st) {
+    // 两套位序互为反序，这里把 4 位翻转；详见头文件注释。
+    return int(((st & 0x1u) << 3) | ((st & 0x2u) << 1) | ((st & 0x4u) >> 1) | ((st & 0x8u) >> 3));
+}
+
 namespace {
+
 int thresholdFor(quint32 owner, const SpeckFilter::Options& options)
 {
     if (!options.regions || owner == 0) return options.globalMinArea;
@@ -109,7 +115,8 @@ int cleanBinaryLayer(QImage& layer, int width, int height, const SpeckFilter::Op
 }
 }
 
-int SpeckFilter::apply(const QVector<QImage*>& layers, QImage* composite, const Options& options)
+int SpeckFilter::apply(const QVector<QImage*>& layers, QImage* composite, const Options& options,
+                         const QRgb* lut16)
 {
     if (layers.isEmpty()) return 0;
     int width = 0;
@@ -438,10 +445,18 @@ int SpeckFilter::apply(const QVector<QImage*>& layers, QImage* composite, const 
                 const int src = nearestSrc[idx];
                 const quint8 st = afterState[idx];
                 if (src >= 0 && afterState[src] == st) {
+                    // 邻元新状态与自身一致：直接沿用它的原色，保持局部色调。
                     line[x] = origComp[src];
                 } else if (hasPalette[st]) {
                     line[x] = palette[st];
+                } else if (lut16) {
+                    // CORE-14：此时既没有同状态邻元、也没有从原图采样到该状态的调色板。
+                    // 旧实现会「借用不同材质邻元的颜色」或干脆把像素留成旧色——合成图与图层
+                    // 从此不一致。改用权威合成色表；注意下标位序与本文件的 state 互为反序，
+                    // 必须经 lutIndexFromState 转换（见该函数注释）。
+                    line[x] = lut16[SpeckFilter::lutIndexForState(st)];
                 } else if (src >= 0) {
+                    // 未提供色表的纯 API 调用：退化为借用邻元颜色（旧行为，仅为兼容保留）。
                     line[x] = origComp[src];
                 }
             }

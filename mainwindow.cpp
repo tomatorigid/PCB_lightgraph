@@ -4351,8 +4351,12 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
         if (it.value().smoothRadius > 0)
             smoothGroups[qMax(1, qRound(it.value().smoothRadius * renderScale))].insert(it.key());
     QVector<QImage*> smoothLayers{&imgCopper, &imgMask, &imgSilk, &imgBottom};
+    // 曲线平滑会造出“平滑前不存在”的材质组合，合成预览必须能取到权威颜色，
+    // 否则图层已改而合成图保留旧色，与导出结果不一致。
+    QRgb smootherLut[16];
+    ImageProcessor::buildSmootherLut(smootherLut, maskColorName, finishType, isWhiteMask);
     if (smoothGroups.size() == 1 && smoothGroups.first().size() == regionContext.edges.size()) {
-        EdgeSmoother::apply(smoothLayers, &imgComp, smoothGroups.firstKey());
+        EdgeSmoother::apply(smoothLayers, &imgComp, smoothGroups.firstKey(), smootherLut);
     } else if (!smoothGroups.isEmpty()) {
         const QVector<QImage> source{imgCopper, imgMask, imgSilk, imgBottom, imgComp};
         const QVector<QImage*> targets{&imgCopper, &imgMask, &imgSilk, &imgBottom, &imgComp};
@@ -4383,7 +4387,7 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             work.reserve(source.size());
             for (const QImage& image : source) work.append(image.copy(crop));
             QVector<QImage*> workLayers{&work[0], &work[1], &work[2], &work[3]};
-            if (!EdgeSmoother::applyMasked(workLayers, &work[4], group.key(), croppedAllow)) continue;
+            if (!EdgeSmoother::applyMasked(workLayers, &work[4], group.key(), croppedAllow, smootherLut)) continue;
             for (qsizetype i = 0; i < work.size(); ++i) {
                 for (int y = extent.top(); y <= extent.bottom(); ++y) {
                     QRgb* dst = reinterpret_cast<QRgb*>(targets[i]->scanLine(y));
@@ -4426,13 +4430,13 @@ void MainWindow::renderAtSize(const QSize& targetSize, quint64 generation, bool 
             speckOptions.globalMinArea = scaleSpeckArea(globalSpeckArea);
             speckOptions.regions = &speckContext;
             QVector<QImage*> speckLayers{&imgCopper, &imgMask, &imgSilk, &imgBottom};
-            SpeckFilter::apply(speckLayers, &imgComp, speckOptions);
+            SpeckFilter::apply(speckLayers, &imgComp, speckOptions, smootherLut);
         }
     } else if (globalSpeckArea > 0) {
         SpeckFilter::Options speckOptions;
         speckOptions.globalMinArea = scaleSpeckArea(globalSpeckArea);
         QVector<QImage*> speckLayers{&imgCopper, &imgMask, &imgSilk, &imgBottom};
-        SpeckFilter::apply(speckLayers, &imgComp, speckOptions);
+        SpeckFilter::apply(speckLayers, &imgComp, speckOptions, smootherLut);
     }
 
     // 网点系统在边缘操作（金属勾线）、曲线边缘、细碎小点清理之后统一执行：
@@ -5319,6 +5323,8 @@ void MainWindow::importProject() {
 // --- 加载与导出 ---
 bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) {
     if (filePath.isEmpty()) return false;
+    // R8：换图/重开工程时先释放上一张图的基础层缓存，降低新旧图像同时驻留的峰值内存。
+    m_imageProcessor.releaseBaseCache();
 
     // 根据二进制头判断真实格式，防止因错误后缀引起的误导
     QString actualExt = detectImageExtensionFromContent(filePath);
