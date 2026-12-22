@@ -8,6 +8,7 @@
 #include "progressiverenderutils.h"
 #include "speckfilter.h"
 #include "edgesmoother.h"
+#include "gpurenderbackend.h"
 #include <tuple>
 #include <algorithm>
 #include <functional>
@@ -5410,6 +5411,9 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     if (preserveRegions) { m_regions.clearHistory(); ++m_regions.revision; }
     else m_regions.clear(loaded.size());
     m_origin = loaded.convertToFormat(QImage::Format_RGB32);
+    // 小图（<20 万像素）不会走 GPU 路径，加载后回收上一张大图留下的显存缓冲。
+    if (qint64(m_origin.width()) * m_origin.height() < 200000)
+        GpuRenderBackend::instance().releaseCaches();
     updatePreviewEmptyState();
     if (changedRegionSize) QMessageBox::information(this, AppLang::tr("区域已清空", "Regions Cleared"), AppLang::tr("图片尺寸改变，已清空区域与局部调整。", "Image size changed; regions and local overrides have been cleared."));
     // 源图更换后立即作废旧缩放缓存，避免残留上一张图的预览输入导致串图。
@@ -7084,6 +7088,10 @@ void MainWindow::applyRenderBackend(int index) {
     ImageProcessor::setRenderBackend(m_renderBackendIndex == 1 ? ImageProcessor::RenderBackend::Cpu
         : (m_renderBackendIndex == 2 ? ImageProcessor::RenderBackend::Gpu
                                      : ImageProcessor::RenderBackend::Auto));
+    if (m_renderBackendIndex == 1) {
+        // 仅 CPU 模式不会再调用 GPU 渲染，及时释放大图留下的显存缓冲。
+        GpuRenderBackend::instance().releaseCaches();
+    }
     for (int i = 0; i < m_renderBackendActions.size(); ++i) {
         if (m_renderBackendActions[i]) m_renderBackendActions[i]->setChecked(i == m_renderBackendIndex);
     }

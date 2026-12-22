@@ -18,6 +18,9 @@ public:
     static QString deviceName();
     // 最近一次初始化失败的原因（成功时为空）。
     static QString lastError();
+    // 释放 GPU 端输入/输出缓冲并重置上传缓存；之后再次渲染会按需重新分配。
+    // 用于切回 CPU 后端或载入小图后回收显存，避免大图缓冲长期驻留。
+    void releaseCaches();
 
     bool render(int w, int h, qint64 srcKey, const QRgb *src,
                 const QString &finishType,
