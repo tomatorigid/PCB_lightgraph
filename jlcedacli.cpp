@@ -886,7 +886,9 @@ void JlcEdaCli::orderPcbOneClickAsync(const QString& exePath,
 
             stopWatcher->store(true);
             if (watcherThread) {
-                watcherThread->wait(5000);
+                // 单轮最坏耗时 = msleep(1200) + UIA 轮询 waitForFinished(3800) + kill 等待(400) ≈ 5.4s，
+                // 固定等 5s 会在慢机器上超时后删除仍在运行的 QThread 导致进程 abort；这里等到线程真正退出。
+                watcherThread->wait();
                 delete watcherThread;
                 watcherThread = nullptr;
             }
