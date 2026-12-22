@@ -44,6 +44,39 @@ constexpr double kBankCardWidthMm = 85.60;
 constexpr double kBankCardHeightMm = 54.00;
 constexpr double kBankCardCornerMm = 3.18;
 
+// 把 DXF / SVG 矢量板框的物理宽高按同一比例放入 [5,500] mm，避免宽高各自钳制造成板形拉伸。
+// 极端长宽比（>100:1）无法同时满足两端限制时，保持比例优先：长边允许超过 500mm，
+// 由调用方 setValue 前的范围决定最终上限（宁可超出，也不要为凑上限把板形拉错）。
+static QSizeF fitVectorOutlineDimensionsPreservingAspect(double w, double h)
+{
+    w = qMax(1e-6, w);
+    h = qMax(1e-6, h);
+    double s = 1.0;
+    const double mx = qMax(w, h);
+    if (mx > 500.0) s = 500.0 / mx;
+    const double mn = qMin(w, h) * s;
+    if (mn < 5.0) {
+        // 短边抬到 5mm：长边随之等比放大，可能超过 500mm。
+        s = 5.0 / qMin(w, h);
+    }
+    return QSizeF(w * s, h * s);
+}
+
+// 在真正解码前按像素上限等比缩小，避免 3000 万像素等大图先整幅解码再裁剪造成内存峰值。
+static QImage readImageWithPixelLimit(QImageReader &reader, qint64 maxPixels)
+{
+    const QSize src = reader.size();
+    if (maxPixels > 0 && src.isValid() && !src.isEmpty()
+        && qint64(src.width()) * qint64(src.height()) > maxPixels) {
+        const double s = std::sqrt(double(maxPixels) / double(qint64(src.width()) * qint64(src.height())));
+        QSize target(qMax(1, int(std::floor(src.width() * s))), qMax(1, int(std::floor(src.height() * s))));
+        while (qint64(target.width()) * qint64(target.height()) > maxPixels)
+            target.setWidth(qMax(1, target.width() - 1));
+        reader.setScaledSize(target);
+    }
+    return reader.read();
+}
+
 // 严格约束裁剪变换：确保图片矩形 100% 覆盖板框蒙版外接矩形，杜绝边框包含“虚无”
 void clampCropTransform(const QSize& imgSize, double boardW, double boardH,
                         double& zoom, QPointF& panNorm)
@@ -941,7 +974,8 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
 
     m_spinW = new QDoubleSpinBox(shapeGroup);
     m_spinW->setObjectName(QStringLiteral("spinBoardWidthMm"));
-    m_spinW->setRange(5.0, 500.0);
+    // 上限放到 2000mm：DXF / SVG 极端长宽比需要长边超出 500 才能保持比例（5mm 短边 × 400:1 = 2000mm）。
+    m_spinW->setRange(5.0, 2000.0);
     m_spinW->setDecimals(2);
     m_spinW->setSingleStep(1.0);
     m_spinW->setSuffix(QStringLiteral(" mm"));
@@ -949,7 +983,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
 
     m_spinH = new QDoubleSpinBox(shapeGroup);
     m_spinH->setObjectName(QStringLiteral("spinBoardHeightMm"));
-    m_spinH->setRange(5.0, 500.0);
+    m_spinH->setRange(5.0, 2000.0);
     m_spinH->setDecimals(2);
     m_spinH->setSingleStep(1.0);
     m_spinH->setSuffix(QStringLiteral(" mm"));
@@ -1131,9 +1165,10 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
             m_btnLoadDxf->click();
         } else {
             m_updatingDims = true;
-            m_spinW->setValue(qBound(5.0, m_dxfOrigWidthMm, 500.0));
-            m_spinH->setValue(qBound(5.0, m_dxfOrigHeightMm, 500.0));
-            m_lockedAspect = m_spinW->value() / qMax(1e-4, m_spinH->value());
+            const QSizeF fitted = fitVectorOutlineDimensionsPreservingAspect(m_dxfOrigWidthMm, m_dxfOrigHeightMm);
+            m_spinW->setValue(fitted.width());
+            m_spinH->setValue(fitted.height());
+            m_lockedAspect = m_dxfOrigWidthMm / qMax(1e-4, m_dxfOrigHeightMm);
             m_chkLockAspect->setChecked(true);
             m_updatingDims = false;
             refreshUiState();
@@ -1355,9 +1390,10 @@ bool BoardImportDialog::loadDxfOutlinePath(const QString& dxfPath, QString* outE
         m_radioShapeDxf->setChecked(true);
     }
     m_updatingDims = true;
-    m_spinW->setValue(qBound(5.0, dr.widthMm, 500.0));
-    m_spinH->setValue(qBound(5.0, dr.heightMm, 500.0));
-    m_lockedAspect = m_spinW->value() / qMax(1e-4, m_spinH->value());
+    const QSizeF fitted = fitVectorOutlineDimensionsPreservingAspect(dr.widthMm, dr.heightMm);
+    m_spinW->setValue(fitted.width());
+    m_spinH->setValue(fitted.height());
+    m_lockedAspect = dr.widthMm / qMax(1e-4, dr.heightMm);
     m_chkLockAspect->setChecked(true);
     m_updatingDims = false;
 
@@ -1374,7 +1410,7 @@ bool BoardImportDialog::loadAlphaMaskImagePath(const QString& pngPath, QString* 
 {
     QImageReader reader(pngPath);
     reader.setAutoTransform(true);
-    QImage img = reader.read();
+    QImage img = readImageWithPixelLimit(reader, m_init.maxImportPixels);
     if (img.isNull()) {
         if (outError) *outError = AppLang::tr("无法读取透明 PNG 图片：%1", "Failed to read image: %1").arg(pngPath);
         return false;
@@ -1696,7 +1732,7 @@ void BoardImportDialog::loadSideImage(int sideIdx, const QString& path)
     if (!path.isEmpty() && QFileInfo(path).isFile()) {
         QImageReader reader(path);
         reader.setAutoTransform(true);
-        QImage img = reader.read();
+        QImage img = readImageWithPixelLimit(reader, m_init.maxImportPixels);
         if (!img.isNull()) {
             // 保留完整 ARGB32 Alpha 通道，支持透明 PNG 自动抠取板框与透明像素校验
             st.rawImage = img.convertToFormat(QImage::Format_ARGB32);
@@ -1844,17 +1880,17 @@ QSize BoardImportDialog::computeOutputPixelSize() const
     int outH = baseLong;
     if (targetAspect >= 1.0) {
         outW = baseLong;
-        outH = qMax(64, int(std::round(double(outW) / targetAspect)));
+        outH = qMax(1, int(std::round(double(outW) / targetAspect)));
     } else {
         outH = baseLong;
-        outW = qMax(64, int(std::round(double(outH) * targetAspect)));
+        outW = qMax(1, int(std::round(double(outH) * targetAspect)));
     }
 
     const qint64 maxPx = qMax<qint64>(250000, m_init.maxImportPixels - 10000);
     if (qint64(outW) * qint64(outH) > maxPx) {
         const double s = std::sqrt(double(maxPx) / double(qint64(outW) * qint64(outH)));
-        outW = qMax(64, int(std::floor(outW * s)));
-        outH = qMax(64, int(std::floor(outH * s)));
+        outW = qMax(1, int(std::floor(outW * s)));
+        outH = qMax(1, int(std::floor(outH * s)));
     }
     return QSize(outW, outH);
 }

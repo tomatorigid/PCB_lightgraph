@@ -613,6 +613,77 @@ void computePresetHolePercent(
     outYPct = qBound(1, int(std::round(cy / h * 100.0)), 99);
 }
 
+// 自定义多边形轮廓下的孔位校验：圆孔或长条圆角槽（连同金属包边环）必须整体位于多边形内部，
+// 且外缘到每条板边的距离不小于实体壁厚。任一条不满足即视为越界，后续所有导出/预览都按无孔处理。
+static double pointSegmentDistance(double px, double py, double ax, double ay, double bx, double by)
+{
+    const double dx = bx - ax;
+    const double dy = by - ay;
+    const double l2 = dx * dx + dy * dy;
+    double t = 0.0;
+    if (l2 > 1e-12) t = qBound(0.0, ((px - ax) * dx + (py - ay) * dy) / l2, 1.0);
+    return std::hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// 两条线段的最短距离：相交时为 0，否则取四个端点到对方线段距离的最小值。
+static double segmentDistance(double ax, double ay, double bx, double by,
+                              double cx, double cy, double dx, double dy)
+{
+    auto orient = [](double px, double py, double qx, double qy, double rx, double ry) {
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px);
+    };
+    const double o1 = orient(ax, ay, bx, by, cx, cy);
+    const double o2 = orient(ax, ay, bx, by, dx, dy);
+    const double o3 = orient(cx, cy, dx, dy, ax, ay);
+    const double o4 = orient(cx, cy, dx, dy, bx, by);
+    if (((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0))
+        && ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0))) {
+        return 0.0;
+    }
+    return qMin(qMin(pointSegmentDistance(ax, ay, cx, cy, dx, dy),
+                     pointSegmentDistance(bx, by, cx, cy, dx, dy)),
+                qMin(pointSegmentDistance(cx, cy, ax, ay, bx, by),
+                     pointSegmentDistance(dx, dy, ax, ay, bx, by)));
+}
+
+static bool holeInsideCustomOutline(const BoardShapeConfig& cfg, const PixelGeometry& g, bool mirrorX)
+{
+    const QVector<QPointF>& poly = cfg.customOutlineNorm;
+    if (poly.size() < 3 || g.width <= 0 || g.height <= 0) return false;
+    const double w = double(g.width);
+    const double h = double(g.height);
+    auto px = [&](const QPointF& p) { return (mirrorX ? 1.0 - p.x() : p.x()) * w; };
+    auto py = [&](const QPointF& p) { return p.y() * h; };
+    auto pointInside = [&](double x, double y) {
+        bool inside = false;
+        for (int i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+            const double xi = px(poly[i]), yi = py(poly[i]);
+            const double xj = px(poly[j]), yj = py(poly[j]);
+            if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi))
+                inside = !inside;
+        }
+        return inside;
+    };
+
+    // 圆孔：中心线退化为一点；长条圆角槽：中心线是沿槽方向、半长为 slotHalfSpan 的线段。
+    const double halfSpan = qMax(0.0, g.slotHalfSpan);
+    const double ox = g.slotVertical ? 0.0 : halfSpan;
+    const double oy = g.slotVertical ? halfSpan : 0.0;
+    const double x0 = g.holeCenter.x() - ox, y0 = g.holeCenter.y() - oy;
+    const double x1 = g.holeCenter.x() + ox, y1 = g.holeCenter.y() + oy;
+    if (!pointInside(x0, y0) || !pointInside(x1, y1)) return false;
+
+    const double radius = g.metalRing ? g.ringOuterRadius : g.holeRadius;
+    const double wall = qMax(1.0, qMin(w, h) * 0.004);
+    for (int i = 0; i < poly.size(); ++i) {
+        const QPointF& a = poly[i];
+        const QPointF& b = poly[(i + 1) % poly.size()];
+        if (segmentDistance(x0, y0, x1, y1, px(a), py(a), px(b), py(b)) < radius + wall)
+            return false;
+    }
+    return true;
+}
+
 PixelGeometry resolvePixelGeometry(
     const BoardShapeConfig& cfg,
     const QSize& artSize,
@@ -684,6 +755,11 @@ PixelGeometry resolvePixelGeometry(
             }
         }
         g.holeCenter = QPointF(cx, cy);
+        // 异形板框：孔 / 长条圆角槽（含包边环）必须整体落在多边形内并留足壁厚，否则统一按无孔处理，
+        // 避免预览已裁掉、.eprj3 PAD / DXF CIRCLE 却仍输出板外钻孔。
+        if (cfg.hasCustomOutline() && !holeInsideCustomOutline(cfg, g, mirrorX)) {
+            g.holeEnabled = false;
+        }
         return g;
     }
 
@@ -1455,6 +1531,16 @@ DxfOutlineResult parseDxfOutline(const QString& dxfFilePath)
 {
     DxfOutlineResult res;
     QFile file(dxfFilePath);
+
+    // F14：无上限解析会让超大/恶意 DXF 撑爆内存并长时间占用 UI 线程。
+    // 板框轮廓文件正常远小于此上限；超限直接拒绝并给出明确原因。
+    constexpr qint64 kMaxDxfBytes = 64LL * 1024 * 1024;
+    constexpr int kMaxDxfPairs = 2000000;
+    if (QFileInfo(dxfFilePath).size() > kMaxDxfBytes) {
+        res.error = QStringLiteral("DXF 文件过大（超过 64 MB），已拒绝解析。");
+        return res;
+    }
+
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         res.error = QStringLiteral("无法打开 DXF 文件：%1").arg(dxfFilePath);
         return res;
@@ -1472,6 +1558,11 @@ DxfOutlineResult parseDxfOutline(const QString& dxfFilePath)
         if (in.atEnd()) break;
         const QString valLine = in.readLine().trimmed();
         pairs.append({code, valLine});
+        if (pairs.size() > kMaxDxfPairs) {
+            file.close();
+            res.error = QStringLiteral("DXF 实体数量过多（超过 %1 组），已拒绝解析。").arg(kMaxDxfPairs);
+            return res;
+        }
     }
     file.close();
 
@@ -1733,6 +1824,70 @@ DxfOutlineResult parseDxfOutline(const QString& dxfFilePath)
         auto nearPt = [tol](const QPointF& a, const QPointF& b) {
             return std::hypot(a.x() - b.x(), a.y() - b.y()) <= tol;
         };
+
+        // F14：原实现每次扩展都线性扫描全部未用线段，n 条独立 LINE 时为 O(n²)，
+        // UI 线程上数万段即可明显卡死。改为端点网格哈希索引：
+        // 端点按 tol 网格分桶，查找时只检查 3×3 邻格，均摊 O(1)。
+        // 为保持与旧实现完全一致的拼接结果，候选按 (距离, 线段下标) 排序后取最优，
+        // 与旧“遍历顺序 + 严格小于”的语义等价。
+        struct EndpointIndex {
+            double cell = 0.15;
+            QHash<qint64, QVector<int>> buckets;   // key = ix * 2^32 + iy（低 32 位存 iy）
+            QVector<QPair<QPointF, QPointF>> seg;
+            QVector<bool>* used = nullptr;
+
+            static qint64 keyOf(int ix, int iy) {
+                // 用无符号低 32 位构造键：负坐标时避免有符号左移的未定义行为。
+                return (qint64(quint32(ix)) << 32) | qint64(quint32(iy));
+            }
+            int cellOf(double v) const {
+                // 极大坐标时 floor(v/cell) 可能超出 int 范围；先钳制再转换，避免未定义行为。
+                const double c = std::floor(v / cell);
+                return int(qBound(-1073741824.0, c, 1073741823.0));
+            }
+            void build(QVector<bool>* usedFlags) {
+                used = usedFlags;
+                buckets.clear();
+                buckets.reserve(seg.size() * 2);
+                for (int i = 0; i < seg.size(); ++i) {
+                    const int ax = cellOf(seg[i].first.x()), ay = cellOf(seg[i].first.y());
+                    const int bx = cellOf(seg[i].second.x()), by = cellOf(seg[i].second.y());
+                    buckets[keyOf(ax, ay)].append(i);
+                    if (ax != bx || ay != by) buckets[keyOf(bx, by)].append(i);
+                }
+            }
+            // 返回最优候选；无候选时 bestIdx 为 -1。
+            // 网格边长等于吸附容差，因此 3×3 邻格必然覆盖所有距离 <= tol 的端点。
+            void findBest(const QPointF& tail, double tol, int& bestIdx, bool& flip) const {
+                bestIdx = -1;
+                flip = false;
+                double bestDist = tol;
+                const int cx = cellOf(tail.x()), cy = cellOf(tail.y());
+                for (int dx = -1; dx <= 1; ++dx) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const auto it = buckets.constFind(keyOf(cx + dx, cy + dy));
+                        if (it == buckets.constEnd()) continue;
+                        for (int j : it.value()) {
+                            if ((*used)[j]) continue;
+                            // 同一线段可能出现在两个格子里，跳过重复命中不影响结果（结果取最小值）。
+                            const double d1 = std::hypot(tail.x() - seg[j].first.x(), tail.y() - seg[j].first.y());
+                            const double d2 = std::hypot(tail.x() - seg[j].second.x(), tail.y() - seg[j].second.y());
+                            // 与旧线性扫描保持同一 tie-break：等距时取下标更小的线段。
+                            if (d1 < bestDist || (d1 == bestDist && (bestIdx < 0 || j < bestIdx))) {
+                                bestDist = d1; bestIdx = j; flip = false;
+                            }
+                            if (d2 < bestDist || (d2 == bestDist && (bestIdx < 0 || j < bestIdx))) {
+                                bestDist = d2; bestIdx = j; flip = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } endpointIndex;
+        endpointIndex.cell = tol;
+        endpointIndex.seg = looseSegments;
+        endpointIndex.build(&used);
+
         for (int start = 0; start < looseSegments.size(); ++start) {
             if (used[start]) continue;
             used[start] = true;
@@ -1746,14 +1901,7 @@ DxfOutlineResult parseDxfOutline(const QString& dxfFilePath)
                 if (chain.size() >= 3 && nearPt(tail, chain.first())) break;
                 int bestIdx = -1;
                 bool flip = false;
-                double bestDist = tol;
-                for (int j = 0; j < looseSegments.size(); ++j) {
-                    if (used[j]) continue;
-                    const double d1 = std::hypot(tail.x() - looseSegments[j].first.x(), tail.y() - looseSegments[j].first.y());
-                    const double d2 = std::hypot(tail.x() - looseSegments[j].second.x(), tail.y() - looseSegments[j].second.y());
-                    if (d1 < bestDist) { bestDist = d1; bestIdx = j; flip = false; }
-                    if (d2 < bestDist) { bestDist = d2; bestIdx = j; flip = true; }
-                }
+                endpointIndex.findBest(tail, tol, bestIdx, flip);
                 if (bestIdx >= 0) {
                     used[bestIdx] = true;
                     chain.append(flip ? looseSegments[bestIdx].first : looseSegments[bestIdx].second);
