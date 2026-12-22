@@ -832,6 +832,10 @@ void Pcb3DPreviewWidget::cleanupGL() {
         doneCurrent();
     }
     m_glInitialized = false;
+    // 纹理已随上下文销毁，但 CPU 侧图像仍保留；标记为脏，重建上下文后必须重新上传，
+    // 否则 uploadFaceTexturesIfNeeded 会因 dirty=false 跳过上传，3D 正反面永久不显示。
+    m_frontFace.dirty = true;
+    m_backFace.dirty = true;
 }
 
 void Pcb3DPreviewWidget::prepareFaceCpuTextures(const FaceInput& input, FaceGpuData& dst, bool isBackFace) {
@@ -986,11 +990,15 @@ void Pcb3DPreviewWidget::prepareFaceCpuTextures(const FaceInput& input, FaceGpuD
     // Seamless rim-bleed guard for 3D cut-through hole/slot & backlit back metal ring:
     // Because 3D geometry physically cuts out the hole/slot, filling its interior on the texture
     // with the exact rim material prevents bilinear dark-halo fringing at 10x macro zoom.
+    // 以解析后的几何为准：自定义板框下孔可能因越界被禁用（依赖板框几何校验），
+    // 此时 3D 不能再按原始配置开孔，否则 2D/导出说无孔而 3D 仍打孔。
+    // 主线支持外置挂耳 / 长条圆角槽的带留边贴图，先按实际画作尺寸解析再缩放到贴图尺寸。
+    BoardShape::PixelGeometry pg;
     if (m_boardShape.holeEnabled) {
         const QSize baseArt = input.artSize.isValid() && !input.artSize.isEmpty()
             ? input.artSize
             : (m_artSize.isValid() && !m_artSize.isEmpty() ? m_artSize : targetSize);
-        BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, baseArt, isBackFace);
+        pg = BoardShape::resolvePixelGeometry(m_boardShape, baseArt, isBackFace);
         if (pg.width > 0 && pg.height > 0 && (pg.width != w || pg.height != h)) {
             const double sx = double(w) / double(pg.width);
             const double sy = double(h) / double(pg.height);
@@ -1002,6 +1010,8 @@ void Pcb3DPreviewWidget::prepareFaceCpuTextures(const FaceInput& input, FaceGpuD
             pg.width = w;
             pg.height = h;
         }
+    }
+    if (pg.holeEnabled) {
         const double hcx = pg.holeCenter.x();
         const double hcy = pg.holeCenter.y();
         const double halfSpanX = pg.slotVertical ? 0.0 : pg.slotHalfSpan;
@@ -1451,10 +1461,20 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
     }
 
     const bool useCustomPoly = m_boardShape.hasCustomOutline();
-    const bool hasHole = m_boardShape.holeEnabled;
+    // 与 2D/导出/贴图一致：以 resolvePixelGeometry 的结论为准。
+    // 自定义板框下孔 / 长条槽可能被判越界而禁用，此时 3D 不得再打孔、也不得参与轮廓桥接，
+    // 否则 2D 预览与导出说“无孔”，3D 却打孔并可能产生自交多边形。
+    // 使用与后续轮廓构造相同的参考画作尺寸解析一次，供孔位 / 耳切判定共用。
+    const QSize refArtSize = (m_artSize.isValid() && !m_artSize.isEmpty())
+        ? m_artSize
+        : (m_frontFace.texSize.isValid() && !m_frontFace.texSize.isEmpty()
+            ? m_frontFace.texSize
+            : QSize(1000, qMax(100, int(std::round(1000.0f / qMax(0.15f, m_aspect))))));
+    const BoardShape::PixelGeometry resolvedHoleGeom = BoardShape::resolvePixelGeometry(m_boardShape, refArtSize, false);
+    const bool hasHole = m_boardShape.holeEnabled && resolvedHoleGeom.holeEnabled;
     const bool useEarClipPoly = useCustomPoly
-        || (hasHole && m_boardShape.holeExternalTab)
-        || (hasHole && m_boardShape.holeShape == BoardShapeConfig::Slot);
+        || (hasHole && resolvedHoleGeom.holeExternalTab)
+        || (hasHole && resolvedHoleGeom.holeShape == BoardShapeConfig::Slot);
     float hx = 0.0f, hy = 0.0f, hr = 0.0f;
     if (hasHole && !useEarClipPoly) {
         hr = qBound(0.008f, (qBound(2, m_boardShape.holeDiameterPct, 25) / 200.0f) * (2.0f * shortHalf), shortHalf * 0.45f);
@@ -1555,12 +1575,7 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
     QVector<int> customFaceTris;
 
     if (useEarClipPoly) {
-        const QSize refArtSize = (m_artSize.isValid() && !m_artSize.isEmpty())
-            ? m_artSize
-            : (m_frontFace.texSize.isValid() && !m_frontFace.texSize.isEmpty()
-                ? m_frontFace.texSize
-                : QSize(1000, qMax(100, int(std::round(1000.0f / qMax(0.15f, m_aspect))))));
-        const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, refArtSize, false);
+        const BoardShape::PixelGeometry& pg = resolvedHoleGeom;
         const QPolygonF unifiedPoly = BoardShape::buildUnifiedOutlinePolygon(m_boardShape, refArtSize, false);
         const double invW = (pg.width > 0) ? (1.0 / double(pg.width)) : 0.001;
         const double invH = (pg.height > 0) ? (1.0 / double(pg.height)) : 0.001;

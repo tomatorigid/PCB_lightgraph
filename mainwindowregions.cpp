@@ -53,7 +53,7 @@ bool MainWindow::validateProjectArgs(const QJsonObject& root, const QSize& size,
         const double number = value.toDouble(std::numeric_limits<double>::quiet_NaN());
         return value.isDouble() && std::isfinite(number) && std::floor(number) == number && number >= -2147483648.0 && number <= 2147483647.0;
     };
-    const QStringList numeric{"surfaceFinishIndex", "maskColorIndex", "goldThresh", "silkThresh", "transThresh", "copperDepth", "autoSense",
+    const QStringList numeric{"surfaceFinishIndex", "normalSurfaceFinishIndex", "maskColorIndex", "goldThresh", "silkThresh", "transThresh", "copperDepth", "autoSense",
         "ledRadius", "ledIntensity", "bareSubstrateGrayA", "bareSubstrateGrayB", "bareSubstrateColorSimilarity", "edgeThreshMin", "edgeThreshMax", "autoInvert"};
     for (const QString& name : numeric) if (controls.contains(name) && !validInteger(controls[name])) return false;
     const QStringList checks{"lightEnable", "showLEDOverlay", "bareSubstrateEnable", "bareSubstrateGrayMode", "edgeEnable", "useMetalEdge", "exposeMetalEdge"};
@@ -65,6 +65,7 @@ bool MainWindow::validateProjectArgs(const QJsonObject& root, const QSize& size,
         if (it.key() == "edgePrefilterEnabled" || it.key() == "dpEnabled") { if (!it.value().isBool()) return false; }
         else if (!it.value().isDouble() || !std::isfinite(it.value().toDouble()) || it.value().toDouble() < 0 || it.value().toDouble() > 1000) return false;
     }
+    if (experimental.contains("edgePrefilterSigma") && experimental["edgePrefilterSigma"].toDouble() <= 0) return false;
     if (root.contains("ledStrips") && !root["ledStrips"].isArray()) return false;
     for (const QJsonValue& value : root["ledStrips"].toArray()) {
         if (!value.isObject()) return false;
@@ -475,9 +476,17 @@ void MainWindow::startAutoSegment() {
         const Snapshot before = m_regions.snapshot(globalRegionParameters());
         QVector<Region> fresh;
         quint32 bestId = 0; int bestArea = -1, index = 0;
+        // nextId() 只查 m_regions.items 里的已用 id；本循环的新区域先放在 fresh 里，
+        // 若不自己记账，每次都会拿回同一个 id（实测 4 个自动区域全拿到 id=1，
+        // 而 owners() 用 r.id 写像素归属 ⇒ 4 个区域在渲染里被当成同一个）。
+        QSet<quint32> usedIds;
+        for (const Region& existing : m_regions.items) usedIds.insert(existing.id);
         for (const QVector<Span>& spans : found) {
             if (spans.isEmpty()) continue;
-            Region item; item.id = m_regions.nextId(); item.autoCreated = true;
+            quint32 newId = 1;
+            while (usedIds.contains(newId)) ++newId;
+            usedIds.insert(newId);
+            Region item; item.id = newId; item.autoCreated = true;
             item.name = AppLang::tr("自动区域 %1", "Auto Region %1").arg(++index);
             item.spans = spans;
             int area = 0; for (const Span& s : spans) area += s.end - s.begin;
@@ -546,7 +555,10 @@ void MainWindow::refreshRegionUI() {
     };
     add(0, AppLang::tr("全局", "Global")); for (const Region& r : m_regions.items) add(r.id, r.name);
     const Region* selected = m_regions.current(); const bool image = !m_origin.isNull();
+    // 没有选中区域时整组禁用：只隐藏不禁用的话，自动化 ui_act 会因「折叠分组内控件」例外
+    // 返回 ok 但实际什么都不做（设置器里 selected == nullptr 直接 return），调用方会误以为生效。
     m_localRegionGroup->setVisible(selected != nullptr);
+    m_localRegionGroup->setEnabled(selected != nullptr);
     if (selected) {
         const QString fullTitle = AppLang::tr("区域参数：%1", "Region: %1").arg(selected->name);
         qobject_cast<QGroupBox*>(m_localRegionGroup)->setTitle(m_localRegionGroup->fontMetrics().elidedText(fullTitle, Qt::ElideRight, 220));
@@ -650,17 +662,19 @@ void MainWindow::refreshRegionUI() {
     else l_composite->unsetCursor();
 }
 void MainWindow::beginRegionSlider(QSlider* slider) {
+    // 所有经 createSlider 创建的参数滑块都统一在这里开启一次渐进交互（普通滑块不做区域历史记录）。
+    if (!m_origin.isNull()) m_progressiveRenderController.sliderPressed(m_origin.size());
     if (!m_regionUIReady) return;
     bool regional = false;
     for (int p = 0; p < ParameterCount; ++p) if (slider == m_globalRegionSliders[p] || slider == m_localRegionSliders[p]) regional = true;
     if (!regional) return;
     cancelRegionGesture(); m_sliderBefore.reset(new Snapshot(m_regions.snapshot(globalRegionParameters()))); m_historySlider = slider;
-    if (!m_origin.isNull()) m_progressiveRenderController.sliderPressed(m_origin.size());
 }
 void MainWindow::endRegionSlider(QSlider* slider) {
-    if (m_historySlider != slider || !m_sliderBefore) return;
-    m_regions.record(*m_sliderBefore, globalRegionParameters()); m_sliderBefore.reset(); m_historySlider.clear();
-    m_knownGlobals = globalRegionParameters(); refreshRegionUI();
+    if (m_historySlider == slider && m_sliderBefore) {
+        m_regions.record(*m_sliderBefore, globalRegionParameters()); m_sliderBefore.reset(); m_historySlider.clear();
+        m_knownGlobals = globalRegionParameters(); refreshRegionUI();
+    }
     if (!m_origin.isNull()) m_progressiveRenderController.sliderReleased(m_origin.size());
 }
 void MainWindow::trackGlobalRegionSlider(QSlider* slider) {

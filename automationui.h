@@ -25,6 +25,14 @@ public:
     QJsonObject get(QString id);
     QJsonObject act(QJsonObject args);
     bool busy() const;
+    // 按自动化 ID 取控件（支持自动生成的 "foo_1" 这类 ID；findChild 按 objectName 找不到它们）。
+    QWidget* widgetForId(const QString& id) const;
+    // 最近一次被丢弃的排队操作（AUD-13）：accepted/queued 只表示已入队，
+    // 真正执行时还会复检权限；被拒时记录在此，供调用方在 app_state 中查看。
+    QJsonObject lastRejected() const;
+    // 最近一次成功生效的异步操作（AUD-13/R-21）。与 lastRejected 共用单调递增 serial，
+    // 调用方比较两者 serial 即可判断哪个更新，不再有“读到更早拒绝”的歧义。
+    QJsonObject lastApplied() const;
 
 private:
     void refresh();
@@ -43,6 +51,8 @@ private:
     QString name(QObject* object) const;
     QJsonObject describe(QObject* object);
     QJsonObject queue(QObject* object, const std::function<void(QObject*)>& operation);
+    void recordRejected(QObject* object, const QString& error);
+    void recordApplied(QObject* object);
     void stopSlider(QObject* object);
     QJsonObject animateSlider(QAbstractSlider* slider, int value, int durationMs);
 
@@ -55,6 +65,9 @@ private:
     QVector<QPointer<QObject>> m_order;
     QHash<QObject*, QPointer<QObject>> m_actionOwners;
     int m_queued = 0;
+    QJsonObject m_lastRejected;
+    QJsonObject m_lastApplied;
+    quint64 m_opSerial = 0;
 };
 
 #endif
