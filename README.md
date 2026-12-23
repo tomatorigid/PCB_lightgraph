@@ -25,6 +25,7 @@ PCB_lightgraph是一个将 2D 插画<br>一键转换为可制造 PCB 分层图�
 </p>
 
 ### PCB_lightgraph交流QQ群：[点击加入群聊](https://qm.qq.com/q/w8af77CnDi) **734946967**
+**[项目宣传片*点我观看](https://www.bilibili.com/video/BV1x7SczWEgK)**
 
 # 亮点功能
 1. **多层自动拆分**：自动拆为铜层/阻焊/丝印/背透光四层，实现**单面5色+透光n色**（阻焊色支持白/蓝/黑/红/绿/黄/紫，白色自动联动反色）
