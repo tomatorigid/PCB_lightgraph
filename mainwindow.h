@@ -570,6 +570,8 @@ private:
     QLabel *m_blFixedColorLabel = nullptr;
     QComboBox *combo_blFixedColor = nullptr;
     QPushButton *m_btnBlAutoLayout = nullptr;
+    QPushButton *m_btnBlSimulate = nullptr;
+    QPointer<QDialog> m_backlightSimDialog;
     QLabel *m_blPowerModeLabel = nullptr;
     QComboBox *combo_blPowerMode = nullptr;
     QWidget *m_blBatteryPanel = nullptr;
@@ -600,6 +602,7 @@ private:
     void applyBacklightAssemblyToUI(const BacklightAssemblyConfig& cfg);
     void updateBacklightAssemblyControlState();
     void refreshBacklightElectricalSummary();
+    void openBacklightSimDialog();
     QJsonObject buildBacklightAssemblyStateJson() const;
     QGroupBox *m_groupBareSubstrate = nullptr;
     QGroupBox *m_groupEdgeSmooth = nullptr;

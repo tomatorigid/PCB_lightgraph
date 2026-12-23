@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "pcb3dpreviewwidget.h"
+#include "backlightcircuit.h"
 #include "tutorialguide.h"
 #include "gpurenderbackend.h"
 #include "automationui.h"
@@ -141,6 +142,7 @@ void MainWindow::setupAutomation() {
     if (check_blFil53) check_blFil53->setObjectName(QStringLiteral("blAllowFil53"));
     if (combo_blFixedColor) combo_blFixedColor->setObjectName(QStringLiteral("blFixedColor"));
     if (m_btnBlAutoLayout) m_btnBlAutoLayout->setObjectName(QStringLiteral("btnBlAutoLayout"));
+    if (m_btnBlSimulate) m_btnBlSimulate->setObjectName(QStringLiteral("btnBlSimulate"));
     if (combo_blPowerMode) combo_blPowerMode->setObjectName(QStringLiteral("blPowerMode"));
     if (combo_blChargerIc) combo_blChargerIc->setObjectName(QStringLiteral("blChargerIc"));
     if (combo_blBatteryConn) combo_blBatteryConn->setObjectName(QStringLiteral("blBatteryConn"));
@@ -700,6 +702,82 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         out.insert(QStringLiteral("ok"), true);
         return out;
     }
+    if (name == "backlight_simulate") {
+        if (m_origin.isNull()) return failure("Load an image first");
+        const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+        const BoardShapeConfig shape = currentBoardShape();
+        const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+        const QImage bottomMask = !m_sides[0].rawBottom.isNull()
+            ? m_sides[0].rawBottom
+            : m_layers.value(QStringLiteral("Bottom_Mask"));
+        const QImage copperMask = !m_sides[0].rawCopper.isNull()
+            ? m_sides[0].rawCopper
+            : m_layers.value(QStringLiteral("Top_Copper"));
+
+        const double pwmDuty = qBound(5.0, args.value("pwmDutyPct").toDouble(100.0), 100.0);
+        const int batMah = qBound(100, args.value("batteryCapacityMah").toInt(1000), 10000);
+
+        const BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        const BacklightCircuit::SimulationResult sim = BacklightCircuit::runSimulation(
+            design, bottomMask, copperMask, shape, m_ledStrips, pwmDuty, batMah);
+
+        QString savedHeatmap;
+        const QString heatmapPath = args.value("heatmapPath").toString().trimmed();
+        if (!heatmapPath.isEmpty() && sim.optical.valid && !sim.optical.heatmapImage.isNull()) {
+            const QFileInfo hfi(heatmapPath);
+            if (!hfi.dir().exists()) QDir().mkpath(hfi.dir().absolutePath());
+            if (!sim.optical.heatmapImage.save(heatmapPath, "PNG")) {
+                return failure(QStringLiteral("Cannot save optical heatmap to %1").arg(heatmapPath));
+            }
+            savedHeatmap = hfi.absoluteFilePath();
+        }
+
+        int smtCount = 0;
+        for (const auto& c : design.components) {
+            if (c.smtAssemble) ++smtCount;
+        }
+        QJsonObject out;
+        out.insert(QStringLiteral("ok"), true);
+        out.insert(QStringLiteral("boardPhysicalMm"), QJsonObject{
+            {"width", design.boardPhysicalMm.width()},
+            {"height", design.boardPhysicalMm.height()}
+        });
+        out.insert(QStringLiteral("componentCount"), design.components.size());
+        out.insert(QStringLiteral("smtComponentCount"), smtCount);
+        out.insert(QStringLiteral("netCount"), design.nets.size());
+        out.insert(QStringLiteral("simulation"), sim.toJson());
+        if (!savedHeatmap.isEmpty()) out.insert(QStringLiteral("heatmapPath"), savedHeatmap);
+        if (args.value("includeDesign").toBool(false)) out.insert(QStringLiteral("design"), design.toJson());
+        return out;
+    }
+    if (name == "backlight_export_stage2") {
+        if (m_origin.isNull()) return failure("Load an image first");
+        const QString directory = args.value("directory").toString().trimmed();
+        if (directory.isEmpty()) return failure("Output directory is required");
+        const QString projectName = args.value("projectName").toString(QStringLiteral("Backlight_Driver")).trimmed();
+        const double pwmDuty = qBound(5.0, args.value("pwmDutyPct").toDouble(100.0), 100.0);
+        const int batMah = qBound(100, args.value("batteryCapacityMah").toInt(1000), 10000);
+
+        const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+        const BoardShapeConfig shape = currentBoardShape();
+        const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+        const QImage bottomMask = !m_sides[0].rawBottom.isNull()
+            ? m_sides[0].rawBottom
+            : m_layers.value(QStringLiteral("Bottom_Mask"));
+        const QImage copperMask = !m_sides[0].rawCopper.isNull()
+            ? m_sides[0].rawCopper
+            : m_layers.value(QStringLiteral("Top_Copper"));
+
+        const BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        const BacklightCircuit::SimulationResult sim = BacklightCircuit::runSimulation(
+            design, bottomMask, copperMask, shape, m_ledStrips, pwmDuty, batMah);
+        const BacklightCircuit::Stage2ExportResult res = BacklightCircuit::exportStage2Package(
+            design, sim, directory, projectName);
+        if (!res.ok) return failure(res.error.isEmpty() ? QStringLiteral("Stage 2 export failed") : res.error);
+        QJsonObject out = res.toJson();
+        out.insert(QStringLiteral("simulation"), sim.toJson());
+        return out;
+    }
     if (QApplication::activeModalWidget()) return failure("Close the active modal dialog before operating the project or preview");
     if (name == "project_open") {
         if (m_automationUi->busy()) return failure("Wait for slider animation to finish");
@@ -953,6 +1031,24 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         }
         QApplication::processEvents();
         QImage capture = m_3dLightingDialog->grab().toImage();
+        const double width = args.value("maxWidth").toDouble(1600);
+        if (!std::isfinite(width) || width < 1 || width > 8192 || std::floor(width) != width) return failure("maxWidth must be an integer in 1..8192");
+        if (capture.width() > width) capture = capture.scaledToWidth(int(width), Qt::SmoothTransformation);
+        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); capture.save(&buffer, "PNG");
+        const QString path = args.value("path").toString();
+        if (!path.isEmpty() && !capture.save(path, "PNG")) return failure("Cannot save screenshot");
+        return {{"content",QJsonArray{QJsonObject{{"type","image"},{"mimeType","image/png"},{"data",QString::fromLatin1(bytes.toBase64())}},
+            QJsonObject{{"type","text"},{"text",QString::fromUtf8(QJsonDocument(QJsonObject{{"ok",true},{"size",dimensions(capture.size())}}).toJson(QJsonDocument::Compact))}}}}};
+    }
+    if (name == "preview_screenshot" && view.compare(QStringLiteral("backlight_sim"), Qt::CaseInsensitive) == 0) {
+        if (!m_backlightSimDialog || !m_backlightSimDialog->isVisible()) return failure("backlightSimDialog is not open");
+        if (args.contains("tabIndex")) {
+            if (auto *tw = m_backlightSimDialog->findChild<QTabWidget*>(QStringLiteral("tabBacklightSim"))) {
+                tw->setCurrentIndex(qBound(0, args.value("tabIndex").toInt(0), tw->count() - 1));
+            }
+        }
+        QApplication::processEvents();
+        QImage capture = m_backlightSimDialog->grab().toImage();
         const double width = args.value("maxWidth").toDouble(1600);
         if (!std::isfinite(width) || width < 1 || width > 8192 || std::floor(width) != width) return failure("maxWidth must be an integer in 1..8192");
         if (capture.width() > width) capture = capture.scaledToWidth(int(width), Qt::SmoothTransformation);

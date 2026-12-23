@@ -62,6 +62,8 @@ SOURCES += \
         dp_simplify.cpp \
         ledlayoutengine.cpp \
         backlightassembly.cpp \
+        backlightcircuit.cpp \
+        backlightsimdialog.cpp \
         layergenerator.cpp \
         progressiverendercontroller.cpp \
         progressiverenderutils.cpp \
@@ -95,6 +97,8 @@ HEADERS += \
         ledlayoutengine.h \
         ledstrip.h \
         backlightassembly.h \
+        backlightcircuit.h \
+        backlightsimdialog.h \
         progressiverendercontroller.h \
         progressiverenderutils.h \
         regionmodel.h \

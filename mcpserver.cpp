@@ -281,6 +281,28 @@ QJsonArray McpServer::tools()
         p.insert(QStringLiteral("autoLayout"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：配置完成后立即按当前硬件规格执行自动布灯并更新 3D 双板预览")));
         result.append(tool(QStringLiteral("backlight_config"), QStringLiteral("配置双板背光电路板、铜柱结构、关键器件选型并可选触发自动布灯"), p, QJsonArray{}));
     }
+    {
+        QJsonObject p;
+        QJsonObject pwm = schemaProperty(QStringLiteral("number"), QStringLiteral("可选：PWM 调光占空比（5..100%，默认 100）"));
+        pwm.insert(QStringLiteral("default"), 100);
+        p.insert(QStringLiteral("pwmDutyPct"), pwm);
+        QJsonObject bat = schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：锂电池容量 mAh（100..10000，默认 1000）"));
+        bat.insert(QStringLiteral("default"), 1000);
+        p.insert(QStringLiteral("batteryCapacityMah"), bat);
+        p.insert(QStringLiteral("heatmapPath"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：将朗伯体光学照度均匀度热力图保存为 PNG 的输出路径")));
+        QJsonObject inc = schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否在返回中附带完整器件/焊盘/网表 JSON（默认 false）"));
+        inc.insert(QStringLiteral("default"), false);
+        p.insert(QStringLiteral("includeDesign"), inc);
+        result.append(tool(QStringLiteral("backlight_simulate"), QStringLiteral("实时运行背光驱动电路非线性 I-V、电压扫描、温升、电阻余量与朗伯体光学均匀度热力图仿真"), p, QJsonArray{}));
+    }
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("directory"), schemaProperty(QStringLiteral("string"), QStringLiteral("输出父目录（实际生成在 directory/projectName/ 下）")));
+        p.insert(QStringLiteral("projectName"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：工程/文件前缀名（默认 Backlight_Driver）")));
+        p.insert(QStringLiteral("pwmDutyPct"), schemaProperty(QStringLiteral("number"), QStringLiteral("可选：SPICE 与仿真所用的 PWM 占空比（5..100%，默认 100）")));
+        p.insert(QStringLiteral("batteryCapacityMah"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：续航估算所用的电池容量 mAh（默认 1000）")));
+        result.append(tool(QStringLiteral("backlight_export_stage2"), QStringLiteral("一键导出背光驱动板全套阶段 2 资料（嘉立创 SMT BOM/CPL CSV、SPICE .cir 网表、矢量原理图 .svg、嘉立创专业版 .esch2 原理图、JSON 报告与光学热力图 PNG）"), p, QJsonArray{QStringLiteral("directory")}));
+    }
     result.append(tool(QStringLiteral("app_state"), QStringLiteral("读取应用状态"), QJsonObject()));
     return result;
 }

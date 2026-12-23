@@ -1,6 +1,8 @@
 #include "mainwindow.h"
 #include "appinfo.h"
 #include "pcb3dpreviewwidget.h"
+#include "backlightcircuit.h"
+#include "backlightsimdialog.h"
 #include "tutorialguide.h"
 #include "jlcedacli.h"
 #include "boardimportdialog.h"
@@ -1092,8 +1094,13 @@ void MainWindow::setupUI() {
     m_blSummaryLabel = new QLabel(blDetailWidget);
     m_blSummaryLabel->setWordWrap(true);
     m_blSummaryLabel->setStyleSheet(QStringLiteral(
-        "QLabel { color: #d6dde6; background: #23262b; border: 1px solid #3a3f48; border-radius: 5px; padding: 6px 8px; font-size: 11px; }"));
+        "QLabel { color: #DCDCDC; background-color: #232323; border: 1px solid #3D3D3D; border-radius: 6px; padding: 6px 8px; font-size: 11px; }"));
     blLay->addWidget(m_blSummaryLabel);
+
+    m_btnBlSimulate = new QPushButton(blDetailWidget);
+    m_btnBlSimulate->setProperty("accent", true);
+    connect(m_btnBlSimulate, &QPushButton::clicked, this, &MainWindow::openBacklightSimDialog);
+    blLay->addWidget(m_btnBlSimulate);
 
     blGroupLayout->addWidget(blDetailWidget);
     ctrl->addWidget(group_blAssembly);
@@ -2976,6 +2983,7 @@ void MainWindow::retranslateUi() {
         AppLang::tr("全板统一：绿光", "Uniform: Green")
     });
     if (m_btnBlAutoLayout) m_btnBlAutoLayout->setText(AppLang::tr("按硬件规格自动排布光源", "Auto-Place LEDs for Driver Board"));
+    if (m_btnBlSimulate) m_btnBlSimulate->setText(AppLang::tr("电路 / 光学仿真与 BOM · 原理图导出...", "Circuit / Optical Sim & BOM · Schematic..."));
     if (m_blPowerModeLabel) m_blPowerModeLabel->setText(AppLang::tr("供电方案:", "Power Supply:"));
     setComboItems(combo_blPowerMode, {
         AppLang::tr("USB Type-C 5V 直供电（双 5.1kΩ CC）", "USB Type-C 5V Direct (Dual 5.1kΩ CC)"),
@@ -5284,12 +5292,49 @@ void MainWindow::refreshBacklightElectricalSummary() {
     if (!sum.warnings.isEmpty()) {
         text += QStringLiteral("\n⚠ ") + sum.warnings.join(QStringLiteral("\n⚠ "));
         m_blSummaryLabel->setStyleSheet(QStringLiteral(
-            "QLabel { color: #f6d38b; background: #2d261b; border: 1px solid #6b5227; border-radius: 5px; padding: 6px 8px; font-size: 11px; }"));
+            "QLabel { color: #F0C36D; background-color: #2B2418; border: 1px solid #6B5227; border-radius: 6px; padding: 6px 8px; font-size: 11px; }"));
     } else {
         m_blSummaryLabel->setStyleSheet(QStringLiteral(
-            "QLabel { color: #cfe2d5; background: #212824; border: 1px solid #355240; border-radius: 5px; padding: 6px 8px; font-size: 11px; }"));
+            "QLabel { color: #DCDCDC; background-color: #232323; border: 1px solid #3D3D3D; border-radius: 6px; padding: 6px 8px; font-size: 11px; }"));
     }
     m_blSummaryLabel->setText(text);
+}
+
+void MainWindow::openBacklightSimDialog() {
+    if (m_origin.isNull()) {
+        if (!m_automationSuppressDialogs) {
+            QMessageBox::information(this, AppLang::tr("提示", "Notice"),
+                                     AppLang::tr("请先导入一张图片后再打开背光驱动电路仿真。",
+                                                 "Please import an image before opening the backlight circuit simulator."));
+        }
+        return;
+    }
+    const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+    const BoardShapeConfig shape = currentBoardShape();
+    const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+    const QImage bottomMask = !m_sides[0].rawBottom.isNull()
+        ? m_sides[0].rawBottom
+        : m_layers.value(QStringLiteral("Bottom_Mask"));
+    const QImage copperMask = !m_sides[0].rawCopper.isNull()
+        ? m_sides[0].rawCopper
+        : m_layers.value(QStringLiteral("Top_Copper"));
+
+    const BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(
+        cfg, shape, artSz, m_ledStrips);
+
+    if (m_backlightSimDialog) {
+        m_backlightSimDialog->close();
+        m_backlightSimDialog->deleteLater();
+        m_backlightSimDialog = nullptr;
+    }
+    auto* dlg = new BacklightSimDialog(
+        design, bottomMask, copperMask, shape, m_ledStrips,
+        QStringLiteral("Backlight_Driver"), this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    m_backlightSimDialog = dlg;
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
 }
 
 QJsonObject MainWindow::buildBacklightAssemblyStateJson() const {
