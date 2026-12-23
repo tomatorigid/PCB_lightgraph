@@ -8,6 +8,7 @@
 #include <QMap>
 #include "ledstrip.h"
 #include "boardshape.h"
+#include "backlightassembly.h"
 
 /**
  * @brief LED 灯条布置引擎
@@ -38,6 +39,22 @@ public:
         int targetCount,
         int ledRadius,
         const BoardShapeConfig& boardShape = BoardShapeConfig()
+    );
+
+    /**
+     * @brief 双板背光装配模式自动布灯：
+     *        - SmdPoint：多点贴片 LED 阵列（避开铜柱孔与挂孔，自动匹配 6 种现货颜色）
+     *        - DiscreteFilament：严格按市售 26/38/53 mm 物理规格做离散模板放置（含焊盘余量与避让）
+     *        - FreeStrip：兼容旧版自由长度细灯条
+     */
+    QVector<LEDStrip> autoSuggestForAssembly(
+        const QImage& srcImage,
+        const QImage& bottomMask,
+        const QImage& copperMask,
+        int targetCount,
+        int ledRadius,
+        const BoardShapeConfig& boardShape,
+        const BacklightAssemblyConfig& assemblyCfg
     );
 
     /**

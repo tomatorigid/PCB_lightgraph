@@ -126,6 +126,33 @@ void MainWindow::setupAutomation() {
     if (m_btnAutoLed) m_btnAutoLed->setObjectName(QStringLiteral("btnAutoLed"));
     if (check_lightEnable) check_lightEnable->setObjectName(QStringLiteral("lightEnable"));
     if (s_autoSense) s_autoSense->setObjectName(QStringLiteral("autoLedSense"));
+    if (m_groupBacklightAssembly) m_groupBacklightAssembly->setObjectName(QStringLiteral("groupBacklightAssembly"));
+    if (check_blAssemblyEnable) check_blAssemblyEnable->setObjectName(QStringLiteral("backlightAssemblyEnable"));
+    if (check_blShow3DDriver) check_blShow3DDriver->setObjectName(QStringLiteral("blShow3DDriver"));
+    if (check_blLinkRadius) check_blLinkRadius->setObjectName(QStringLiteral("blLinkRadius"));
+    if (combo_blStandoffSpec) combo_blStandoffSpec->setObjectName(QStringLiteral("blStandoffSpec"));
+    if (combo_blStandoffCount) combo_blStandoffCount->setObjectName(QStringLiteral("blStandoffCount"));
+    if (s_blStandoffHeight) s_blStandoffHeight->setObjectName(QStringLiteral("blStandoffHeightMm"));
+    if (combo_blDriverMaskColor) combo_blDriverMaskColor->setObjectName(QStringLiteral("blDriverMaskColor"));
+    if (combo_blLightSource) combo_blLightSource->setObjectName(QStringLiteral("blLightSourceMode"));
+    if (combo_blSmdPackage) combo_blSmdPackage->setObjectName(QStringLiteral("blSmdPackage"));
+    if (check_blFil26) check_blFil26->setObjectName(QStringLiteral("blAllowFil26"));
+    if (check_blFil38) check_blFil38->setObjectName(QStringLiteral("blAllowFil38"));
+    if (check_blFil53) check_blFil53->setObjectName(QStringLiteral("blAllowFil53"));
+    if (combo_blFixedColor) combo_blFixedColor->setObjectName(QStringLiteral("blFixedColor"));
+    if (m_btnBlAutoLayout) m_btnBlAutoLayout->setObjectName(QStringLiteral("btnBlAutoLayout"));
+    if (combo_blPowerMode) combo_blPowerMode->setObjectName(QStringLiteral("blPowerMode"));
+    if (combo_blChargerIc) combo_blChargerIc->setObjectName(QStringLiteral("blChargerIc"));
+    if (combo_blBatteryConn) combo_blBatteryConn->setObjectName(QStringLiteral("blBatteryConn"));
+    if (check_blBatProt) check_blBatProt->setObjectName(QStringLiteral("blBatProtection"));
+    if (combo_blControlMode) combo_blControlMode->setObjectName(QStringLiteral("blControlMode"));
+    if (combo_blDimmerIc) combo_blDimmerIc->setObjectName(QStringLiteral("blDimmerIc"));
+    if (combo_blPassivePkg) combo_blPassivePkg->setObjectName(QStringLiteral("blPassivePackage"));
+    if (combo_blUsbEdge) combo_blUsbEdge->setObjectName(QStringLiteral("blUsbEdge"));
+    if (s_blUsbPos) s_blUsbPos->setObjectName(QStringLiteral("blUsbPosPct"));
+    if (combo_blCtrlEdge) combo_blCtrlEdge->setObjectName(QStringLiteral("blControlEdge"));
+    if (s_blCtrlPos) s_blCtrlPos->setObjectName(QStringLiteral("blControlPosPct"));
+    if (combo_blPanelize) combo_blPanelize->setObjectName(QStringLiteral("blPanelizeMode"));
     m_automationUi = new AutomationUi(this);
     m_mcpServer = new McpServer(this);
     configureMcp();
@@ -480,6 +507,7 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
                 {"count", m_ledStrips.size()},
                 {"back3DCount", m_pcb3dWidget ? m_pcb3dWidget->backLedStripCount() : 0}
             }},
+            {"backlightAssembly", buildBacklightAssemblyStateJson()},
             {"tutorial", [this]() {
                 QJsonArray checksArr;
                 if (m_tutorial) {
@@ -620,6 +648,57 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
     };
     if (name == "jlc_3d_status") {
         return buildJlc3DStatusJson();
+    }
+    if (name == "backlight_config") {
+        BacklightAssemblyConfig cfg = currentBacklightAssembly();
+        if (args.contains("enabled")) cfg.enabled = args.value("enabled").toBool();
+        if (args.contains("showDriverBoardIn3D")) cfg.showDriverBoardIn3D = args.value("showDriverBoardIn3D").toBool();
+        if (args.contains("linkRadiusToStandoff")) cfg.linkRadiusToStandoff = args.value("linkRadiusToStandoff").toBool();
+        if (args.contains("standoffSpec")) cfg.standoffSpec = qBound(0, args.value("standoffSpec").toInt(), 1);
+        if (args.contains("standoffCount")) cfg.standoffCount = (args.value("standoffCount").toInt() == 2) ? 2 : 4;
+        if (args.contains("standoffHeightMm")) cfg.standoffHeightMm = qBound(2.0, args.value("standoffHeightMm").toDouble(), 10.0);
+        if (args.contains("driverMaskColor")) cfg.driverMaskColor = qBound(0, args.value("driverMaskColor").toInt(), 6);
+        if (args.contains("lightSourceMode")) cfg.lightSourceMode = qBound(0, args.value("lightSourceMode").toInt(), 2);
+        if (args.contains("smdPackage")) cfg.smdPackage = qBound(0, args.value("smdPackage").toInt(), 2);
+        if (args.contains("allowFil26mm")) cfg.allowFil26mm = args.value("allowFil26mm").toBool();
+        if (args.contains("allowFil38mm")) cfg.allowFil38mm = args.value("allowFil38mm").toBool();
+        if (args.contains("allowFil53mm")) cfg.allowFil53mm = args.value("allowFil53mm").toBool();
+        if (args.contains("fixedCatalogColor")) cfg.fixedCatalogColor = qBound(-1, args.value("fixedCatalogColor").toInt(), BacklightAssemblyConfig::CatalogColorCount - 1);
+        if (args.contains("powerMode")) cfg.powerMode = qBound(0, args.value("powerMode").toInt(), 1);
+        if (args.contains("chargerIc")) cfg.chargerIc = qBound(0, args.value("chargerIc").toInt(), 2);
+        if (args.contains("batteryConnector")) cfg.batteryConnector = qBound(0, args.value("batteryConnector").toInt(), 2);
+        if (args.contains("includeBatteryProtection")) cfg.includeBatteryProtection = args.value("includeBatteryProtection").toBool();
+        if (args.contains("controlMode")) cfg.controlMode = qBound(0, args.value("controlMode").toInt(), 4);
+        if (args.contains("dimmerIc")) cfg.dimmerIc = qBound(0, args.value("dimmerIc").toInt(), 2);
+        if (args.contains("passivePackage")) cfg.passivePackage = qBound(0, args.value("passivePackage").toInt(), 2);
+        if (args.contains("usbEdge")) cfg.usbEdge = qBound(0, args.value("usbEdge").toInt(), 3);
+        if (args.contains("usbPosPct")) cfg.usbPosPct = qBound(15, args.value("usbPosPct").toInt(), 85);
+        if (args.contains("controlEdge")) cfg.controlEdge = qBound(0, args.value("controlEdge").toInt(), 3);
+        if (args.contains("controlPosPct")) cfg.controlPosPct = qBound(15, args.value("controlPosPct").toInt(), 85);
+        if (args.contains("panelizeMode")) cfg.panelizeMode = qBound(0, args.value("panelizeMode").toInt(), 2);
+
+        applyBacklightAssemblyToUI(cfg);
+        if (args.contains("ledCount") && s_autoSense) {
+            QSignalBlocker b(s_autoSense);
+            s_autoSense->setValue(qBound(s_autoSense->minimum(), args.value("ledCount").toInt(), s_autoSense->maximum()));
+            updateSliderLabelText(s_autoSense);
+        }
+        if (args.value("autoLayout").toBool(false) && !m_origin.isNull()) {
+            autoSuggestLEDs();
+        } else {
+            if (cfg.enabled && cfg.linkRadiusToStandoff && s_ledRad && !m_origin.isNull()) {
+                const int physRad = BacklightAssembly::computePhysicalLightRadiusPx(cfg, currentBoardShape(), m_origin.size());
+                QSignalBlocker b(s_ledRad);
+                s_ledRad->setValue(qBound(s_ledRad->minimum(), physRad, s_ledRad->maximum()));
+                updateSliderLabelText(s_ledRad);
+                for (LEDStrip& strip : m_ledStrips) strip.radius = s_ledRad->value();
+            }
+            refreshBacklightElectricalSummary();
+            if (!m_origin.isNull()) updateProcess();
+        }
+        QJsonObject out = buildBacklightAssemblyStateJson();
+        out.insert(QStringLiteral("ok"), true);
+        return out;
     }
     if (QApplication::activeModalWidget()) return failure("Close the active modal dialog before operating the project or preview");
     if (name == "project_open") {

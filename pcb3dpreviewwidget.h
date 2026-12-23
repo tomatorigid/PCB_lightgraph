@@ -19,6 +19,7 @@
 #include <QVector2D>
 #include <QVector3D>
 #include "boardshape.h"
+#include "backlightassembly.h"
 
 class QVariantAnimation;
 
@@ -55,6 +56,9 @@ public:
         QPointF startNorm; // normalized [0..1] in front image space
         QPointF endNorm;   // normalized [0..1] in front image space
         QColor color;
+        bool isPoint = false;
+        int filamentLengthMm = 0; // 26 / 38 / 53 (0 = free strip)
+        int smdPackage = 1;       // 0=0603, 1=0805, 2=2835
     };
 
     struct LightingSettings {
@@ -134,6 +138,10 @@ public:
 
     void setBackLedStrips(const QVector<LedStrip3D>& strips);
     int backLedStripCount() const { return m_ledStrips3D.size(); }
+
+    void setBacklightAssembly(const BacklightAssemblyConfig& cfg,
+                              const QVector<QPointF>& standoffPositionsNorm);
+    bool isBacklightAssemblyRendered() const { return m_assembly.enabled && m_assembly.showDriverBoardIn3D; }
 
     void setLightingSettings(const LightingSettings& settings);
     LightingSettings lightingSettings() const;
@@ -250,6 +258,10 @@ private:
     QOpenGLBuffer m_ledVbo{QOpenGLBuffer::VertexBuffer};
     int m_ledVertexCount = 0;
     QVector<LedStrip3D> m_ledStrips3D;
+    BacklightAssemblyConfig m_assembly;
+    QVector<QPointF> m_standoffPositionsNorm;
+    QVector<QVector2D> m_cachedOuterPts2D;
+    QVector<QVector2D> m_cachedFaceTris2D;
     bool m_ledGeometryDirty = false;
     QOpenGLVertexArrayObject m_bgVao;
     QOpenGLBuffer m_bgVbo{QOpenGLBuffer::VertexBuffer};

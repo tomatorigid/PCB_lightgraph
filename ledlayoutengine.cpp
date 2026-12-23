@@ -513,6 +513,410 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestLEDs(
     return result;
 }
 
+QVector<LEDStrip> LEDLayoutEngine::autoSuggestForAssembly(
+    const QImage& srcImage,
+    const QImage& bottomMask,
+    const QImage& copperMask,
+    int targetCount,
+    int ledRadius,
+    const BoardShapeConfig& boardShape,
+    const BacklightAssemblyConfig& assemblyCfg)
+{
+    if (!assemblyCfg.enabled || assemblyCfg.lightSourceMode == BacklightAssemblyConfig::FreeStrip) {
+        return autoSuggestLEDs(srcImage, bottomMask, copperMask, targetCount, ledRadius, boardShape);
+    }
+
+    QVector<LEDStrip> result;
+    if (srcImage.isNull() || targetCount <= 0) return result;
+    const int w = srcImage.width();
+    const int h = srcImage.height();
+    if (w <= 2 || h <= 2) return result;
+
+    const QImage src = (srcImage.format() == QImage::Format_RGB32 || srcImage.format() == QImage::Format_ARGB32)
+        ? srcImage : srcImage.convertToFormat(QImage::Format_RGB32);
+    const BoardShape::PixelGeometry maskGeom = BoardShape::resolvePixelGeometry(boardShape, QSize(w, h), false);
+    const bool bottomDirect = !bottomMask.isNull() && bottomMask.size() == srcImage.size();
+    const bool bottomPadded = !bottomDirect && !bottomMask.isNull()
+        && bottomMask.width() == maskGeom.width && bottomMask.height() == maskGeom.height;
+    const bool copperDirect = !copperMask.isNull() && copperMask.size() == srcImage.size();
+    const bool copperPadded = !copperDirect && !copperMask.isNull()
+        && copperMask.width() == maskGeom.width && copperMask.height() == maskGeom.height;
+    auto normalizeMask = [&](const QImage& mask, bool direct, bool padded) {
+        if (mask.isNull()) return QImage();
+        QImage out = mask;
+        if (!direct && !padded)
+            out = out.scaled(src.size(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        if (out.format() != QImage::Format_RGB32 && out.format() != QImage::Format_ARGB32)
+            out = out.convertToFormat(QImage::Format_RGB32);
+        return out;
+    };
+    const QImage bottomFull = normalizeMask(bottomMask, bottomDirect, bottomPadded);
+    const QImage copperFull = normalizeMask(copperMask, copperDirect, copperPadded);
+    const bool hasBottom = !bottomFull.isNull();
+    const bool hasCopper = !copperFull.isNull();
+
+    const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(boardShape, QSize(w, h));
+    const double pxPerMm = 0.5 * (double(w) / physMm.width() + double(h) / physMm.height());
+    const double shortSide = double(qMin(w, h));
+    const double edgeMargin = qMax(4.0, qMax(shortSide * 0.030, 2.2 * pxPerMm));
+
+    // 计算铜柱禁布圆（所有灯珠与灯丝焊盘均严格避开铜柱外径 + 1.5mm 安全距）
+    const QVector<QPointF> standoffsNorm = BacklightAssembly::computeStandoffPositionsNorm(assemblyCfg, boardShape, QSize(w, h));
+    const double standoffExclPx = (0.5 * BacklightAssembly::standoffOuterDiameterMm(assemblyCfg.standoffSpec) + 1.6) * pxPerMm;
+    QVector<QPointF> standoffCentersPx;
+    standoffCentersPx.reserve(standoffsNorm.size());
+    for (const QPointF& sn : standoffsNorm) {
+        standoffCentersPx.append(QPointF(sn.x() * double(w), sn.y() * double(h)));
+    }
+
+    auto pointSafeAll = [&](double x, double y, double extraMarginPx) -> bool {
+        if (!pointInsideSafeBoard(boardShape, x, y, w, h, qMax(edgeMargin, extraMarginPx))) return false;
+        for (const QPointF& sc : standoffCentersPx) {
+            if (std::hypot(x - sc.x(), y - sc.y()) < standoffExclPx + extraMarginPx * 0.35) return false;
+        }
+        return true;
+    };
+
+    const int maxGrid = 200;
+    const int longSide = qMax(w, h);
+    const int step = qMax(1, int(std::ceil(double(longSide) / double(maxGrid))));
+    const int gw = (w + step - 1) / step;
+    const int gh = (h + step - 1) / step;
+
+    struct Sample {
+        float x = 0.0f, y = 0.0f, weight = 0.0f;
+        float r = 255.0f, g = 248.0f, b = 230.0f;
+        int cluster = -1;
+    };
+    QVector<float> gridWeights(gw * gh, 0.0f);
+    QVector<Sample> samples;
+    samples.reserve((gw * gh) / 3);
+
+    auto collectSamples = [&](bool requireTransmissive) {
+        samples.clear();
+        std::fill(gridWeights.begin(), gridWeights.end(), 0.0f);
+        for (int gy = 0; gy < gh; ++gy) {
+            const int sy = qMin(h - 1, gy * step + step / 2);
+            const QRgb* sRow = reinterpret_cast<const QRgb*>(src.constScanLine(sy));
+            const int bRowY = sy + (bottomPadded ? maskGeom.padTop : 0);
+            const int cRowY = sy + (copperPadded ? maskGeom.padTop : 0);
+            const QRgb* bRow = (hasBottom && bRowY >= 0 && bRowY < bottomFull.height())
+                ? reinterpret_cast<const QRgb*>(bottomFull.constScanLine(bRowY)) : nullptr;
+            const QRgb* cRow = (hasCopper && cRowY >= 0 && cRowY < copperFull.height())
+                ? reinterpret_cast<const QRgb*>(copperFull.constScanLine(cRowY)) : nullptr;
+            for (int gx = 0; gx < gw; ++gx) {
+                const int sx = qMin(w - 1, gx * step + step / 2);
+                if (!pointSafeAll(double(sx), double(sy), edgeMargin)) continue;
+                const int bx = sx + (bottomPadded ? maskGeom.padLeft : 0);
+                const int cx = sx + (copperPadded ? maskGeom.padLeft : 0);
+                const bool bottomOpen = !bRow || ((bRow[qBound(0, bx, bottomFull.width() - 1)] & 0xFFu) > 128u);
+                const bool copperFree = !cRow || ((cRow[qBound(0, cx, copperFull.width() - 1)] & 0xFFu) <= 128u);
+                if (requireTransmissive && !(bottomOpen && copperFree)) continue;
+                const QColor c = QColor::fromRgb(sRow[sx]);
+                const int val = c.value();
+                if (!requireTransmissive && val < 70) continue;
+                const float lum = float(val) / 255.0f;
+                const float sat = float(c.saturation()) / 255.0f;
+                const float wt = (0.40f + 0.60f * lum) * (1.0f + 0.30f * sat);
+                gridWeights[gy * gw + gx] = wt;
+                Sample sp;
+                sp.x = float(sx); sp.y = float(sy); sp.weight = wt;
+                sp.r = float(c.red()); sp.g = float(c.green()); sp.b = float(c.blue());
+                samples.append(sp);
+            }
+        }
+    };
+    collectSamples(hasBottom || hasCopper);
+    if (samples.size() < 6) collectSamples(false);
+    if (samples.isEmpty()) return result;
+
+    const bool isPointMode = (assemblyCfg.lightSourceMode == BacklightAssemblyConfig::SmdPoint);
+    const int kCount = isPointMode ? qBound(1, targetCount, 30) : qBound(1, targetCount, 12);
+
+    // 确定性最远点加权初始化
+    QVector<QPointF> centers;
+    centers.reserve(kCount);
+    int firstIdx = 0;
+    float bestDensity = -1.0f;
+    for (int i = 0; i < samples.size(); ++i) {
+        const int gx = qBound(0, int(samples[i].x) / step, gw - 1);
+        const int gy = qBound(0, int(samples[i].y) / step, gh - 1);
+        float localSum = 0.0f;
+        for (int dy = -2; dy <= 2; ++dy) {
+            const int yy = gy + dy;
+            if (yy < 0 || yy >= gh) continue;
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int xx = gx + dx;
+                if (xx < 0 || xx >= gw) continue;
+                localSum += gridWeights[yy * gw + xx];
+            }
+        }
+        if (localSum > bestDensity) { bestDensity = localSum; firstIdx = i; }
+    }
+    centers.append(QPointF(samples[firstIdx].x, samples[firstIdx].y));
+
+    const double minSeedDist = isPointMode
+        ? qMax(8.0, qMax(5.0 * pxPerMm, shortSide * 0.055))
+        : qMax(14.0, qMax(8.0 * pxPerMm, shortSide * 0.09));
+    for (int k = 1; k < kCount; ++k) {
+        int bestIdx = -1;
+        double bestScore = -1.0;
+        for (int i = 0; i < samples.size(); ++i) {
+            double minD2 = 1e30;
+            for (const QPointF& c : centers) {
+                const double dx = double(samples[i].x) - c.x();
+                const double dy = double(samples[i].y) - c.y();
+                minD2 = qMin(minD2, dx * dx + dy * dy);
+            }
+            if (minD2 < minSeedDist * minSeedDist) continue;
+            const double score = minD2 * double(samples[i].weight);
+            if (score > bestScore) { bestScore = score; bestIdx = i; }
+        }
+        if (bestIdx < 0) break;
+        centers.append(QPointF(samples[bestIdx].x, samples[bestIdx].y));
+    }
+
+    const int actualK = centers.size();
+    if (actualK <= 0) return result;
+
+    // 加权 K-Means 迭代
+    for (int iter = 0; iter < 8; ++iter) {
+        QVector<double> sumX(actualK, 0.0), sumY(actualK, 0.0), sumW(actualK, 0.0);
+        for (Sample& sp : samples) {
+            int bestC = 0;
+            double bestD2 = 1e30;
+            for (int c = 0; c < actualK; ++c) {
+                const double dx = double(sp.x) - centers[c].x();
+                const double dy = double(sp.y) - centers[c].y();
+                const double d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) { bestD2 = d2; bestC = c; }
+            }
+            sp.cluster = bestC;
+            sumX[bestC] += double(sp.x) * double(sp.weight);
+            sumY[bestC] += double(sp.y) * double(sp.weight);
+            sumW[bestC] += double(sp.weight);
+        }
+        for (int c = 0; c < actualK; ++c) {
+            if (sumW[c] > 1e-6) centers[c] = QPointF(sumX[c] / sumW[c], sumY[c] / sumW[c]);
+        }
+    }
+
+    struct ClusterStats {
+        int id = 0;
+        double totalW = 0.0;
+        int count = 0;
+        double cx = 0.0, cy = 0.0;
+        double cxx = 0.0, cxy = 0.0, cyy = 0.0;
+        double sumR = 0.0, sumG = 0.0, sumB = 0.0, colorW = 0.0;
+    };
+    QVector<ClusterStats> stats(actualK);
+    for (int c = 0; c < actualK; ++c) stats[c].id = c;
+    for (const Sample& sp : samples) {
+        if (sp.cluster < 0 || sp.cluster >= actualK) continue;
+        ClusterStats& st = stats[sp.cluster];
+        const double wt = double(sp.weight);
+        st.totalW += wt;
+        st.count += 1;
+        st.cx += double(sp.x) * wt;
+        st.cy += double(sp.y) * wt;
+        const double cw = wt * (0.4 + 0.6 * (std::max({sp.r, sp.g, sp.b}) / 255.0));
+        st.sumR += double(sp.r) * cw;
+        st.sumG += double(sp.g) * cw;
+        st.sumB += double(sp.b) * cw;
+        st.colorW += cw;
+    }
+    for (ClusterStats& st : stats) {
+        if (st.totalW > 1e-6) { st.cx /= st.totalW; st.cy /= st.totalW; }
+    }
+    for (const Sample& sp : samples) {
+        if (sp.cluster < 0 || sp.cluster >= actualK) continue;
+        ClusterStats& st = stats[sp.cluster];
+        const double dx = double(sp.x) - st.cx;
+        const double dy = double(sp.y) - st.cy;
+        const double wt = double(sp.weight);
+        st.cxx += wt * dx * dx;
+        st.cxy += wt * dx * dy;
+        st.cyy += wt * dy * dy;
+    }
+    std::sort(stats.begin(), stats.end(), [](const ClusterStats& a, const ClusterStats& b) {
+        if (a.totalW != b.totalW) return a.totalW > b.totalW;
+        return a.id < b.id;
+    });
+
+    auto pickCatalogColor = [&](const ClusterStats& st, int& outColorId) -> QColor {
+        if (assemblyCfg.fixedCatalogColor >= 0 && assemblyCfg.fixedCatalogColor < BacklightAssemblyConfig::CatalogColorCount) {
+            outColorId = assemblyCfg.fixedCatalogColor;
+            return BacklightAssembly::catalogColorInfo(outColorId).renderColor;
+        }
+        const QColor sampled = (st.colorW > 1e-6)
+            ? QColor(qBound(0, int(std::round(st.sumR / st.colorW)), 255),
+                     qBound(0, int(std::round(st.sumG / st.colorW)), 255),
+                     qBound(0, int(std::round(st.sumB / st.colorW)), 255))
+            : QColor(255, 224, 158);
+        outColorId = BacklightAssembly::matchCatalogColor(sampled);
+        return BacklightAssembly::catalogColorInfo(outColorId).renderColor;
+    };
+
+    if (isPointMode) {
+        const auto smdInfo = BacklightAssembly::smdPackageInfo(assemblyCfg.smdPackage);
+        const double minPointGapPx = qMax(8.0, (smdInfo.lengthMm + 3.0) * pxPerMm);
+        const double ptMargin = qMax(edgeMargin, (0.5 * smdInfo.lengthMm + 1.5) * pxPerMm);
+        for (const ClusterStats& st : stats) {
+            if (result.size() >= kCount) break;
+            if (st.count < 2 || st.totalW <= 1e-6) continue;
+            double cx = st.cx, cy = st.cy;
+            if (!pointSafeAll(cx, cy, ptMargin)) {
+                double bestD2 = 1e30;
+                bool found = false;
+                for (const Sample& sp : samples) {
+                    if (sp.cluster != st.id) continue;
+                    if (!pointSafeAll(double(sp.x), double(sp.y), ptMargin)) continue;
+                    const double d2 = std::pow(double(sp.x) - st.cx, 2) + std::pow(double(sp.y) - st.cy, 2);
+                    if (d2 < bestD2) { bestD2 = d2; cx = double(sp.x); cy = double(sp.y); found = true; }
+                }
+                if (!found) continue;
+            }
+            bool clash = false;
+            for (const LEDStrip& ex : result) {
+                if (std::hypot(cx - double(ex.start.x()), cy - double(ex.start.y())) < minPointGapPx) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (clash) continue;
+
+            LEDStrip pt;
+            const QPoint qp(qBound(0, int(std::round(cx)), w - 1), qBound(0, int(std::round(cy)), h - 1));
+            pt.start = qp;
+            pt.end = qp;
+            pt.radius = ledRadius;
+            pt.isPoint = true;
+            pt.smdPackage = assemblyCfg.smdPackage;
+            pt.filamentLengthMm = 0;
+            pt.color = pickCatalogColor(st, pt.catalogColorId);
+            result.append(pt);
+        }
+        return result;
+    }
+
+    // DiscreteFilament 模式：仅允许从勾选的市售 26mm / 38mm / 53mm 规格中选取物理定长灯丝
+    QVector<int> allowedLengthsMm;
+    if (assemblyCfg.allowFil26mm) allowedLengthsMm.append(26);
+    if (assemblyCfg.allowFil38mm) allowedLengthsMm.append(38);
+    if (assemblyCfg.allowFil53mm) allowedLengthsMm.append(53);
+    if (allowedLengthsMm.isEmpty()) allowedLengthsMm.append(38);
+
+    const float minFilClearPx = float(qMax(10.0, 5.5 * pxPerMm));
+    const double padMarginPx = qMax(edgeMargin, 2.5 * pxPerMm);
+
+    auto segmentSafeAll = [&](const QPointF& a, const QPointF& b) -> bool {
+        const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+        const int steps = qMax(10, int(std::ceil(len / 3.0)));
+        for (int i = 0; i <= steps; ++i) {
+            const double t = double(i) / double(steps);
+            if (!pointSafeAll(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t, padMarginPx)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (const ClusterStats& st : stats) {
+        if (result.size() >= kCount) break;
+        if (st.count < 3 || st.totalW <= 1e-6) continue;
+
+        const double vxx = st.cxx / st.totalW;
+        const double vxy = st.cxy / st.totalW;
+        const double vyy = st.cyy / st.totalW;
+        const double trace = vxx + vyy;
+        const double diff = vxx - vyy;
+        const double disc = std::sqrt(qMax(0.0, diff * diff + 4.0 * vxy * vxy));
+        const double lambdaMax = 0.5 * (trace + disc);
+        double ux = 1.0, uy = 0.0;
+        if (disc > 1e-4) {
+            const double ang = 0.5 * std::atan2(2.0 * vxy, diff);
+            ux = std::cos(ang);
+            uy = std::sin(ang);
+        } else if (h > w) {
+            ux = 0.0; uy = 1.0;
+        }
+
+        double centerX = st.cx, centerY = st.cy;
+        if (!pointSafeAll(centerX, centerY, padMarginPx)) {
+            double bestD2 = 1e30;
+            bool found = false;
+            for (const Sample& sp : samples) {
+                if (sp.cluster != st.id) continue;
+                if (!pointSafeAll(double(sp.x), double(sp.y), padMarginPx)) continue;
+                const double d2 = std::pow(double(sp.x) - st.cx, 2) + std::pow(double(sp.y) - st.cy, 2);
+                if (d2 < bestD2) { bestD2 = d2; centerX = double(sp.x); centerY = double(sp.y); found = true; }
+            }
+            if (!found) continue;
+        }
+
+        const double idealLenMm = (2.6 * std::sqrt(qMax(0.0, lambdaMax))) / qMax(1e-4, pxPerMm);
+        QVector<int> orderedSpecs = allowedLengthsMm;
+        std::sort(orderedSpecs.begin(), orderedSpecs.end(), [idealLenMm](int a, int b) {
+            return std::abs(double(a) - idealLenMm) < std::abs(double(b) - idealLenMm);
+        });
+
+        bool placed = false;
+        QPointF bestP0, bestP1;
+        int bestSpecMm = 0;
+
+        // 依次尝试最匹配长度与可选替代角度（主轴 + 微调角度 + 水平/垂直），确保严格定长放入板框内
+        const double baseAngle = std::atan2(uy, ux);
+        static const double kAngleOffsetsDeg[] = {0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 90.0};
+        for (int specMm : orderedSpecs) {
+            const double halfLenPx = 0.5 * double(specMm) * pxPerMm;
+            for (double deg : kAngleOffsetsDeg) {
+                const double a = baseAngle + deg * (3.14159265358979323846 / 180.0);
+                const double dx = std::cos(a);
+                const double dy = std::sin(a);
+                // 支持沿主轴小幅平移，以避开一侧圆角或铜柱孔
+                static const double kShiftFracs[] = {0.0, 0.15, -0.15, 0.30, -0.30};
+                for (double sf : kShiftFracs) {
+                    const double mx = centerX + dx * (sf * halfLenPx);
+                    const double my = centerY + dy * (sf * halfLenPx);
+                    const QPointF p0(mx - dx * halfLenPx, my - dy * halfLenPx);
+                    const QPointF p1(mx + dx * halfLenPx, my + dy * halfLenPx);
+                    if (!segmentSafeAll(p0, p1)) continue;
+                    bool overlaps = false;
+                    for (const LEDStrip& existing : result) {
+                        if (segmentToSegmentDistance(p0, p1, QPointF(existing.start), QPointF(existing.end)) < minFilClearPx) {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                    if (!overlaps) {
+                        bestP0 = p0;
+                        bestP1 = p1;
+                        bestSpecMm = specMm;
+                        placed = true;
+                        break;
+                    }
+                }
+                if (placed) break;
+            }
+            if (placed) break;
+        }
+        if (!placed) continue;
+
+        LEDStrip fil;
+        fil.start = QPoint(qBound(0, int(std::round(bestP0.x())), w - 1),
+                           qBound(0, int(std::round(bestP0.y())), h - 1));
+        fil.end   = QPoint(qBound(0, int(std::round(bestP1.x())), w - 1),
+                           qBound(0, int(std::round(bestP1.y())), h - 1));
+        fil.radius = ledRadius;
+        fil.isPoint = false;
+        fil.filamentLengthMm = bestSpecMm;
+        fil.color = pickCatalogColor(st, fil.catalogColorId);
+        result.append(fil);
+    }
+
+    return result;
+}
+
 QImage LEDLayoutEngine::generateLEDPreviewImage(
     int width,
     int height,
@@ -525,9 +929,16 @@ QImage LEDLayoutEngine::generateLEDPreviewImage(
     pLED.setRenderHint(QPainter::Antialiasing);
 
     for (const auto& s : ledStrips) {
-        const qreal ledLineWidth = qBound<qreal>(1.5, width / 550.0, 3.5);
-        pLED.setPen(QPen(s.color, ledLineWidth, Qt::SolidLine, Qt::RoundCap));
-        pLED.drawLine(s.start, s.end);
+        if (s.isPoint) {
+            const qreal r = qBound<qreal>(3.0, width / 260.0, 7.0);
+            pLED.setPen(Qt::NoPen);
+            pLED.setBrush(s.color);
+            pLED.drawEllipse(QPointF(s.start), r, r);
+        } else {
+            const qreal ledLineWidth = qBound<qreal>(1.5, width / 550.0, 3.5);
+            pLED.setPen(QPen(s.color, ledLineWidth, Qt::SolidLine, Qt::RoundCap));
+            pLED.drawLine(s.start, s.end);
+        }
     }
     pLED.end();
 
@@ -668,16 +1079,34 @@ void LEDLayoutEngine::renderCompositeWithLEDs(
         const qreal capR = lineW * 0.75;
 
         for (const auto& s : ledStrips) {
-            // 细深色描边增强对比，确保灯条在浅色丝印上也一目了然
-            p.setPen(QPen(QColor(22, 22, 24, 210), lineW + 2.0, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(s.start, s.end);
-            p.setPen(QPen(s.color, lineW, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(s.start, s.end);
-            // 两端微型焊盘端点
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(210, 200, 170, 230));
-            p.drawEllipse(QPointF(s.start), capR, capR);
-            p.drawEllipse(QPointF(s.end), capR, capR);
+            if (s.isPoint) {
+                // 贴片点光源（SMD LED）2D 清晰标注：深色外框 + 白色芯片体 + 银色双焊盘 + 发光芯点
+                const qreal chipW = qBound<qreal>(7.0, double(w) / 115.0, 14.0);
+                const qreal chipH = chipW * 0.68;
+                const QPointF c(s.start);
+                p.setPen(QPen(QColor(18, 18, 22, 230), 1.6));
+                p.setBrush(QColor(238, 238, 242, 240));
+                p.drawRoundedRect(QRectF(c.x() - chipW * 0.5, c.y() - chipH * 0.5, chipW, chipH), 1.5, 1.5);
+                // 左右金属焊端
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(215, 200, 155, 245));
+                p.drawRect(QRectF(c.x() - chipW * 0.5, c.y() - chipH * 0.45, chipW * 0.22, chipH * 0.90));
+                p.drawRect(QRectF(c.x() + chipW * 0.28, c.y() - chipH * 0.45, chipW * 0.22, chipH * 0.90));
+                // 中央彩色发光芯片
+                p.setBrush(s.color);
+                p.drawEllipse(c, chipH * 0.34, chipH * 0.34);
+            } else {
+                // 细深色描边增强对比，确保灯条在浅色丝印上也一目了然
+                p.setPen(QPen(QColor(22, 22, 24, 210), lineW + 2.0, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(s.start, s.end);
+                p.setPen(QPen(s.color, lineW, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(s.start, s.end);
+                // 两端微型焊盘端点
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(210, 200, 170, 230));
+                p.drawEllipse(QPointF(s.start), capR, capR);
+                p.drawEllipse(QPointF(s.end), capR, capR);
+            }
         }
     }
 }

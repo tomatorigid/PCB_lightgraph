@@ -881,6 +881,233 @@ void MainWindow::setupUI() {
     m_groupToggleCheckbox.insert(group_light, check_lightEnable);
     group_light->installEventFilter(this);
 
+    // 背光电路板与铜柱结构（阶段 1：光源规格 + 铜柱 + 3D 双板叠装仿真 + 全硬件选型）
+    QGroupBox *group_blAssembly = new QGroupBox;
+    m_groupBacklightAssembly = group_blAssembly;
+    QVBoxLayout *blGroupLayout = new QVBoxLayout(group_blAssembly);
+    check_blAssemblyEnable = new QCheckBox(group_blAssembly);
+    check_blAssemblyEnable->setChecked(false);
+    check_blAssemblyEnable->hide(); // 展开 = 启用，收起 = 关闭
+
+    QWidget *blDetailWidget = new QWidget(group_blAssembly);
+    QVBoxLayout *blLay = new QVBoxLayout(blDetailWidget);
+    blLay->setContentsMargins(0, 0, 0, 0);
+    blLay->setSpacing(6);
+
+    auto onBlConfigChanged = [this](bool syncRadius) {
+        if (m_isApplyingArgs) return;
+        updateBacklightAssemblyControlState();
+        if (syncRadius && check_blAssemblyEnable && check_blAssemblyEnable->isChecked()
+            && check_blLinkRadius && check_blLinkRadius->isChecked()
+            && s_ledRad && !m_origin.isNull()) {
+            const int physRad = BacklightAssembly::computePhysicalLightRadiusPx(
+                currentBacklightAssembly(), currentBoardShape(), m_origin.size());
+            QSignalBlocker b(s_ledRad);
+            s_ledRad->setValue(qBound(s_ledRad->minimum(), physRad, s_ledRad->maximum()));
+            updateSliderLabelText(s_ledRad);
+            for (LEDStrip& strip : m_ledStrips) strip.radius = s_ledRad->value();
+        }
+        refreshBacklightElectricalSummary();
+        updateProcess();
+    };
+
+    check_blShow3DDriver = new QCheckBox(blDetailWidget);
+    check_blShow3DDriver->setChecked(true);
+    connect(check_blShow3DDriver, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
+    blLay->addWidget(check_blShow3DDriver);
+
+    check_blLinkRadius = new QCheckBox(blDetailWidget);
+    check_blLinkRadius->setChecked(true);
+    connect(check_blLinkRadius, &QCheckBox::toggled, this, [onBlConfigChanged](bool on) { onBlConfigChanged(on); });
+    blLay->addWidget(check_blLinkRadius);
+
+    m_blStandoffSpecLabel = new QLabel(blDetailWidget);
+    combo_blStandoffSpec = new QComboBox(blDetailWidget);
+    combo_blStandoffSpec->addItems({"M2", "M1.6"});
+    connect(combo_blStandoffSpec, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blStandoffSpecLabel);
+    blLay->addWidget(combo_blStandoffSpec);
+
+    m_blStandoffCountLabel = new QLabel(blDetailWidget);
+    combo_blStandoffCount = new QComboBox(blDetailWidget);
+    combo_blStandoffCount->addItems({"4", "2"});
+    connect(combo_blStandoffCount, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blStandoffCountLabel);
+    blLay->addWidget(combo_blStandoffCount);
+
+    s_blStandoffHeight = createSlider(QStringLiteral("铜柱高度 (mm)"), 2, 10, 4, blLay);
+    connect(s_blStandoffHeight, &QSlider::valueChanged, this, [onBlConfigChanged](int) { onBlConfigChanged(true); });
+
+    m_blDriverMaskLabel = new QLabel(blDetailWidget);
+    combo_blDriverMaskColor = new QComboBox(blDetailWidget);
+    combo_blDriverMaskColor->addItems({"0", "1", "2", "3", "4", "5", "6"});
+    combo_blDriverMaskColor->setCurrentIndex(4); // 默认白色高反光
+    connect(combo_blDriverMaskColor, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blDriverMaskLabel);
+    blLay->addWidget(combo_blDriverMaskColor);
+
+    m_blLightSourceLabel = new QLabel(blDetailWidget);
+    combo_blLightSource = new QComboBox(blDetailWidget);
+    combo_blLightSource->addItems({"SMD", "Filament", "Free"});
+    connect(combo_blLightSource, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(true); });
+    blLay->addWidget(m_blLightSourceLabel);
+    blLay->addWidget(combo_blLightSource);
+
+    m_blSmdPkgLabel = new QLabel(blDetailWidget);
+    combo_blSmdPackage = new QComboBox(blDetailWidget);
+    combo_blSmdPackage->addItems({"0603", "0805", "2835"});
+    combo_blSmdPackage->setCurrentIndex(1);
+    connect(combo_blSmdPackage, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(true); });
+    blLay->addWidget(m_blSmdPkgLabel);
+    blLay->addWidget(combo_blSmdPackage);
+
+    m_blFilamentRow = new QWidget(blDetailWidget);
+    QHBoxLayout *filRowLay = new QHBoxLayout(m_blFilamentRow);
+    filRowLay->setContentsMargins(0, 0, 0, 0);
+    filRowLay->setSpacing(6);
+    check_blFil26 = new QCheckBox(QStringLiteral("26mm"), m_blFilamentRow);
+    check_blFil38 = new QCheckBox(QStringLiteral("38mm"), m_blFilamentRow);
+    check_blFil53 = new QCheckBox(QStringLiteral("53mm"), m_blFilamentRow);
+    check_blFil26->setChecked(true);
+    check_blFil38->setChecked(true);
+    check_blFil53->setChecked(true);
+    connect(check_blFil26, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
+    connect(check_blFil38, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
+    connect(check_blFil53, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
+    filRowLay->addWidget(check_blFil26);
+    filRowLay->addWidget(check_blFil38);
+    filRowLay->addWidget(check_blFil53);
+    blLay->addWidget(m_blFilamentRow);
+
+    m_blFixedColorLabel = new QLabel(blDetailWidget);
+    combo_blFixedColor = new QComboBox(blDetailWidget);
+    combo_blFixedColor->addItems({"Auto", "Warm", "Cool", "Red", "Blue", "Pink", "Green"});
+    connect(combo_blFixedColor, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blFixedColorLabel);
+    blLay->addWidget(combo_blFixedColor);
+
+    m_btnBlAutoLayout = new QPushButton(blDetailWidget);
+    m_btnBlAutoLayout->setProperty("accent", true);
+    connect(m_btnBlAutoLayout, &QPushButton::clicked, this, [this]() {
+        if (check_blAssemblyEnable && !check_blAssemblyEnable->isChecked()) {
+            check_blAssemblyEnable->setChecked(true);
+        }
+        if (s_autoSense && s_autoSense->value() <= 0) {
+            QSignalBlocker b(s_autoSense);
+            s_autoSense->setValue(currentBacklightAssembly().lightSourceMode == BacklightAssemblyConfig::SmdPoint ? 8 : 3);
+            updateSliderLabelText(s_autoSense);
+        }
+        autoSuggestLEDs();
+    });
+    blLay->addWidget(m_btnBlAutoLayout);
+
+    m_blPowerModeLabel = new QLabel(blDetailWidget);
+    combo_blPowerMode = new QComboBox(blDetailWidget);
+    combo_blPowerMode->addItems({"USB", "Battery"});
+    connect(combo_blPowerMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blPowerModeLabel);
+    blLay->addWidget(combo_blPowerMode);
+
+    m_blBatteryPanel = new QWidget(blDetailWidget);
+    QVBoxLayout *batLay = new QVBoxLayout(m_blBatteryPanel);
+    batLay->setContentsMargins(0, 0, 0, 0);
+    batLay->setSpacing(4);
+    m_blChargerIcLabel = new QLabel(m_blBatteryPanel);
+    combo_blChargerIc = new QComboBox(m_blBatteryPanel);
+    combo_blChargerIc->addItems({"TP4056", "TP4057", "LGS4056H"});
+    connect(combo_blChargerIc, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    batLay->addWidget(m_blChargerIcLabel);
+    batLay->addWidget(combo_blChargerIc);
+    m_blBatteryConnLabel = new QLabel(m_blBatteryPanel);
+    combo_blBatteryConn = new QComboBox(m_blBatteryPanel);
+    combo_blBatteryConn->addItems({"PH2.0", "MX1.25", "Pads"});
+    connect(combo_blBatteryConn, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    batLay->addWidget(m_blBatteryConnLabel);
+    batLay->addWidget(combo_blBatteryConn);
+    check_blBatProt = new QCheckBox(m_blBatteryPanel);
+    check_blBatProt->setChecked(false);
+    connect(check_blBatProt, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
+    batLay->addWidget(check_blBatProt);
+    blLay->addWidget(m_blBatteryPanel);
+
+    m_blControlModeLabel = new QLabel(blDetailWidget);
+    combo_blControlMode = new QComboBox(blDetailWidget);
+    combo_blControlMode->addItems({"AlwaysOn", "Slide", "Tactile", "TouchSw", "TouchDim"});
+    combo_blControlMode->setCurrentIndex(BacklightAssemblyConfig::CapacitiveTouchDimmer);
+    connect(combo_blControlMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blControlModeLabel);
+    blLay->addWidget(combo_blControlMode);
+
+    m_blDimmerPanel = new QWidget(blDetailWidget);
+    QVBoxLayout *dimLay = new QVBoxLayout(m_blDimmerPanel);
+    dimLay->setContentsMargins(0, 0, 0, 0);
+    dimLay->setSpacing(4);
+    m_blDimmerIcLabel = new QLabel(m_blDimmerPanel);
+    combo_blDimmerIc = new QComboBox(m_blDimmerPanel);
+    combo_blDimmerIc->addItems({"SGL8022W", "TTP223", "EC190708"});
+    connect(combo_blDimmerIc, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    dimLay->addWidget(m_blDimmerIcLabel);
+    dimLay->addWidget(combo_blDimmerIc);
+    blLay->addWidget(m_blDimmerPanel);
+
+    m_blPassivePkgLabel = new QLabel(blDetailWidget);
+    combo_blPassivePkg = new QComboBox(blDetailWidget);
+    combo_blPassivePkg->addItems({"0603", "0805", "1206"});
+    combo_blPassivePkg->setCurrentIndex(BacklightAssemblyConfig::Pkg0805);
+    connect(combo_blPassivePkg, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blPassivePkgLabel);
+    blLay->addWidget(combo_blPassivePkg);
+
+    m_blUsbEdgeLabel = new QLabel(blDetailWidget);
+    combo_blUsbEdge = new QComboBox(blDetailWidget);
+    combo_blUsbEdge->addItems({"B", "R", "L", "T"});
+    connect(combo_blUsbEdge, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blUsbEdgeLabel);
+    blLay->addWidget(combo_blUsbEdge);
+    s_blUsbPos = createSlider(QStringLiteral("USB 接口沿边位置 (%)"), 15, 85, 50, blLay);
+    connect(s_blUsbPos, &QSlider::valueChanged, this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+
+    m_blCtrlPosPanel = new QWidget(blDetailWidget);
+    QVBoxLayout *ctrlPosLay = new QVBoxLayout(m_blCtrlPosPanel);
+    ctrlPosLay->setContentsMargins(0, 0, 0, 0);
+    ctrlPosLay->setSpacing(4);
+    m_blCtrlEdgeLabel = new QLabel(m_blCtrlPosPanel);
+    combo_blCtrlEdge = new QComboBox(m_blCtrlPosPanel);
+    combo_blCtrlEdge->addItems({"B", "R", "L", "T"});
+    combo_blCtrlEdge->setCurrentIndex(BacklightAssemblyConfig::EdgeRight);
+    connect(combo_blCtrlEdge, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    ctrlPosLay->addWidget(m_blCtrlEdgeLabel);
+    ctrlPosLay->addWidget(combo_blCtrlEdge);
+    s_blCtrlPos = createSlider(QStringLiteral("开关/触摸沿边位置 (%)"), 15, 85, 65, ctrlPosLay);
+    connect(s_blCtrlPos, &QSlider::valueChanged, this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blCtrlPosPanel);
+
+    m_blPanelizeLabel = new QLabel(blDetailWidget);
+    combo_blPanelize = new QComboBox(blDetailWidget);
+    combo_blPanelize->addItems({"Dual", "Stamp", "VCut"});
+    connect(combo_blPanelize, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    blLay->addWidget(m_blPanelizeLabel);
+    blLay->addWidget(combo_blPanelize);
+
+    m_blSummaryLabel = new QLabel(blDetailWidget);
+    m_blSummaryLabel->setWordWrap(true);
+    m_blSummaryLabel->setStyleSheet(QStringLiteral(
+        "QLabel { color: #d6dde6; background: #23262b; border: 1px solid #3a3f48; border-radius: 5px; padding: 6px 8px; font-size: 11px; }"));
+    blLay->addWidget(m_blSummaryLabel);
+
+    blGroupLayout->addWidget(blDetailWidget);
+    ctrl->addWidget(group_blAssembly);
+    blDetailWidget->setMaximumHeight(0);
+    blDetailWidget->hide();
+    m_collapsibleGroups.insert(group_blAssembly, blDetailWidget);
+    m_groupToggleCheckbox.insert(group_blAssembly, check_blAssemblyEnable);
+    group_blAssembly->installEventFilter(this);
+    connect(check_blAssemblyEnable, &QCheckBox::toggled, this, [this, blDetailWidget, onBlConfigChanged](bool enabled) {
+        toggleContent(blDetailWidget, enabled);
+        onBlConfigChanged(enabled);
+    });
+    updateBacklightAssemblyControlState();
+
     QGroupBox *group_bareSubstrate = new QGroupBox;
     m_groupBareSubstrate = group_bareSubstrate;
     QVBoxLayout *bareGroupLayout = new QVBoxLayout(group_bareSubstrate);
@@ -2700,6 +2927,110 @@ void MainWindow::retranslateUi() {
                                                                                   "Invert polarity: swaps dots and background while representing the same tone."));
 
     if (m_groupLight) m_groupLight->setTitle(AppLang::tr("灯光 / 显示 / 布灯", "Lighting / Display / LEDs"));
+    if (m_groupBacklightAssembly) m_groupBacklightAssembly->setTitle(AppLang::tr("背光电路板与结构（双板铜柱）", "Backlight Driver PCB & Standoffs"));
+    if (check_blShow3DDriver) check_blShow3DDriver->setText(AppLang::tr("3D 显示铜柱、驱动板与背面器件", "Show Standoffs, Driver PCB & Rear Parts in 3D"));
+    if (check_blLinkRadius) check_blLinkRadius->setText(AppLang::tr("散射半径随铜柱高度物理联动", "Link Light Spread Radius to Standoff Height"));
+    if (m_blStandoffSpecLabel) m_blStandoffSpecLabel->setText(AppLang::tr("固定铜柱规格:", "Brass Standoff Spec:"));
+    setComboItems(combo_blStandoffSpec, {
+        AppLang::tr("M2 铜柱（Ø2.2mm 孔 / Ø4.6mm 柱）", "M2 Standoff (Ø2.2mm hole / Ø4.6mm hex)"),
+        AppLang::tr("M1.6 铜柱（Ø1.8mm 孔 / Ø3.6mm 柱）", "M1.6 Standoff (Ø1.8mm hole / Ø3.6mm hex)")
+    });
+    if (m_blStandoffCountLabel) m_blStandoffCountLabel->setText(AppLang::tr("铜柱数量:", "Standoff Count:"));
+    setComboItems(combo_blStandoffCount, {
+        AppLang::tr("4 颗（四角自动定位）", "4 pcs (4 corners)"),
+        AppLang::tr("2 颗（对边自动定位）", "2 pcs (2 edges)")
+    });
+    if (m_blDriverMaskLabel) m_blDriverMaskLabel->setText(AppLang::tr("背光驱动板阻焊颜色:", "Driver PCB Solder Mask:"));
+    setComboItems(combo_blDriverMaskColor, {
+        AppLang::tr("蓝色", "Blue"),
+        AppLang::tr("黑色", "Black"),
+        AppLang::tr("红色", "Red"),
+        AppLang::tr("绿色", "Green"),
+        AppLang::tr("白色（推荐：高反光匀光）", "White (Recommended Reflective)"),
+        AppLang::tr("黄色", "Yellow"),
+        AppLang::tr("紫色", "Purple")
+    });
+    if (m_blLightSourceLabel) m_blLightSourceLabel->setText(AppLang::tr("背光光源类型:", "Backlight Source Type:"));
+    setComboItems(combo_blLightSource, {
+        AppLang::tr("多点贴片 LED（支持嘉立创 SMT）", "Multi-Point SMD LEDs (SMT Ready)"),
+        AppLang::tr("市售固定规格灯丝（26 / 38 / 53mm）", "Fixed 3V LED Filaments (26 / 38 / 53mm)"),
+        AppLang::tr("自由长度灯棒（兼容旧版）", "Free-Length Strips (Legacy)")
+    });
+    if (m_blSmdPkgLabel) m_blSmdPkgLabel->setText(AppLang::tr("贴片 LED 封装:", "SMD LED Package:"));
+    setComboItems(combo_blSmdPackage, {
+        AppLang::tr("0603 贴片（1.6×0.8mm · 15mA）", "0603 SMD (1.6×0.8mm · 15mA)"),
+        AppLang::tr("0805 贴片（2.0×1.25mm · 20mA）", "0805 SMD (2.0×1.25mm · 20mA)"),
+        AppLang::tr("2835 高亮（3.5×2.8mm · 60mA）", "2835 High-Bright (3.5×2.8mm · 60mA)")
+    });
+    if (check_blFil26) check_blFil26->setText(AppLang::tr("26mm (发光17·70mA)", "26mm (17mm·70mA)"));
+    if (check_blFil38) check_blFil38->setText(AppLang::tr("38mm (发光30·90mA)", "38mm (30mm·90mA)"));
+    if (check_blFil53) check_blFil53->setText(AppLang::tr("53mm (发光45·120mA)", "53mm (45mm·120mA)"));
+    if (m_blFixedColorLabel) m_blFixedColorLabel->setText(AppLang::tr("灯珠/灯丝颜色策略:", "LED Color Strategy:"));
+    setComboItems(combo_blFixedColor, {
+        AppLang::tr("按原图透光区自动分色（6种现货色）", "Auto Match Artwork (6 Stock Colors)"),
+        AppLang::tr("全板统一：暖光 2700K", "Uniform: Warm White 2700K"),
+        AppLang::tr("全板统一：白光 6500K", "Uniform: Cool White 6500K"),
+        AppLang::tr("全板统一：红光", "Uniform: Red"),
+        AppLang::tr("全板统一：蓝光", "Uniform: Blue"),
+        AppLang::tr("全板统一：粉光", "Uniform: Pink"),
+        AppLang::tr("全板统一：绿光", "Uniform: Green")
+    });
+    if (m_btnBlAutoLayout) m_btnBlAutoLayout->setText(AppLang::tr("按硬件规格自动排布光源", "Auto-Place LEDs for Driver Board"));
+    if (m_blPowerModeLabel) m_blPowerModeLabel->setText(AppLang::tr("供电方案:", "Power Supply:"));
+    setComboItems(combo_blPowerMode, {
+        AppLang::tr("USB Type-C 5V 直供电（双 5.1kΩ CC）", "USB Type-C 5V Direct (Dual 5.1kΩ CC)"),
+        AppLang::tr("锂电池 3.7V 充放电 + Type-C 充电", "Li-Po 3.7V Charge/Discharge + Type-C")
+    });
+    if (m_blChargerIcLabel) m_blChargerIcLabel->setText(AppLang::tr("充电管理芯片:", "Charger IC:"));
+    setComboItems(combo_blChargerIc, {
+        AppLang::tr("TP4056 (SOP-8 · 1A 常用)", "TP4056 (SOP-8 · 1A)"),
+        AppLang::tr("TP4057 (SOT23-6 · 500mA 超小)", "TP4057 (SOT23-6 · 500mA)"),
+        AppLang::tr("LGS4056H (SOP-8 · 低压差)", "LGS4056H (SOP-8 · Low Dropout)")
+    });
+    if (m_blBatteryConnLabel) m_blBatteryConnLabel->setText(AppLang::tr("电池接口封装:", "Battery Connector:"));
+    setComboItems(combo_blBatteryConn, {
+        AppLang::tr("PH2.0 2P 卧贴座", "PH2.0 2P SMD Header"),
+        AppLang::tr("MX1.25 2P 卧贴座（超小）", "MX1.25 2P Compact Header"),
+        AppLang::tr("仅双焊盘（无座直焊最薄）", "Solder Pads Only (Slimmest)")
+    });
+    if (check_blBatProt) check_blBatProt->setText(AppLang::tr("板载锂电保护 (DW01A + 8205A)", "On-Board Protection (DW01A + 8205A)"));
+    if (m_blControlModeLabel) m_blControlModeLabel->setText(AppLang::tr("触发与亮度控制:", "Switch & Dimming Control:"));
+    setComboItems(combo_blControlMode, {
+        AppLang::tr("无开关（通电常亮）", "Always On (No Switch)"),
+        AppLang::tr("物理拨动开关（仅开关）", "Physical Slide Switch (On/Off)"),
+        AppLang::tr("物理轻触按键（开关 + 调光）", "Tactile Button (On/Off + Dimming)"),
+        AppLang::tr("电容触摸（仅开关）", "Capacitive Touch (On/Off)"),
+        AppLang::tr("电容触摸（短按开关 + 长按无级调光）", "Capacitive Touch (On/Off + Stepless Dimming)")
+    });
+    if (m_blDimmerIcLabel) m_blDimmerIcLabel->setText(AppLang::tr("触摸 / 调光芯片:", "Touch / Dimmer IC:"));
+    setComboItems(combo_blDimmerIc, {
+        AppLang::tr("SGL8022W (SOP-8 · 触摸/按键无级调光)", "SGL8022W (SOP-8 · Stepless PWM)"),
+        AppLang::tr("TTP223 (SOT23-6 · 经典触摸开关)", "TTP223 (SOT23-6 · Touch Switch)"),
+        AppLang::tr("EC190708 (SOT23-6 · 按键无级调光)", "EC190708 (SOT23-6 · Button Dimmer)")
+    });
+    if (m_blPassivePkgLabel) m_blPassivePkgLabel->setText(AppLang::tr("阻容焊接封装:", "Resistor / Capacitor Package:"));
+    setComboItems(combo_blPassivePkg, {
+        AppLang::tr("0603 (0.1W · SMT 紧凑)", "0603 (0.1W · Compact SMT)"),
+        AppLang::tr("0805 (0.125W · 手焊/SMT 均衡)", "0805 (0.125W · Balanced)"),
+        AppLang::tr("1206 (0.25W · 推荐大电流灯丝)", "1206 (0.25W · High-Current Filaments)")
+    });
+    const QStringList edgeLabels = {
+        AppLang::tr("底边 (Bottom)", "Bottom Edge"),
+        AppLang::tr("右边 (Right)", "Right Edge"),
+        AppLang::tr("左边 (Left)", "Left Edge"),
+        AppLang::tr("顶边 (Top)", "Top Edge")
+    };
+    if (m_blUsbEdgeLabel) m_blUsbEdgeLabel->setText(AppLang::tr("USB Type-C 所在板边:", "USB Type-C Edge:"));
+    setComboItems(combo_blUsbEdge, edgeLabels);
+    if (m_blCtrlEdgeLabel) m_blCtrlEdgeLabel->setText(AppLang::tr("开关 / 触摸区所在板边:", "Switch / Touch Pad Edge:"));
+    setComboItems(combo_blCtrlEdge, edgeLabels);
+    if (m_blPanelizeLabel) m_blPanelizeLabel->setText(AppLang::tr("自动拼版策略:", "Panelization Mode:"));
+    setComboItems(combo_blPanelize, {
+        AppLang::tr("独立双工程（同尺寸同孔位 · 推荐免费券）", "Dual Independent Projects (Free Coupon Safe)"),
+        AppLang::tr("单板邮票孔拼版（艺术板 + 灯板）", "Single Panel with Stamp Holes"),
+        AppLang::tr("单板 V-Cut 拼版（艺术板 + 灯板）", "Single Panel with V-Cut")
+    });
+    refreshBacklightElectricalSummary();
     if (m_groupBoardShape) m_groupBoardShape->setTitle(AppLang::tr("板框外形（圆角 / 钥匙链孔）", "Board Shape (Corners / Keychain Hole)"));
     if (check_holeEnable) {
         check_holeEnable->setText(AppLang::tr("启用钥匙链贯通孔", "Enable Keychain Through-Hole"));
@@ -2788,6 +3119,9 @@ void MainWindow::retranslateUi() {
     setTitles(s_autoSense, "自动布灯数量(0不开)", "Auto LED Count (0=Off)");
     setTitles(s_ledRad, "灯光散射半径", "LED Scatter Radius");
     setTitles(s_ledIntensity, "灯光中心不透明度", "LED Center Opacity");
+    setTitles(s_blStandoffHeight, "铜柱高度 (mm)", "Standoff Height (mm)");
+    setTitles(s_blUsbPos, "USB 接口沿边位置 (%)", "USB Edge Position (%)");
+    setTitles(s_blCtrlPos, "开关/触摸沿边位置 (%)", "Switch/Touch Position (%)");
     setTitles(s_bareSubstrateGrayA, "灰度下限A (%)", "Gray Min A (%)");
     setTitles(s_bareSubstrateGrayB, "灰度上限B (%)", "Gray Max B (%)");
     setTitles(s_bareSubstrateColorSimilarity, "颜色相似度C (%)", "Color Similarity C (%)");
@@ -3399,6 +3733,9 @@ void MainWindow::updateModeUIState() {
         if (doubleSided) {
             m_isPlacing = false;
         }
+    }
+    if (m_groupBacklightAssembly) {
+        m_groupBacklightAssembly->setVisible(!doubleSided);
     }
 
     // 更新基础参数分组标题以提示当前编辑的是正面还是背面
@@ -4031,24 +4368,33 @@ void MainWindow::sync3DPreview(bool force) {
     const BoardShapeConfig boardShapeCfg = currentBoardShape();
     m_pcb3dWidget->setBoardData(frontIn, backIn, finish, maskColor, metalColor, bareColor, m_previewSmooth, boardShapeCfg);
 
-    // 透光艺术画模式且开启灯光时，把背面实体细圆柱灯条传给 3D 渲染器
+    BacklightAssemblyConfig blCfg = currentBacklightAssembly();
+    if (isDoubleSidedMode()) blCfg.enabled = false;
+    const QVector<QPointF> standoffsNorm = (!frontDoc.origin.isNull() && blCfg.enabled)
+        ? BacklightAssembly::computeStandoffPositionsNorm(blCfg, boardShapeCfg, frontDoc.origin.size())
+        : QVector<QPointF>();
+    m_pcb3dWidget->setBacklightAssembly(blCfg, standoffsNorm);
+
+    // 透光艺术画模式且开启灯光时，把背面光源实体（贴片 LED / 固定灯丝 / 自由灯条）传给 3D 渲染器
     QVector<Pcb3DPreviewWidget::LedStrip3D> strips3d;
     const bool show3DLeds = !isDoubleSidedMode()
         && check_lightEnable && check_lightEnable->isChecked()
         && !m_ledStrips.isEmpty()
         && !frontDoc.origin.isNull();
     if (show3DLeds) {
-        const BoardShape::PixelGeometry pgFront = BoardShape::resolvePixelGeometry(boardShapeCfg, frontDoc.origin.size(), false);
-        const double invW = 1.0 / double(qMax(1, pgFront.width));
-        const double invH = 1.0 / double(qMax(1, pgFront.height));
+        const double invArtW = 1.0 / double(qMax(1, frontDoc.origin.width()));
+        const double invArtH = 1.0 / double(qMax(1, frontDoc.origin.height()));
         strips3d.reserve(m_ledStrips.size());
         for (const LEDStrip& s : m_ledStrips) {
             Pcb3DPreviewWidget::LedStrip3D s3;
-            s3.startNorm = QPointF((double(s.start.x()) + double(pgFront.padLeft) + 0.5) * invW,
-                                   (double(s.start.y()) + double(pgFront.padTop)  + 0.5) * invH);
-            s3.endNorm   = QPointF((double(s.end.x())   + double(pgFront.padLeft) + 0.5) * invW,
-                                   (double(s.end.y())   + double(pgFront.padTop)  + 0.5) * invH);
-            s3.color     = s.color;
+            s3.startNorm = QPointF((double(s.start.x()) + 0.5) * invArtW,
+                                   (double(s.start.y()) + 0.5) * invArtH);
+            s3.endNorm   = QPointF((double(s.end.x())   + 0.5) * invArtW,
+                                   (double(s.end.y())   + 0.5) * invArtH);
+            s3.color            = s.color;
+            s3.isPoint          = s.isPoint;
+            s3.filamentLengthMm = s.filamentLengthMm;
+            s3.smdPackage       = s.smdPackage;
             strips3d.append(s3);
         }
     }
@@ -4790,6 +5136,7 @@ void MainWindow::autoSuggestLEDs() {
     const int targetCount = s_autoSense->value();
     if (targetCount <= 0) {
         m_ledStrips.clear();
+        refreshBacklightElectricalSummary();
         updateProcess();
         return;
     }
@@ -4798,16 +5145,202 @@ void MainWindow::autoSuggestLEDs() {
         check_lightEnable->setChecked(true);
     }
 
-    m_ledStrips = m_ledLayoutEngine.autoSuggestLEDs(
+    const BacklightAssemblyConfig blCfg = currentBacklightAssembly();
+    if (blCfg.enabled && blCfg.linkRadiusToStandoff && s_ledRad) {
+        const int physRad = BacklightAssembly::computePhysicalLightRadiusPx(blCfg, currentBoardShape(), processedOrigin.size());
+        QSignalBlocker b(s_ledRad);
+        s_ledRad->setValue(qBound(s_ledRad->minimum(), physRad, s_ledRad->maximum()));
+        updateSliderLabelText(s_ledRad);
+    }
+
+    m_ledStrips = m_ledLayoutEngine.autoSuggestForAssembly(
         processedOrigin,
         m_sides[0].rawBottom,
         m_sides[0].rawCopper,
         targetCount,
         s_ledRad->value(),
-        currentBoardShape()
+        currentBoardShape(),
+        blCfg
     );
 
+    refreshBacklightElectricalSummary();
     updateProcess();
+}
+
+BacklightAssemblyConfig MainWindow::currentBacklightAssembly() const {
+    BacklightAssemblyConfig c;
+    c.enabled = check_blAssemblyEnable && check_blAssemblyEnable->isChecked();
+    c.showDriverBoardIn3D = !check_blShow3DDriver || check_blShow3DDriver->isChecked();
+    c.linkRadiusToStandoff = !check_blLinkRadius || check_blLinkRadius->isChecked();
+    if (combo_blStandoffSpec) c.standoffSpec = qBound(0, combo_blStandoffSpec->currentIndex(), 1);
+    if (combo_blStandoffCount) c.standoffCount = (combo_blStandoffCount->currentIndex() == 1) ? 2 : 4;
+    if (s_blStandoffHeight) c.standoffHeightMm = double(qBound(2, s_blStandoffHeight->value(), 10));
+    if (combo_blDriverMaskColor) c.driverMaskColor = qBound(0, combo_blDriverMaskColor->currentIndex(), 6);
+    if (combo_blLightSource) c.lightSourceMode = qBound(0, combo_blLightSource->currentIndex(), 2);
+    if (combo_blSmdPackage) c.smdPackage = qBound(0, combo_blSmdPackage->currentIndex(), 2);
+    c.allowFil26mm = !check_blFil26 || check_blFil26->isChecked();
+    c.allowFil38mm = !check_blFil38 || check_blFil38->isChecked();
+    c.allowFil53mm = !check_blFil53 || check_blFil53->isChecked();
+    if (combo_blFixedColor) c.fixedCatalogColor = combo_blFixedColor->currentIndex() - 1;
+    if (combo_blPowerMode) c.powerMode = qBound(0, combo_blPowerMode->currentIndex(), 1);
+    if (combo_blChargerIc) c.chargerIc = qBound(0, combo_blChargerIc->currentIndex(), 2);
+    if (combo_blBatteryConn) c.batteryConnector = qBound(0, combo_blBatteryConn->currentIndex(), 2);
+    c.includeBatteryProtection = check_blBatProt && check_blBatProt->isChecked();
+    if (combo_blControlMode) c.controlMode = qBound(0, combo_blControlMode->currentIndex(), 4);
+    if (combo_blDimmerIc) c.dimmerIc = qBound(0, combo_blDimmerIc->currentIndex(), 2);
+    if (combo_blPassivePkg) c.passivePackage = qBound(0, combo_blPassivePkg->currentIndex(), 2);
+    if (combo_blUsbEdge) c.usbEdge = qBound(0, combo_blUsbEdge->currentIndex(), 3);
+    if (s_blUsbPos) c.usbPosPct = qBound(15, s_blUsbPos->value(), 85);
+    if (combo_blCtrlEdge) c.controlEdge = qBound(0, combo_blCtrlEdge->currentIndex(), 3);
+    if (s_blCtrlPos) c.controlPosPct = qBound(15, s_blCtrlPos->value(), 85);
+    if (combo_blPanelize) c.panelizeMode = qBound(0, combo_blPanelize->currentIndex(), 2);
+    return c;
+}
+
+void MainWindow::applyBacklightAssemblyToUI(const BacklightAssemblyConfig& cfg) {
+    const bool prevApplying = m_isApplyingArgs;
+    m_isApplyingArgs = true;
+    auto setCombo = [](QComboBox* c, int idx) {
+        if (!c) return;
+        QSignalBlocker b(c);
+        c->setCurrentIndex(qBound(0, idx, qMax(0, c->count() - 1)));
+    };
+    auto setChk = [](QCheckBox* c, bool v) {
+        if (!c) return;
+        QSignalBlocker b(c);
+        c->setChecked(v);
+    };
+    auto setSl = [this](QSlider* s, int v) {
+        if (!s) return;
+        QSignalBlocker b(s);
+        s->setValue(qBound(s->minimum(), v, s->maximum()));
+        updateSliderLabelText(s);
+    };
+
+    if (check_blAssemblyEnable) check_blAssemblyEnable->setChecked(cfg.enabled);
+    setChk(check_blShow3DDriver, cfg.showDriverBoardIn3D);
+    setChk(check_blLinkRadius, cfg.linkRadiusToStandoff);
+    setCombo(combo_blStandoffSpec, cfg.standoffSpec);
+    setCombo(combo_blStandoffCount, cfg.standoffCount == 2 ? 1 : 0);
+    setSl(s_blStandoffHeight, int(std::round(cfg.standoffHeightMm)));
+    setCombo(combo_blDriverMaskColor, cfg.driverMaskColor);
+    setCombo(combo_blLightSource, cfg.lightSourceMode);
+    setCombo(combo_blSmdPackage, cfg.smdPackage);
+    setChk(check_blFil26, cfg.allowFil26mm);
+    setChk(check_blFil38, cfg.allowFil38mm);
+    setChk(check_blFil53, cfg.allowFil53mm);
+    setCombo(combo_blFixedColor, cfg.fixedCatalogColor + 1);
+    setCombo(combo_blPowerMode, cfg.powerMode);
+    setCombo(combo_blChargerIc, cfg.chargerIc);
+    setCombo(combo_blBatteryConn, cfg.batteryConnector);
+    setChk(check_blBatProt, cfg.includeBatteryProtection);
+    setCombo(combo_blControlMode, cfg.controlMode);
+    setCombo(combo_blDimmerIc, cfg.dimmerIc);
+    setCombo(combo_blPassivePkg, cfg.passivePackage);
+    setCombo(combo_blUsbEdge, cfg.usbEdge);
+    setSl(s_blUsbPos, cfg.usbPosPct);
+    setCombo(combo_blCtrlEdge, cfg.controlEdge);
+    setSl(s_blCtrlPos, cfg.controlPosPct);
+    setCombo(combo_blPanelize, cfg.panelizeMode);
+
+    m_isApplyingArgs = prevApplying;
+    updateBacklightAssemblyControlState();
+    refreshBacklightElectricalSummary();
+}
+
+void MainWindow::updateBacklightAssemblyControlState() {
+    const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+    const bool isSmd = (cfg.lightSourceMode == BacklightAssemblyConfig::SmdPoint);
+    const bool isFil = (cfg.lightSourceMode == BacklightAssemblyConfig::DiscreteFilament);
+    const bool isBat = (cfg.powerMode == BacklightAssemblyConfig::BatteryLiPo);
+    const bool hasCtrl = (cfg.controlMode != BacklightAssemblyConfig::AlwaysOn);
+    const bool hasDimIc = (cfg.controlMode >= BacklightAssemblyConfig::TactileDimmer);
+
+    if (m_blSmdPkgLabel) m_blSmdPkgLabel->setVisible(isSmd);
+    if (combo_blSmdPackage) combo_blSmdPackage->setVisible(isSmd);
+    if (m_blFilamentRow) m_blFilamentRow->setVisible(isFil);
+    if (m_blBatteryPanel) m_blBatteryPanel->setVisible(isBat);
+    if (m_blDimmerPanel) m_blDimmerPanel->setVisible(hasDimIc);
+    if (m_blCtrlPosPanel) m_blCtrlPosPanel->setVisible(hasCtrl);
+
+    if (s_autoSense) {
+        const int targetMax = (cfg.enabled && isSmd) ? 24 : 10;
+        if (s_autoSense->maximum() != targetMax) {
+            QSignalBlocker b(s_autoSense);
+            s_autoSense->setMaximum(targetMax);
+            if (s_autoSense->value() > targetMax) s_autoSense->setValue(targetMax);
+            updateSliderLabelText(s_autoSense);
+        }
+    }
+}
+
+void MainWindow::refreshBacklightElectricalSummary() {
+    if (!m_blSummaryLabel) return;
+    const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+    const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+    const BacklightAssembly::ElectricalSummary sum = BacklightAssembly::computeElectricalSummary(
+        cfg, currentBoardShape(), artSz, m_ledStrips);
+    QString text = AppLang::isEnglish() ? sum.summaryTextEn : sum.summaryTextZh;
+    if (!sum.warnings.isEmpty()) {
+        text += QStringLiteral("\n⚠ ") + sum.warnings.join(QStringLiteral("\n⚠ "));
+        m_blSummaryLabel->setStyleSheet(QStringLiteral(
+            "QLabel { color: #f6d38b; background: #2d261b; border: 1px solid #6b5227; border-radius: 5px; padding: 6px 8px; font-size: 11px; }"));
+    } else {
+        m_blSummaryLabel->setStyleSheet(QStringLiteral(
+            "QLabel { color: #cfe2d5; background: #212824; border: 1px solid #355240; border-radius: 5px; padding: 6px 8px; font-size: 11px; }"));
+    }
+    m_blSummaryLabel->setText(text);
+}
+
+QJsonObject MainWindow::buildBacklightAssemblyStateJson() const {
+    const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+    const BoardShapeConfig shape = currentBoardShape();
+    const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+    const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(shape, artSz);
+    const QVector<QPointF> standoffs = BacklightAssembly::computeStandoffPositionsNorm(cfg, shape, artSz);
+    const BacklightAssembly::ElectricalSummary sum = BacklightAssembly::computeElectricalSummary(cfg, shape, artSz, m_ledStrips);
+
+    QJsonArray soArr;
+    for (const QPointF& sn : standoffs) {
+        soArr.append(QJsonObject{
+            {"nx", sn.x()}, {"ny", sn.y()},
+            {"xMm", std::round(sn.x() * physMm.width() * 100.0) / 100.0},
+            {"yMm", std::round(sn.y() * physMm.height() * 100.0) / 100.0},
+            {"holeDiaMm", BacklightAssembly::standoffHoleDiameterMm(cfg.standoffSpec)},
+            {"outerDiaMm", BacklightAssembly::standoffOuterDiameterMm(cfg.standoffSpec)}
+        });
+    }
+
+    QJsonArray ledArr;
+    const double invW = 1.0 / double(qMax(1, artSz.width()));
+    const double invH = 1.0 / double(qMax(1, artSz.height()));
+    for (const LEDStrip& s : m_ledStrips) {
+        const double cx = 0.5 * (double(s.start.x()) + double(s.end.x())) * invW;
+        const double cy = 0.5 * (double(s.start.y()) + double(s.end.y())) * invH;
+        const int cid = (s.catalogColorId >= 0) ? s.catalogColorId : BacklightAssembly::matchCatalogColor(s.color);
+        const auto cinfo = BacklightAssembly::catalogColorInfo(cid);
+        ledArr.append(QJsonObject{
+            {"isPoint", s.isPoint},
+            {"smdPackage", BacklightAssembly::smdPackageInfo(s.smdPackage).name},
+            {"filamentLengthMm", s.filamentLengthMm},
+            {"catalogColorId", cid},
+            {"catalogColorName", cinfo.nameZh},
+            {"xMm", std::round(cx * physMm.width() * 100.0) / 100.0},
+            {"yMm", std::round(cy * physMm.height() * 100.0) / 100.0},
+            {"startX", s.start.x()}, {"startY", s.start.y()},
+            {"endX", s.end.x()}, {"endY", s.end.y()},
+            {"rgb", QJsonArray{s.color.red(), s.color.green(), s.color.blue()}}
+        });
+    }
+
+    return QJsonObject{
+        {"config", cfg.toJson()},
+        {"boardPhysicalMm", QJsonObject{{"width", physMm.width()}, {"height", physMm.height()}}},
+        {"renderedIn3D", m_pcb3dWidget && m_pcb3dWidget->isBacklightAssemblyRendered()},
+        {"standoffs", soArr},
+        {"leds", ledArr},
+        {"electrical", sum.toJson()}
+    };
 }
 
 void MainWindow::openFilterPreprocessDialog() {
@@ -5776,9 +6309,14 @@ QJsonObject MainWindow::projectArgs() const {
         o["g"] = s.color.green();
         o["b"] = s.color.blue();
         o["a"] = s.color.alpha();
+        o["isPoint"] = s.isPoint;
+        o["catalogColorId"] = s.catalogColorId;
+        o["filamentLengthMm"] = s.filamentLengthMm;
+        o["smdPackage"] = s.smdPackage;
         strips.append(o);
     }
     root["ledStrips"] = strips;
+    root["backlightAssembly"] = currentBacklightAssembly().toJson();
 
     const QString frontPath = editingBack ? m_sides[0].tempImagePath : m_tempImagePath;
     if (!frontPath.isEmpty()) {
@@ -5908,8 +6446,15 @@ void MainWindow::applyProjectArgs(const QJsonObject& root, const QVector<Regions
             o.value("b").toInt(255),
             o.value("a").toInt(255)
         );
+        s.isPoint = o.value("isPoint").toBool(false);
+        s.catalogColorId = o.value("catalogColorId").toInt(-1);
+        s.filamentLengthMm = o.value("filamentLengthMm").toInt(0);
+        s.smdPackage = o.value("smdPackage").toInt(1);
         m_ledStrips.append(s);
     }
+    applyBacklightAssemblyToUI(root.contains("backlightAssembly")
+        ? BacklightAssemblyConfig::fromJson(root.value("backlightAssembly").toObject())
+        : BacklightAssemblyConfig());
     // LED-F6：工程里存的每条 radius 只是历史快照；渲染用的是全局滑块值。
     // 载入后统一同步为当前滑块值，避免同一工程里 radius 字段与实际渲染半径长期不一致。
     if (s_ledRad) {

@@ -27,6 +27,7 @@ class Pcb3DPreviewWidget;
 #include "imageprocessor.h"
 #include "edgesharpener.h"
 #include "ledlayoutengine.h"
+#include "backlightassembly.h"
 #include "layergenerator.h"
 #include "progressiverendercontroller.h"
 #include "regionmodel.h"
@@ -547,6 +548,59 @@ private:
     QGroupBox *m_groupEdgeSpeck = nullptr;
     QGroupBox *m_groupGlobalMesh = nullptr;
     QGroupBox *m_groupLight = nullptr;
+    QGroupBox *m_groupBacklightAssembly = nullptr;
+    QCheckBox *check_blAssemblyEnable = nullptr;
+    QCheckBox *check_blShow3DDriver = nullptr;
+    QCheckBox *check_blLinkRadius = nullptr;
+    QLabel *m_blStandoffSpecLabel = nullptr;
+    QComboBox *combo_blStandoffSpec = nullptr;
+    QLabel *m_blStandoffCountLabel = nullptr;
+    QComboBox *combo_blStandoffCount = nullptr;
+    QSlider *s_blStandoffHeight = nullptr;
+    QLabel *m_blDriverMaskLabel = nullptr;
+    QComboBox *combo_blDriverMaskColor = nullptr;
+    QLabel *m_blLightSourceLabel = nullptr;
+    QComboBox *combo_blLightSource = nullptr;
+    QLabel *m_blSmdPkgLabel = nullptr;
+    QComboBox *combo_blSmdPackage = nullptr;
+    QWidget *m_blFilamentRow = nullptr;
+    QCheckBox *check_blFil26 = nullptr;
+    QCheckBox *check_blFil38 = nullptr;
+    QCheckBox *check_blFil53 = nullptr;
+    QLabel *m_blFixedColorLabel = nullptr;
+    QComboBox *combo_blFixedColor = nullptr;
+    QPushButton *m_btnBlAutoLayout = nullptr;
+    QLabel *m_blPowerModeLabel = nullptr;
+    QComboBox *combo_blPowerMode = nullptr;
+    QWidget *m_blBatteryPanel = nullptr;
+    QLabel *m_blChargerIcLabel = nullptr;
+    QComboBox *combo_blChargerIc = nullptr;
+    QLabel *m_blBatteryConnLabel = nullptr;
+    QComboBox *combo_blBatteryConn = nullptr;
+    QCheckBox *check_blBatProt = nullptr;
+    QLabel *m_blControlModeLabel = nullptr;
+    QComboBox *combo_blControlMode = nullptr;
+    QWidget *m_blDimmerPanel = nullptr;
+    QLabel *m_blDimmerIcLabel = nullptr;
+    QComboBox *combo_blDimmerIc = nullptr;
+    QLabel *m_blPassivePkgLabel = nullptr;
+    QComboBox *combo_blPassivePkg = nullptr;
+    QLabel *m_blUsbEdgeLabel = nullptr;
+    QComboBox *combo_blUsbEdge = nullptr;
+    QSlider *s_blUsbPos = nullptr;
+    QWidget *m_blCtrlPosPanel = nullptr;
+    QLabel *m_blCtrlEdgeLabel = nullptr;
+    QComboBox *combo_blCtrlEdge = nullptr;
+    QSlider *s_blCtrlPos = nullptr;
+    QLabel *m_blPanelizeLabel = nullptr;
+    QComboBox *combo_blPanelize = nullptr;
+    QLabel *m_blSummaryLabel = nullptr;
+
+    BacklightAssemblyConfig currentBacklightAssembly() const;
+    void applyBacklightAssemblyToUI(const BacklightAssemblyConfig& cfg);
+    void updateBacklightAssemblyControlState();
+    void refreshBacklightElectricalSummary();
+    QJsonObject buildBacklightAssemblyStateJson() const;
     QGroupBox *m_groupBareSubstrate = nullptr;
     QGroupBox *m_groupEdgeSmooth = nullptr;
     QGroupBox *m_groupActions = nullptr;

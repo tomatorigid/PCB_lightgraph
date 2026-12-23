@@ -29,6 +29,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | `eprj3_export` | 导出嘉立创 EDA 专业版 `.eprj3` 文件夹工程（`directory`、`projectName`、可选 `widthMm`、`heightMm`、`simplifyContours`，生成在 `directory/projectName/` 下） |
 | `jlc_open_3d` | **非阻塞**启动嘉立创 EDA 一键导入 `.eprj3` 并进入 3D 预览（可选 `eprj3FilePath`，省略时默认使用最近一次 `eprj3_export` 产物），立即返回 |
 | `jlc_3d_status` | **非阻塞**轮询嘉立创 EDA 一键导入与 3D 预览的实时进度（`state`: `idle`/`detecting`/`running`/`done`/`error`、`percent`: 0..100、`stage`、`elapsedMs`） |
+| `backlight_config` | 配置双板背光电路板与铜柱结构（光源类型 `0`多点贴片/`1`固定灯丝26·38·53mm、铜柱规格与高度、USB/锂电供电与充电 IC、物理开关/按键/电容触摸调光、封装、接口位置、拼版方式），设 `autoLayout:true` 可一键自动布灯并刷新 3D 双板叠装与实时电气核算 |
 
 预览视图名：`composite`（合成）、`3d`（3D 金属/透光实时预览）、`Top_Copper`、`Top_Mask`、`Top_Silk`、`Bottom_Copper`、`Bottom_Mask`、`Bottom_Silk`。
 
@@ -56,6 +57,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | 全局网点 | `globalMeshEnable` + `globalMeshShape/Arrangement/Polarity/Pitch/Angle/Jitter/GrayMin/GrayMax/Variation` | 形状：`0`圆孔 `1`方孔 `2`不规则圆点 `3`不规则方块；排列：`0`自适应灰度 `1`网格排列（首选） `2`交错 `3`散乱；极性：`0`越亮越实心 `1`越亮越透 |
 | 细碎小点 / 细碎描边 | `speckEnable` / `speckMinArea`、`edgeSpeckEnable` / `edgeSpeckMinArea` | `speckMinArea`（0~200 像素）清理各层孤立小块（建议从 `20` 起步）；`edgeSpeckMinArea`（0~500 像素）专门清理描边/金属勾线产生的细碎小点与短碎线，不影响丝印/底色细节 |
 | 背面布灯与自动布灯 | `lightEnable` / `btnAutoLed` / `autoLedSense` | 线性衰减光照模型，3D 下可在背面看到立体细灯柱及对正面的透光影响（无雾状光晕） |
+| 双板背光电路与铜柱 | `groupBacklightAssembly` / `backlightAssemblyEnable` / `blLightSourceMode` / `blStandoffHeightMm` / `blPowerMode` / `blControlMode` / `btnBlAutoLayout` | 展开即启用双板叠装（3D 显示透光板 + 黄铜六角铜柱 + 背面驱动板与器件占位），推荐使用 `backlight_config` 工具批量配置并读取 `app_state.backlightAssembly` 电气清单 |
 | 导出 `.eprj3` 工程 | `btnExportEprj3` / `actionExportEprj3` | 弹出导出与嘉立创 EDA CLI 联动对话框（Agent 建议优先直接调用 `eprj3_export` 工具） |
 | 抗锯齿显示 | `antialiasDisplay` | 关掉后 2D 预览最多 5 色，适合核对分色 |
 | 区域选择与工具 | `regionList` / `regionTool` / `regionOperation` | 工具：`0`选择 `1`矩形 `2`套索 `3`画笔 `4`魔棒 `5`智能套索；操作：`0`新增 `1`增选 `2`减选 |

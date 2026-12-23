@@ -706,17 +706,26 @@ void main() {
         // Subtle bright core peak right down the cylinder spine so 3D roundness reads clearly
         vec3 coreMix = mix(ledLin, mix(ledLin, vec3(1.0), 0.24), pow(NdotV, 2.2));
         color = coreMix * cylCore * diff + uLightTint * siliconeSpec;
-    } else {
-        // Metallic solder end-caps & mounting feet resting against the PCB back face
-        vec3 metalLin = mix(srgbToLinear(uMetalColor), vec3(0.78, 0.80, 0.84), 0.45);
+    } else if (vPartType < 1.5) {
+        // Polished metallic parts: brass hex standoffs, USB Type-C shield, ENIG touch pads & solder terminals
+        vec3 metalLin = srgbToLinear(vColor);
         float d1 = max(dot(N, L1), 0.0);
         float d2 = max(dot(N, L2), 0.0);
         vec3 H1 = normalize(V + L1);
         vec3 H2 = normalize(V + L2);
-        float s1 = pow(max(dot(N, H1), 0.0), 32.0);
-        float s2 = pow(max(dot(N, H2), 0.0), 24.0);
+        float s1 = pow(max(dot(N, H1), 0.0), 34.0);
+        float s2 = pow(max(dot(N, H2), 0.0), 22.0);
         color = metalLin * (0.28 * uAmbientIntensity + 0.65 * d1 * uKeyIntensity * uLightTint + 0.35 * d2 * uAmbientIntensity)
               + metalLin * (0.85 * s1 * uKeyIntensity * uLightTint + 0.42 * s2 * uAmbientIntensity);
+    } else {
+        // Satin / matte dielectric: rear driver PCB solder mask, FR4 substrate edge, black IC epoxy, white SMD housing
+        vec3 baseLin = srgbToLinear(vColor);
+        float d1 = max(dot(N, L1), 0.0);
+        float d2 = max(dot(N, L2), 0.0);
+        vec3 H1 = normalize(V + L1);
+        float spec = pow(max(dot(N, H1), 0.0), 26.0) * 0.16 * uKeyIntensity;
+        color = baseLin * (0.34 * uAmbientIntensity + 0.68 * d1 * uKeyIntensity * uLightTint + 0.32 * d2 * uAmbientIntensity)
+              + uLightTint * spec;
     }
 
     // Match main PCB filmic tone mapping
@@ -1728,27 +1737,44 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
     const int K = outerPts.size();
 
     // 1. Front face (+Z, CCW)
+    m_cachedOuterPts2D = outerPts;
+    m_cachedFaceTris2D.clear();
     m_frontStart = int(verts.size());
     if (useEarClipPoly) {
+        m_cachedFaceTris2D.reserve(customFaceTris.size());
         for (int i = 0; i + 2 < customFaceTris.size(); i += 3) {
-            verts.push_back(makeFrontVert(customFacePoly[customFaceTris[i]]));
-            verts.push_back(makeFrontVert(customFacePoly[customFaceTris[i + 1]]));
-            verts.push_back(makeFrontVert(customFacePoly[customFaceTris[i + 2]]));
+            const QVector2D& a = customFacePoly[customFaceTris[i]];
+            const QVector2D& b = customFacePoly[customFaceTris[i + 1]];
+            const QVector2D& c = customFacePoly[customFaceTris[i + 2]];
+            m_cachedFaceTris2D.append(a); m_cachedFaceTris2D.append(b); m_cachedFaceTris2D.append(c);
+            verts.push_back(makeFrontVert(a));
+            verts.push_back(makeFrontVert(b));
+            verts.push_back(makeFrontVert(c));
         }
     } else if (hasHole) {
+        m_cachedFaceTris2D.reserve(K * 6);
         for (int i = 0; i < K; ++i) {
             const int j = (i + 1) % K;
-            const Vertex3D in0  = makeFrontVert(innerPts[i]);
-            const Vertex3D out0 = makeFrontVert(outerPts[i]);
-            const Vertex3D out1 = makeFrontVert(outerPts[j]);
-            const Vertex3D in1  = makeFrontVert(innerPts[j]);
+            const QVector2D& i0 = innerPts[i];
+            const QVector2D& o0 = outerPts[i];
+            const QVector2D& o1 = outerPts[j];
+            const QVector2D& i1 = innerPts[j];
+            m_cachedFaceTris2D.append(i0); m_cachedFaceTris2D.append(o0); m_cachedFaceTris2D.append(o1);
+            m_cachedFaceTris2D.append(i0); m_cachedFaceTris2D.append(o1); m_cachedFaceTris2D.append(i1);
+            const Vertex3D in0  = makeFrontVert(i0);
+            const Vertex3D out0 = makeFrontVert(o0);
+            const Vertex3D out1 = makeFrontVert(o1);
+            const Vertex3D in1  = makeFrontVert(i1);
             verts.push_back(in0);  verts.push_back(out0); verts.push_back(out1);
             verts.push_back(in0);  verts.push_back(out1); verts.push_back(in1);
         }
     } else {
-        const Vertex3D center = makeFrontVert(QVector2D(0.0f, 0.0f));
+        m_cachedFaceTris2D.reserve(K * 3);
+        const QVector2D c0(0.0f, 0.0f);
+        const Vertex3D center = makeFrontVert(c0);
         for (int i = 0; i < K; ++i) {
             const int j = (i + 1) % K;
+            m_cachedFaceTris2D.append(c0); m_cachedFaceTris2D.append(outerPts[i]); m_cachedFaceTris2D.append(outerPts[j]);
             verts.push_back(center);
             verts.push_back(makeFrontVert(outerPts[i]));
             verts.push_back(makeFrontVert(outerPts[j]));
@@ -1863,27 +1889,73 @@ void Pcb3DPreviewWidget::buildBoardGeometry() {
     glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offsetof(Vertex3D, u)));
     m_vbo.release();
     m_vao.release();
+    m_ledGeometryDirty = true;
     m_geometryDirty = false;
+}
+
+void Pcb3DPreviewWidget::setBacklightAssembly(const BacklightAssemblyConfig& cfg,
+                                              const QVector<QPointF>& standoffPositionsNorm) {
+    bool changed = (m_assembly != cfg) || (m_standoffPositionsNorm.size() != standoffPositionsNorm.size());
+    if (!changed) {
+        for (int i = 0; i < standoffPositionsNorm.size(); ++i) {
+            if (std::hypot(m_standoffPositionsNorm[i].x() - standoffPositionsNorm[i].x(),
+                           m_standoffPositionsNorm[i].y() - standoffPositionsNorm[i].y()) > 1e-4) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) return;
+    m_assembly = cfg;
+    m_standoffPositionsNorm = standoffPositionsNorm;
+    m_ledGeometryDirty = true;
+    update();
 }
 
 void Pcb3DPreviewWidget::buildLedStripsGeometry() {
     if (!m_glInitialized || m_glFailed) return;
     m_ledGeometryDirty = false;
     m_ledVertexCount = 0;
-    if (m_ledStrips3D.isEmpty()) return;
+    const bool showStack = m_assembly.enabled && m_assembly.showDriverBoardIn3D;
+    if (m_ledStrips3D.isEmpty() && !showStack) return;
 
     const float W = m_halfW;
     const float H = m_halfH;
     const float T = m_halfT;
     const float shortHalf = qMin(W, H);
-    // 细圆柱灯条半径（约 0.8~0.9 mm 级别纤细灯丝实体，紧贴 1.6mm PCB 背面）
+
+    // 计算真实物理毫米 -> 3D 世界坐标比例（支持外置挂耳扩边映射）
+    const QSize refArt = m_artSize.isValid() && !m_artSize.isEmpty()
+        ? m_artSize
+        : (m_frontFace.texSize.isValid() && !m_frontFace.texSize.isEmpty() ? m_frontFace.texSize : QSize(1000, 1000));
+    const BoardShape::PixelGeometry pg = BoardShape::resolvePixelGeometry(m_boardShape, refArt, false);
+    const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(m_boardShape, refArt);
+    const float artFracX = (pg.width > 0) ? float(pg.artWidth) / float(pg.width) : 1.0f;
+    const float artFracY = (pg.height > 0) ? float(pg.artHeight) / float(pg.height) : 1.0f;
+    const float padLeftFrac = (pg.width > 0) ? float(pg.padLeft) / float(pg.width) : 0.0f;
+    const float padTopFrac  = (pg.height > 0) ? float(pg.padTop) / float(pg.height) : 0.0f;
+    const float worldPerMm = qBound(0.005f, (2.0f * W * artFracX) / float(qMax(5.0, physMm.width())), 0.08f);
+
+    auto artNormToXY = [&](double u, double v) -> QVector2D {
+        const float fu = padLeftFrac + float(qBound(0.0, u, 1.0)) * artFracX;
+        const float fv = padTopFrac + float(qBound(0.0, v, 1.0)) * artFracY;
+        return QVector2D(-W + fu * (2.0f * W), H - fv * (2.0f * H));
+    };
+
+    const float gapWorld = showStack ? qBound(0.032f, float(m_assembly.standoffHeightMm) * worldPerMm, 0.42f) : 0.0f;
+    const float driverT = 2.0f * T;
+    const float zArtBack = -T;
+    const float zDriverInner = zArtBack - gapWorld;
+    const float zDriverOuter = zDriverInner - driverT;
+
     const float tubeR = qBound(0.0115f, 0.0155f * shortHalf, 0.0185f);
     const float capR  = tubeR * 1.15f;
-    const float zBack = -T;
-    const float zCenter = zBack - tubeR * 0.96f;
+    const float zLedMount = showStack ? zDriverInner : zArtBack;
+    const float ledNormalSign = showStack ? +1.0f : -1.0f; // 装在后板内侧时朝 +Z 面向透光板
+    const float zCenter = zLedMount + ledNormalSign * (tubeR * 0.96f);
 
     std::vector<LedVertex3D> verts;
-    verts.reserve(size_t(m_ledStrips3D.size()) * 900);
+    verts.reserve(size_t(m_ledStrips3D.size()) * 900 + (showStack ? 8000 : 0));
 
     constexpr int kRadial = 18;
     constexpr int kDomeRings = 4;
@@ -1891,6 +1963,50 @@ void Pcb3DPreviewWidget::buildLedStripsGeometry() {
 
     auto pushVert = [&](const QVector3D& p, const QVector3D& n, const QVector3D& col, float part) {
         verts.push_back({p.x(), p.y(), p.z(), n.x(), n.y(), n.z(), col.x(), col.y(), col.z(), part});
+    };
+
+    auto appendQuad = [&](const QVector3D& q0, const QVector3D& q1, const QVector3D& q2, const QVector3D& q3,
+                          const QVector3D& col, float part) {
+        const QVector3D n = QVector3D::crossProduct(q1 - q0, q2 - q0).normalized();
+        pushVert(q0, n, col, part); pushVert(q1, n, col, part); pushVert(q2, n, col, part);
+        pushVert(q0, n, col, part); pushVert(q2, n, col, part); pushVert(q3, n, col, part);
+    };
+
+    auto appendBox = [&](float x0, float y0, float z0, float x1, float y1, float z1,
+                         const QVector3D& col, float part) {
+        if (x0 > x1) std::swap(x0, x1);
+        if (y0 > y1) std::swap(y0, y1);
+        if (z0 > z1) std::swap(z0, z1);
+        const QVector3D p000(x0, y0, z0), p100(x1, y0, z0), p110(x1, y1, z0), p010(x0, y1, z0);
+        const QVector3D p001(x0, y0, z1), p101(x1, y0, z1), p111(x1, y1, z1), p011(x0, y1, z1);
+        appendQuad(p001, p101, p111, p011, col, part); // +Z
+        appendQuad(p000, p010, p110, p100, col, part); // -Z
+        appendQuad(p000, p100, p101, p001, col, part); // -Y
+        appendQuad(p010, p011, p111, p110, col, part); // +Y
+        appendQuad(p000, p001, p011, p010, col, part); // -X
+        appendQuad(p100, p110, p111, p101, col, part); // +X
+    };
+
+    auto appendPrismZ = [&](float cx, float cy, float zBot, float zTop, float radius, int sides,
+                            const QVector3D& col, float part, bool capEnds = true) {
+        if (zBot > zTop) std::swap(zBot, zTop);
+        const QVector3D nTop(0.0f, 0.0f, 1.0f);
+        const QVector3D nBot(0.0f, 0.0f, -1.0f);
+        const QVector3D cTop(cx, cy, zTop);
+        const QVector3D cBot(cx, cy, zBot);
+        for (int i = 0; i < sides; ++i) {
+            const float a0 = (2.0f * kPi * float(i)) / float(sides);
+            const float a1 = (2.0f * kPi * float(i + 1)) / float(sides);
+            const QVector3D b0(cx + std::cos(a0) * radius, cy + std::sin(a0) * radius, zBot);
+            const QVector3D b1(cx + std::cos(a1) * radius, cy + std::sin(a1) * radius, zBot);
+            const QVector3D t0(b0.x(), b0.y(), zTop);
+            const QVector3D t1(b1.x(), b1.y(), zTop);
+            appendQuad(b0, b1, t1, t0, col, part);
+            if (capEnds) {
+                pushVert(cTop, nTop, col, part); pushVert(t0, nTop, col, part); pushVert(t1, nTop, col, part);
+                pushVert(cBot, nBot, col, part); pushVert(b1, nBot, col, part); pushVert(b0, nBot, col, part);
+            }
+        }
     };
 
     // 沿轴 A，径向基 (U, V) 其中 U x V = A；外法向逆时针绕序 (a00, a01, a11), (a00, a11, a10)
@@ -1947,9 +2063,10 @@ void Pcb3DPreviewWidget::buildLedStripsGeometry() {
         }
     };
 
-    // 微型贴板焊脚，将灯条两端与 PCB 背面（zBack）无缝贴合
+    // 微型贴板焊脚，将灯条两端与安装 PCB 面无缝贴合
     auto appendFootPad = [&](const QVector3D& center, const QVector3D& A, const QVector3D& V,
                              float halfLenA, float halfWidV, float zTop, float zBot, const QVector3D& col) {
+        if (zBot > zTop) std::swap(zBot, zTop);
         const QVector3D p000 = center - A * halfLenA - V * halfWidV;
         const QVector3D p100 = center + A * halfLenA - V * halfWidV;
         const QVector3D p110 = center + A * halfLenA + V * halfWidV;
@@ -1957,27 +2074,241 @@ void Pcb3DPreviewWidget::buildLedStripsGeometry() {
         auto atZ = [](const QVector3D& p, float z) { return QVector3D(p.x(), p.y(), z); };
         const QVector3D b0 = atZ(p000, zTop), b1 = atZ(p100, zTop), b2 = atZ(p110, zTop), b3 = atZ(p010, zTop);
         const QVector3D t0 = atZ(p000, zBot), t1 = atZ(p100, zBot), t2 = atZ(p110, zBot), t3 = atZ(p010, zBot);
-        auto quad = [&](const QVector3D& q0, const QVector3D& q1, const QVector3D& q2, const QVector3D& q3) {
-            const QVector3D n = QVector3D::crossProduct(q1 - q0, q2 - q0).normalized();
-            pushVert(q0, n, col, 1.0f); pushVert(q1, n, col, 1.0f); pushVert(q2, n, col, 1.0f);
-            pushVert(q0, n, col, 1.0f); pushVert(q2, n, col, 1.0f); pushVert(q3, n, col, 1.0f);
-        };
-        quad(t0, t3, t2, t1);
-        quad(b0, b1, t1, t0);
-        quad(b1, b2, t2, t1);
-        quad(b2, b3, t3, t2);
-        quad(b3, b0, t0, t3);
+        appendQuad(t0, t3, t2, t1, col, 1.0f);
+        appendQuad(b0, b1, b2, b3, col, 1.0f);
+        appendQuad(b0, b1, t1, t0, col, 1.0f);
+        appendQuad(b1, b2, t2, t1, col, 1.0f);
+        appendQuad(b2, b3, t3, t2, col, 1.0f);
+        appendQuad(b3, b0, t0, t3, col, 1.0f);
     };
 
-    const QVector3D capCol(0.85f, 0.85f, 0.88f);
-    for (const LedStrip3D& s : m_ledStrips3D) {
-        const float u0 = qBound(0.0f, float(s.startNorm.x()), 1.0f);
-        const float v0 = qBound(0.0f, float(s.startNorm.y()), 1.0f);
-        const float u1 = qBound(0.0f, float(s.endNorm.x()), 1.0f);
-        const float v1 = qBound(0.0f, float(s.endNorm.y()), 1.0f);
+    const QVector3D silverCol(0.80f, 0.82f, 0.86f);
+    const QVector3D brassCol(0.88f, 0.71f, 0.28f);
+    const QVector3D goldPadCol(0.92f, 0.78f, 0.34f);
+    const QVector3D icBlackCol(0.10f, 0.10f, 0.12f);
+    const QVector3D smdCeramicCol(0.92f, 0.92f, 0.94f);
+    const QVector3D fr4EdgeCol(0.55f, 0.56f, 0.38f);
 
-        QVector3D p0(-W + u0 * (2.0f * W), H - v0 * (2.0f * H), zCenter);
-        QVector3D p1(-W + u1 * (2.0f * W), H - v1 * (2.0f * H), zCenter);
+    // =========================================================================
+    // A. 双板叠装结构：背面驱动电路板 + 黄铜六角铜柱 + 背面关键器件占位
+    // =========================================================================
+    if (showStack) {
+        QVector3D driverMaskCol(0.92f, 0.93f, 0.94f); // 默认白色高反光阻焊
+        switch (m_assembly.driverMaskColor) {
+        case 0: driverMaskCol = QVector3D(0.08f, 0.24f, 0.54f); break; // 蓝
+        case 1: driverMaskCol = QVector3D(0.11f, 0.12f, 0.14f); break; // 黑
+        case 2: driverMaskCol = QVector3D(0.54f, 0.11f, 0.12f); break; // 红
+        case 3: driverMaskCol = QVector3D(0.08f, 0.40f, 0.20f); break; // 绿
+        case 5: driverMaskCol = QVector3D(0.76f, 0.62f, 0.14f); break; // 黄
+        case 6: driverMaskCol = QVector3D(0.32f, 0.14f, 0.46f); break; // 紫
+        case 4:
+        default: driverMaskCol = QVector3D(0.93f, 0.94f, 0.95f); break; // 白（推荐匀光反光）
+        }
+        // 内侧面（朝向透光板）额外偏白高反光以增强背光匀光视觉
+        const QVector3D driverInnerCol = driverMaskCol * 0.75f + QVector3D(0.25f, 0.25f, 0.25f);
+
+        // 1. 背面驱动板正/反面（复用主艺术板精确三角剖分，兼容圆角/圆形/DXF/SVG/透明PNG！）
+        const QVector3D nPlusZ(0.0f, 0.0f, 1.0f);
+        const QVector3D nMinusZ(0.0f, 0.0f, -1.0f);
+        for (int i = 0; i + 2 < m_cachedFaceTris2D.size(); i += 3) {
+            const QVector2D& a = m_cachedFaceTris2D[i];
+            const QVector2D& b = m_cachedFaceTris2D[i + 1];
+            const QVector2D& c = m_cachedFaceTris2D[i + 2];
+            pushVert(QVector3D(a.x(), a.y(), zDriverInner), nPlusZ, driverInnerCol, 2.0f);
+            pushVert(QVector3D(b.x(), b.y(), zDriverInner), nPlusZ, driverInnerCol, 2.0f);
+            pushVert(QVector3D(c.x(), c.y(), zDriverInner), nPlusZ, driverInnerCol, 2.0f);
+
+            pushVert(QVector3D(a.x(), a.y(), zDriverOuter), nMinusZ, driverMaskCol, 2.0f);
+            pushVert(QVector3D(c.x(), c.y(), zDriverOuter), nMinusZ, driverMaskCol, 2.0f);
+            pushVert(QVector3D(b.x(), b.y(), zDriverOuter), nMinusZ, driverMaskCol, 2.0f);
+        }
+        // 驱动板外圈 FR4 板边
+        const int ko = m_cachedOuterPts2D.size();
+        for (int i = 0; i < ko; ++i) {
+            const QVector2D& p0 = m_cachedOuterPts2D[i];
+            const QVector2D& p1 = m_cachedOuterPts2D[(i + 1) % ko];
+            appendQuad(QVector3D(p0.x(), p0.y(), zDriverInner),
+                       QVector3D(p0.x(), p0.y(), zDriverOuter),
+                       QVector3D(p1.x(), p1.y(), zDriverOuter),
+                       QVector3D(p1.x(), p1.y(), zDriverInner),
+                       fr4EdgeCol, 2.0f);
+        }
+
+        // 2. 四角/双点黄铜六角铜柱 + 背面紧固螺钉 + 前板背面铜垫环
+        const float standoffR = qMax(0.022f, float(0.5 * BacklightAssembly::standoffOuterDiameterMm(m_assembly.standoffSpec)) * worldPerMm);
+        const float screwHeadR = standoffR * 0.78f;
+        const float screwHeadH = qMax(0.012f, 1.2f * worldPerMm);
+        for (const QPointF& sn : m_standoffPositionsNorm) {
+            const QVector2D xy = artNormToXY(sn.x(), sn.y());
+            // 六角黄铜柱体
+            appendPrismZ(xy.x(), xy.y(), zDriverInner, zArtBack, standoffR, 6, brassCol, 1.0f, true);
+            // 后板背面沉头银色螺钉
+            appendPrismZ(xy.x(), xy.y(), zDriverOuter - screwHeadH, zDriverOuter, screwHeadR, 14, silverCol, 1.0f, true);
+            // 前板正面微小螺母/铜柱沉金孔环（微微贴面 0.002）
+            appendPrismZ(xy.x(), xy.y(), T, T + 0.004f, screwHeadR * 0.92f, 14, brassCol, 1.0f, true);
+        }
+
+        // 辅助函数：把「板边 + 沿边百分比 + 内缩距离」映射到 3D 驱动板背面位置与方向
+        auto edgePlacement = [&](int edge, int pct, float insetMm, float& outCx, float& outCy, bool& outHorizontal) {
+            const float t = float(qBound(15, pct, 85)) / 100.0f;
+            const float inset = insetMm * worldPerMm;
+            const QVector2D tl = artNormToXY(0.0, 0.0);
+            const QVector2D br = artNormToXY(1.0, 1.0);
+            const float xMin = tl.x(), xMax = br.x();
+            const float yMax = tl.y(), yMin = br.y();
+            switch (edge) {
+            case BacklightAssemblyConfig::EdgeTop:
+                outCx = xMin + (xMax - xMin) * t; outCy = yMax - inset; outHorizontal = true; break;
+            case BacklightAssemblyConfig::EdgeLeft:
+                outCx = xMin + inset; outCy = yMax - (yMax - yMin) * t; outHorizontal = false; break;
+            case BacklightAssemblyConfig::EdgeRight:
+                outCx = xMax - inset; outCy = yMax - (yMax - yMin) * t; outHorizontal = false; break;
+            case BacklightAssemblyConfig::EdgeBottom:
+            default:
+                outCx = xMin + (xMax - xMin) * t; outCy = yMin + inset; outHorizontal = true; break;
+            }
+        };
+
+        // 3. USB Type-C 6P 接口实体（位于驱动板外背面）
+        {
+            float ux = 0.0f, uy = 0.0f;
+            bool horiz = true;
+            edgePlacement(m_assembly.usbEdge, m_assembly.usbPosPct, 3.8f, ux, uy, horiz);
+            const float halfLong = 4.5f * worldPerMm;
+            const float halfDeep = 3.65f * worldPerMm;
+            const float bodyH = 3.1f * worldPerMm;
+            const float hx = horiz ? halfLong : halfDeep;
+            const float hy = horiz ? halfDeep : halfLong;
+            appendBox(ux - hx, uy - hy, zDriverOuter - bodyH, ux + hx, uy + hy, zDriverOuter, silverCol, 1.0f);
+            // Type-C 深色口舌细节
+            appendBox(ux - hx * 0.72f, uy - hy * 0.72f, zDriverOuter - bodyH * 0.78f,
+                      ux + hx * 0.72f, uy + hy * 0.72f, zDriverOuter - bodyH * 0.25f, icBlackCol, 2.0f);
+
+            // 若选锂电池充放电：在 Type-C 旁放置充电 IC（TP4056/TP4057）与电池座（PH2.0/MX1.25/焊盘）
+            if (m_assembly.powerMode == BacklightAssemblyConfig::BatteryLiPo) {
+                const float dirX = (ux > 0.0f) ? -1.0f : 1.0f;
+                const float dirY = (uy > 0.0f) ? -1.0f : 1.0f;
+                const float icX = ux + (horiz ? (dirX * 10.5f * worldPerMm) : (dirX * 7.5f * worldPerMm));
+                const float icY = uy + (horiz ? (dirY * 7.5f * worldPerMm) : (dirY * 10.5f * worldPerMm));
+                const bool smallIc = (m_assembly.chargerIc == BacklightAssemblyConfig::ChargerTP4057);
+                const float icW = (smallIc ? 1.5f : 2.5f) * worldPerMm;
+                const float icH = (smallIc ? 0.9f : 2.0f) * worldPerMm;
+                const float icZ = (smallIc ? 1.1f : 1.5f) * worldPerMm;
+                appendBox(icX - icW, icY - icH, zDriverOuter - icZ, icX + icW, icY + icH, zDriverOuter, icBlackCol, 2.0f);
+                appendBox(icX - icW * 1.18f, icY - icH * 0.8f, zDriverOuter - 0.35f * worldPerMm,
+                          icX + icW * 1.18f, icY + icH * 0.8f, zDriverOuter, silverCol, 1.0f);
+
+                const float batX = ux - (horiz ? (dirX * 11.5f * worldPerMm) : (-dirX * 8.5f * worldPerMm));
+                const float batY = uy + (horiz ? (dirY * 7.0f * worldPerMm) : (-dirY * 11.5f * worldPerMm));
+                if (m_assembly.batteryConnector == BacklightAssemblyConfig::ConnSolderPads) {
+                    appendBox(batX - 2.6f * worldPerMm, batY - 1.2f * worldPerMm, zDriverOuter - 0.15f * worldPerMm,
+                              batX - 0.4f * worldPerMm, batY + 1.2f * worldPerMm, zDriverOuter, goldPadCol, 1.0f);
+                    appendBox(batX + 0.4f * worldPerMm, batY - 1.2f * worldPerMm, zDriverOuter - 0.15f * worldPerMm,
+                              batX + 2.6f * worldPerMm, batY + 1.2f * worldPerMm, zDriverOuter, goldPadCol, 1.0f);
+                } else {
+                    const bool isMx = (m_assembly.batteryConnector == BacklightAssemblyConfig::ConnMX125);
+                    const float bw = (isMx ? 2.4f : 3.6f) * worldPerMm;
+                    const float bh = (isMx ? 2.1f : 3.0f) * worldPerMm;
+                    const float bz = (isMx ? 2.8f : 4.2f) * worldPerMm;
+                    appendBox(batX - bw, batY - bh, zDriverOuter - bz, batX + bw, batY + bh, zDriverOuter, smdCeramicCol, 2.0f);
+                }
+            }
+        }
+
+        // 4. 触发 / 调光交互器件占位（拨动开关 / 轻触按键 / 沉金电容触摸焊盘 + 调光 IC & MOS）
+        if (m_assembly.controlMode != BacklightAssemblyConfig::AlwaysOn) {
+            float cx = 0.0f, cy = 0.0f;
+            bool horiz = false;
+            const bool isTouch = (m_assembly.controlMode == BacklightAssemblyConfig::CapacitiveTouchSwitch
+                                  || m_assembly.controlMode == BacklightAssemblyConfig::CapacitiveTouchDimmer);
+            edgePlacement(m_assembly.controlEdge, m_assembly.controlPosPct, isTouch ? 8.5f : 3.0f, cx, cy, horiz);
+
+            if (isTouch) {
+                // 10×10mm 沉金电容触摸感应焊盘（贴在驱动板背面）
+                const float tp = 5.0f * worldPerMm;
+                appendBox(cx - tp, cy - tp, zDriverOuter - 0.18f * worldPerMm, cx + tp, cy + tp, zDriverOuter, goldPadCol, 1.0f);
+            } else if (m_assembly.controlMode == BacklightAssemblyConfig::SlideSwitch) {
+                const float hx = (horiz ? 3.4f : 1.5f) * worldPerMm;
+                const float hy = (horiz ? 1.5f : 3.4f) * worldPerMm;
+                appendBox(cx - hx, cy - hy, zDriverOuter - 1.6f * worldPerMm, cx + hx, cy + hy, zDriverOuter, silverCol, 1.0f);
+                appendBox(cx - hx * 0.4f, cy - hy * 0.55f, zDriverOuter - 2.6f * worldPerMm,
+                          cx + hx * 0.4f, cy + hy * 0.55f, zDriverOuter - 1.4f * worldPerMm, icBlackCol, 2.0f);
+            } else {
+                // 物理轻触按键
+                const float hx = 2.4f * worldPerMm;
+                const float hy = 2.0f * worldPerMm;
+                appendBox(cx - hx, cy - hy, zDriverOuter - 1.5f * worldPerMm, cx + hx, cy + hy, zDriverOuter, silverCol, 1.0f);
+                appendPrismZ(cx, cy, zDriverOuter - 2.4f * worldPerMm, zDriverOuter - 1.4f * worldPerMm, 1.1f * worldPerMm, 12, brassCol, 1.0f, true);
+            }
+
+            // 需要调光/触摸 IC 的模式：在附近放置调光 IC（SGL8022W / TTP223 / EC190708）+ AO3400A MOS
+            if (m_assembly.controlMode >= BacklightAssemblyConfig::TactileDimmer) {
+                const float inX = (cx > 0.0f) ? -1.0f : 1.0f;
+                const float inY = (cy > 0.0f) ? -1.0f : 1.0f;
+                const float dx = cx + (horiz ? 0.0f : inX * 8.5f * worldPerMm);
+                const float dy = cy + (horiz ? inY * 8.5f * worldPerMm : 0.0f);
+                const bool isSop8 = (m_assembly.dimmerIc == BacklightAssemblyConfig::IcSGL8022W);
+                const float iw = (isSop8 ? 2.5f : 1.5f) * worldPerMm;
+                const float ih = (isSop8 ? 2.0f : 0.9f) * worldPerMm;
+                appendBox(dx - iw, dy - ih, zDriverOuter - 1.4f * worldPerMm, dx + iw, dy + ih, zDriverOuter, icBlackCol, 2.0f);
+                // AO3400A SOT-23 MOSFET
+                const float mx = dx + inX * 4.5f * worldPerMm;
+                const float my = dy;
+                appendBox(mx - 1.4f * worldPerMm, my - 0.7f * worldPerMm, zDriverOuter - 1.0f * worldPerMm,
+                          mx + 1.4f * worldPerMm, my + 0.7f * worldPerMm, zDriverOuter, icBlackCol, 2.0f);
+            }
+        }
+    }
+
+    // =========================================================================
+    // B. LED 光源实体（多点贴片 SMD LED 或 固定规格灯丝/细灯棒）+ 背面限流电阻
+    // =========================================================================
+    const float resHalfL = (m_assembly.passivePackage == BacklightAssemblyConfig::Pkg1206 ? 1.6f
+                          : (m_assembly.passivePackage == BacklightAssemblyConfig::Pkg0603 ? 0.8f : 1.0f)) * worldPerMm;
+    const float resHalfW = resHalfL * 0.56f;
+    const float resH     = 0.55f * worldPerMm;
+
+    for (const LedStrip3D& s : m_ledStrips3D) {
+        const QVector3D ledCol(float(s.color.redF()), float(s.color.greenF()), float(s.color.blueF()));
+        const QVector2D xy0 = artNormToXY(s.startNorm.x(), s.startNorm.y());
+        const QVector2D xy1 = artNormToXY(s.endNorm.x(), s.endNorm.y());
+
+        if (s.isPoint) {
+            // 贴片点光源（0603 / 0805 / 2835）：贴于后板内面朝向透光板（未开叠装时贴于艺术板背面）
+            const auto pi = BacklightAssembly::smdPackageInfo(s.smdPackage);
+            const float halfL = qMax(0.016f, float(0.5 * pi.lengthMm) * worldPerMm);
+            const float halfW = qMax(0.011f, float(0.5 * pi.widthMm) * worldPerMm);
+            const float bodyH = qMax(0.010f, float(pi.heightMm) * worldPerMm);
+            const float z0 = zLedMount;
+            const float z1 = zLedMount + ledNormalSign * bodyH;
+            const float zDieEnd = z1 + ledNormalSign * (bodyH * 0.45f);
+
+            // 白色陶瓷本体 + 左右银色焊盘
+            appendBox(xy0.x() - halfL * 0.76f, xy0.y() - halfW, z0,
+                      xy0.x() + halfL * 0.76f, xy0.y() + halfW, z1, smdCeramicCol, 2.0f);
+            appendBox(xy0.x() - halfL, xy0.y() - halfW * 0.96f, z0,
+                      xy0.x() - halfL * 0.70f, xy0.y() + halfW * 0.96f, z1, silverCol, 1.0f);
+            appendBox(xy0.x() + halfL * 0.70f, xy0.y() - halfW * 0.96f, z0,
+                      xy0.x() + halfL, xy0.y() + halfW * 0.96f, z1, silverCol, 1.0f);
+            // 中央发光荧光胶/芯片
+            appendBox(xy0.x() - halfL * 0.50f, xy0.y() - halfW * 0.68f, z1,
+                      xy0.x() + halfL * 0.50f, xy0.y() + halfW * 0.68f, zDieEnd, ledCol, 0.0f);
+
+            // 双板模式下：在驱动板背面对应位置生成独立限流贴片电阻
+            if (showStack) {
+                appendBox(xy0.x() - resHalfL, xy0.y() - resHalfW, zDriverOuter - resH,
+                          xy0.x() + resHalfL, xy0.y() + resHalfW, zDriverOuter, icBlackCol, 2.0f);
+                appendBox(xy0.x() - resHalfL * 1.08f, xy0.y() - resHalfW, zDriverOuter - resH,
+                          xy0.x() - resHalfL * 0.68f, xy0.y() + resHalfW, zDriverOuter, silverCol, 1.0f);
+                appendBox(xy0.x() + resHalfL * 0.68f, xy0.y() - resHalfW, zDriverOuter - resH,
+                          xy0.x() + resHalfL * 1.08f, xy0.y() + resHalfW, zDriverOuter, silverCol, 1.0f);
+            }
+            continue;
+        }
+
+        // 线形灯丝 / 细圆柱灯棒
+        QVector3D p0(xy0.x(), xy0.y(), zCenter);
+        QVector3D p1(xy1.x(), xy1.y(), zCenter);
         QVector3D delta = p1 - p0;
         float len = delta.length();
         QVector3D A = (len > 1e-4f) ? (delta / len) : QVector3D(1.0f, 0.0f, 0.0f);
@@ -1990,23 +2321,36 @@ void Pcb3DPreviewWidget::buildLedStripsGeometry() {
 
         const QVector3D U(0.0f, 0.0f, -1.0f);
         const QVector3D V = QVector3D::crossProduct(A, U).normalized();
-        const QVector3D ledCol(float(s.color.redF()), float(s.color.greenF()), float(s.color.blueF()));
 
-        const float capLen = qMin(tubeR * 1.15f, len * 0.16f);
+        // 若为市售固定规格灯丝（26/38/53mm），按真实「发光段 / 全长」比例渲染两端金属电极引脚！
+        float capLen = qMin(tubeR * 1.15f, len * 0.16f);
+        if (s.filamentLengthMm > 0) {
+            const auto fi = BacklightAssembly::filamentSpecForLength(s.filamentLengthMm);
+            const float pinRatio = qBound(0.06f, 0.5f * float(fi.totalLengthMm - fi.luminousLengthMm) / float(fi.totalLengthMm), 0.25f);
+            capLen = len * pinRatio;
+        }
         const float bodyStart = capLen;
         const float bodyEnd   = len - capLen;
 
-        // 1. 发光细圆柱灯管主体
         appendCylinder(p0, A, U, V, bodyStart, bodyEnd, tubeR, ledCol, 0.0f);
+        appendCylinder(p0, A, U, V, 0.0f, capLen, capR * 0.72f, silverCol, 1.0f);
+        appendCylinder(p0, A, U, V, bodyEnd, len, capR * 0.72f, silverCol, 1.0f);
+        appendHemisphere(p0, A, U, V, -1.0f, capR * 0.72f, silverCol, 1.0f);
+        appendHemisphere(p1, A, U, V, +1.0f, capR * 0.72f, silverCol, 1.0f);
 
-        // 2. 两端金属电极套筒 + 圆润金属端帽 + 贴板焊脚
-        appendCylinder(p0, A, U, V, 0.0f, capLen, capR, capCol, 1.0f);
-        appendCylinder(p0, A, U, V, bodyEnd, len, capR, capCol, 1.0f);
-        appendHemisphere(p0, A, U, V, -1.0f, capR, capCol, 1.0f);
-        appendHemisphere(p1, A, U, V, +1.0f, capR, capCol, 1.0f);
+        appendFootPad(p0 + A * (capLen * 0.45f), A, V, capLen * 0.55f, capR * 0.80f, zLedMount, zCenter, silverCol);
+        appendFootPad(p1 - A * (capLen * 0.45f), A, V, capLen * 0.55f, capR * 0.80f, zLedMount, zCenter, silverCol);
 
-        appendFootPad(p0 + A * (capLen * 0.45f), A, V, capLen * 0.65f, capR * 0.85f, zBack + 0.001f, zCenter, capCol);
-        appendFootPad(p1 - A * (capLen * 0.45f), A, V, capLen * 0.65f, capR * 0.85f, zBack + 0.001f, zCenter, capCol);
+        // 双板模式下：在驱动板背面放一根对应限流电阻
+        if (showStack) {
+            const QVector2D mid = 0.5f * (xy0 + xy1);
+            appendBox(mid.x() - resHalfL, mid.y() - resHalfW, zDriverOuter - resH,
+                      mid.x() + resHalfL, mid.y() + resHalfW, zDriverOuter, icBlackCol, 2.0f);
+            appendBox(mid.x() - resHalfL * 1.08f, mid.y() - resHalfW, zDriverOuter - resH,
+                      mid.x() - resHalfL * 0.68f, mid.y() + resHalfW, zDriverOuter, silverCol, 1.0f);
+            appendBox(mid.x() + resHalfL * 0.68f, mid.y() - resHalfW, zDriverOuter - resH,
+                      mid.x() + resHalfL * 1.08f, mid.y() + resHalfW, zDriverOuter, silverCol, 1.0f);
+        }
     }
 
     m_ledVertexCount = int(verts.size());

@@ -61,6 +61,7 @@ SOURCES += \
         gaussian_blur.cpp \
         dp_simplify.cpp \
         ledlayoutengine.cpp \
+        backlightassembly.cpp \
         layergenerator.cpp \
         progressiverendercontroller.cpp \
         progressiverenderutils.cpp \
@@ -93,6 +94,7 @@ HEADERS += \
         dp_simplify.h \
         ledlayoutengine.h \
         ledstrip.h \
+        backlightassembly.h \
         progressiverendercontroller.h \
         progressiverenderutils.h \
         regionmodel.h \

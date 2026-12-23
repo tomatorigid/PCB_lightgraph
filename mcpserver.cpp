@@ -250,6 +250,37 @@ QJsonArray McpServer::tools()
     {
         result.append(tool(QStringLiteral("jlc_3d_status"), QStringLiteral("非阻塞查询嘉立创 EDA 一键导入与 3D 预览的实时加载进度与状态"), QJsonObject()));
     }
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("enabled"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：启用/关闭双板背光电路板与铜柱结构")));
+        p.insert(QStringLiteral("showDriverBoardIn3D"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：在 3D 预览中显示铜柱、驱动板与背面器件")));
+        p.insert(QStringLiteral("linkRadiusToStandoff"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：光学散射半径随铜柱高度物理联动")));
+        p.insert(QStringLiteral("standoffSpec"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：铜柱规格 0=M2, 1=M1.6")));
+        p.insert(QStringLiteral("standoffCount"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：铜柱数量 4 或 2")));
+        p.insert(QStringLiteral("standoffHeightMm"), schemaProperty(QStringLiteral("number"), QStringLiteral("可选：铜柱高度 2..10 mm")));
+        p.insert(QStringLiteral("driverMaskColor"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：背光驱动板阻焊色 0蓝 1黑 2红 3绿 4白 5黄 6紫")));
+        p.insert(QStringLiteral("lightSourceMode"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：光源类型 0=多点贴片LED, 1=市售固定灯丝(26/38/53mm), 2=自由灯棒")));
+        p.insert(QStringLiteral("smdPackage"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：贴片LED封装 0=0603, 1=0805, 2=2835")));
+        p.insert(QStringLiteral("allowFil26mm"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：允许 26mm 灯丝")));
+        p.insert(QStringLiteral("allowFil38mm"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：允许 38mm 灯丝")));
+        p.insert(QStringLiteral("allowFil53mm"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：允许 53mm 灯丝")));
+        p.insert(QStringLiteral("fixedCatalogColor"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：-1=自动分色, 0=暖白 1=白光 2=红 3=蓝 4=粉 5=绿")));
+        p.insert(QStringLiteral("powerMode"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：供电 0=USB 5V直供, 1=锂电池3.7V充放电")));
+        p.insert(QStringLiteral("chargerIc"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：充电IC 0=TP4056, 1=TP4057, 2=LGS4056H")));
+        p.insert(QStringLiteral("batteryConnector"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：电池座 0=PH2.0, 1=MX1.25, 2=仅焊盘")));
+        p.insert(QStringLiteral("includeBatteryProtection"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：板载锂电保护 DW01A+8205A")));
+        p.insert(QStringLiteral("controlMode"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：控制 0=常亮 1=拨动开关 2=物理按键调光 3=电容触摸开关 4=电容触摸无级调光")));
+        p.insert(QStringLiteral("dimmerIc"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：调光/触摸IC 0=SGL8022W, 1=TTP223, 2=EC190708")));
+        p.insert(QStringLiteral("passivePackage"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：阻容封装 0=0603, 1=0805, 2=1206")));
+        p.insert(QStringLiteral("usbEdge"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：USB板边 0底 1右 2左 3顶")));
+        p.insert(QStringLiteral("usbPosPct"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：USB沿边位置 15..85")));
+        p.insert(QStringLiteral("controlEdge"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：开关/触摸板边 0底 1右 2左 3顶")));
+        p.insert(QStringLiteral("controlPosPct"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：开关/触摸沿边位置 15..85")));
+        p.insert(QStringLiteral("panelizeMode"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：拼版方式 0=独立双工程 1=邮票孔 2=V-Cut")));
+        p.insert(QStringLiteral("ledCount"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：目标布灯数量（贴片 1..24，灯丝 1..10）")));
+        p.insert(QStringLiteral("autoLayout"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：配置完成后立即按当前硬件规格执行自动布灯并更新 3D 双板预览")));
+        result.append(tool(QStringLiteral("backlight_config"), QStringLiteral("配置双板背光电路板、铜柱结构、关键器件选型并可选触发自动布灯"), p, QJsonArray{}));
+    }
     result.append(tool(QStringLiteral("app_state"), QStringLiteral("读取应用状态"), QJsonObject()));
     return result;
 }
