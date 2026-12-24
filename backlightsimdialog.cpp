@@ -1,31 +1,32 @@
 #include "backlightsimdialog.h"
 #include "applang.h"
+#include "jlcedacli.h"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QUrl>
 #include <QVBoxLayout>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-#include <QSvgRenderer>
-#endif
 
 #include <cmath>
 
@@ -57,7 +58,6 @@ protected:
         const QRectF plot(full.left() + 62, full.top() + 48, full.width() - 124, full.height() - 80);
         if (plot.width() < 60 || plot.height() < 50) return;
 
-        // 标题与图例（顶部独立一行，避免与坐标轴单位重叠）
         QFont titleF = font();
         titleF.setPointSizeF(9.5);
         titleF.setBold(true);
@@ -108,7 +108,6 @@ protected:
             return plot.bottom() - qBound(0.0, br / bMax, 1.0) * plot.height();
         };
 
-        // 水平网格 + 左右坐标刻度
         QFont axF = font();
         axF.setPointSizeF(8.0);
         p.setFont(axF);
@@ -127,7 +126,6 @@ protected:
                        QStringLiteral("%1%").arg(int(std::round(bMax * frac))));
         }
 
-        // X 轴网格 + 刻度
         for (int g = 0; g <= 5; ++g) {
             const double frac = double(g) / 5.0;
             const double v = vMin + (vMax - vMin) * frac;
@@ -139,13 +137,11 @@ protected:
                        QStringLiteral("%1V").arg(v, 0, 'f', 2));
         }
 
-        // 坐标轴标签（置于刻度栏上方，不与顶部标题行冲突）
         p.setPen(QColor(0x9E, 0xCB, 0xFF));
         p.drawText(QRectF(full.left() + 4, plot.top() - 18, 54, 15), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("mA"));
         p.setPen(QColor(0xB8, 0xE6, 0xB2));
         p.drawText(QRectF(plot.right() + 6, plot.top() - 18, 54, 15), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Rel %"));
 
-        // 标称工作电压竖线
         if (m_nominalV >= vMin && m_nominalV <= vMax) {
             const double nx = xForV(m_nominalV);
             p.setPen(QPen(QColor(0x9A, 0x9A, 0x9A, 180), 1.2, Qt::DashLine));
@@ -155,11 +151,7 @@ protected:
                        QStringLiteral("Nom %1V").arg(m_nominalV, 0, 'f', 1));
         }
 
-        // 电流面积填充 + 曲线
-        QPainterPath iPath;
-        QPainterPath iFill;
-        QPainterPath bMaxPath;
-        QPainterPath bMinPath;
+        QPainterPath iPath, iFill, bMaxPath, bMinPath;
         for (int i = 0; i < m_pts.size(); ++i) {
             const QPointF pi(xForV(m_pts[i].vSupply), yForI(m_pts[i].totalCurrentMa));
             const QPointF pbx(xForV(m_pts[i].vSupply), yForB(m_pts[i].maxLedRelBrightnessPct));
@@ -222,6 +214,28 @@ QFrame* makeKpiCard(const QString& title, QLabel*& outValLabel, QWidget* parent)
     return card;
 }
 
+QJsonObject buildEdaDriverPayload(
+    const BacklightCircuit::CircuitDesign& design,
+    const BoardShapeConfig& boardShape,
+    const QString& projectName)
+{
+    QJsonObject payload = design.toJson();
+    payload.insert(QStringLiteral("projectName"), projectName);
+    const int refPx = 400;
+    const double aspect = design.boardPhysicalMm.width() / qMax(1.0, design.boardPhysicalMm.height());
+    const QSize refSz(aspect >= 1.0 ? refPx : qMax(64, int(std::round(refPx * aspect))),
+                      aspect >= 1.0 ? qMax(64, int(std::round(refPx / aspect))) : refPx);
+    const QPolygonF poly = BoardShape::buildUnifiedOutlinePolygon(boardShape, refSz, false);
+    QJsonArray olArr;
+    for (const QPointF& pt : poly) {
+        const double xMm = pt.x() / double(qMax(1, refSz.width())) * design.boardPhysicalMm.width();
+        const double yMm = pt.y() / double(qMax(1, refSz.height())) * design.boardPhysicalMm.height();
+        olArr.append(QJsonArray{std::round(xMm * 100.0) / 100.0, std::round(yMm * 100.0) / 100.0});
+    }
+    payload.insert(QStringLiteral("outlinePointsMm"), olArr);
+    return payload;
+}
+
 } // namespace
 
 BacklightSimDialog::BacklightSimDialog(
@@ -241,13 +255,20 @@ BacklightSimDialog::BacklightSimDialog(
     , m_defaultProjectName(defaultProjectName.trimmed().isEmpty() ? QStringLiteral("Backlight_Driver") : defaultProjectName.trimmed())
 {
     setObjectName(QStringLiteral("backlightSimDialog"));
-    setWindowTitle(AppLang::tr("背光驱动电路仿真、光学热力图与 BOM/原理图导出",
-                               "Backlight Driver Simulation, Optical Heatmap & BOM/Schematic Export"));
-    resize(1040, 740);
-    setMinimumSize(860, 620);
+    setWindowTitle(AppLang::tr("嘉立创 EDA 背光驱动电路生成与 2D PCB 热/电仿真",
+                               "JLCEDA Driver PCB Generator & 2D PCB Thermal / Circuit Simulation"));
+    resize(1080, 750);
+    setMinimumSize(920, 620);
 
     buildUi();
     rerunSimulation();
+}
+
+BacklightSimDialog::~BacklightSimDialog() {
+    // 窗口关闭时释放本弹窗创建的 CLI 会话句柄，但保留用户可见的嘉立创 EDA 窗口
+    if (m_ownsEdaSession && !m_edaSessionId.isEmpty() && !m_jlcExePath.isEmpty()) {
+        JlcEdaCli::releaseSessionAsync(m_jlcExePath, m_edaSessionId, false);
+    }
 }
 
 void BacklightSimDialog::buildUi() {
@@ -255,14 +276,44 @@ void BacklightSimDialog::buildUi() {
     root->setContentsMargins(12, 10, 12, 12);
     root->setSpacing(10);
 
-    // 顶部交互控制条（原生 Fluent 中性深灰卡片，限定 #id 选择器避免覆盖子控件 FluentUI3Style）
+    // 顶部两步式工作流栏（严格保持原生 Fluent 中性深灰风格）
     auto* topBar = new QFrame(this);
     topBar->setObjectName(QStringLiteral("simTopControlBar"));
     topBar->setStyleSheet(QStringLiteral(
         "QFrame#simTopControlBar { background-color: #232323; border: 1px solid #3D3D3D; border-radius: 8px; }"));
-    auto* topLay = new QHBoxLayout(topBar);
-    topLay->setContentsMargins(12, 8, 12, 8);
-    topLay->setSpacing(12);
+    auto* topV = new QVBoxLayout(topBar);
+    topV->setContentsMargins(12, 8, 12, 8);
+    topV->setSpacing(8);
+
+    // 第一行：嘉立创 EDA 两步核心流程按钮
+    auto* row1 = new QHBoxLayout;
+    row1->setSpacing(8);
+
+    m_btnBuildInEda = new QPushButton(
+        AppLang::tr("① 在嘉立创 EDA 中生成并打开原理图与 PCB", "1. Build & Open Schematic + PCB in JLCEDA Pro"),
+        topBar);
+    m_btnBuildInEda->setObjectName(QStringLiteral("btnOpenDriverInEda"));
+    m_btnBuildInEda->setProperty("accent", true);
+
+    m_btnSyncFromEda = new QPushButton(
+        AppLang::tr("② 同步嘉立创当前 PCB 并重新仿真", "2. Sync Live PCB from JLCEDA & Re-Simulate"),
+        topBar);
+    m_btnSyncFromEda->setObjectName(QStringLiteral("btnSyncDriverFromEda"));
+
+    m_btnExport = new QPushButton(
+        AppLang::tr("导出 BOM / CPL / SPICE / 热力图...", "Export BOM / CPL / SPICE / Maps..."),
+        topBar);
+    m_btnExport->setObjectName(QStringLiteral("btnExportStage2"));
+
+    row1->addWidget(m_btnBuildInEda);
+    row1->addWidget(m_btnSyncFromEda);
+    row1->addStretch();
+    row1->addWidget(m_btnExport);
+    topV->addLayout(row1);
+
+    // 第二行：实时工况调节参数
+    auto* row2 = new QHBoxLayout;
+    row2->setSpacing(12);
 
     auto* pwmLbl = new QLabel(AppLang::tr("PWM 调光占空比:", "PWM Duty:"), topBar);
     pwmLbl->setStyleSheet(QStringLiteral("QLabel { color: #DCDCDC; background: transparent; }"));
@@ -270,9 +321,9 @@ void BacklightSimDialog::buildUi() {
     m_pwmSlider->setObjectName(QStringLiteral("simPwmDutySlider"));
     m_pwmSlider->setRange(5, 100);
     m_pwmSlider->setValue(100);
-    m_pwmSlider->setFixedWidth(150);
+    m_pwmSlider->setFixedWidth(140);
     m_pwmValLabel = new QLabel(QStringLiteral("100%"), topBar);
-    m_pwmValLabel->setFixedWidth(42);
+    m_pwmValLabel->setFixedWidth(40);
     m_pwmValLabel->setStyleSheet(QStringLiteral("QLabel { color: #60CDFF; font-weight: bold; background: transparent; }"));
 
     auto* batLbl = new QLabel(AppLang::tr("电池容量 (mAh):", "Battery (mAh):"), topBar);
@@ -282,24 +333,43 @@ void BacklightSimDialog::buildUi() {
     m_batCapSpin->setRange(100, 10000);
     m_batCapSpin->setSingleStep(100);
     m_batCapSpin->setValue(1000);
-    m_batCapSpin->setFixedWidth(88);
+    m_batCapSpin->setFixedWidth(104);
 
-    m_btnExport = new QPushButton(
-        AppLang::tr("一键导出全套资料 (BOM / CPL / SPICE / SVG / .esch2)...",
-                    "Export Full Package (BOM / CPL / SPICE / SVG / .esch2)..."),
-        topBar);
-    m_btnExport->setObjectName(QStringLiteral("btnExportStage2"));
-    m_btnExport->setProperty("accent", true);
+    m_chkChargingHeat = new QCheckBox(AppLang::tr("含充电芯片发热（边充边亮最坏态）", "Include Charger IC Heat (Worst Case)"), topBar);
+    m_chkChargingHeat->setObjectName(QStringLiteral("simChargingHeatCheck"));
+    const bool isBat = (m_design.config.powerMode == BacklightAssemblyConfig::BatteryLiPo);
+    m_chkChargingHeat->setChecked(isBat);
+    m_chkChargingHeat->setVisible(isBat);
 
-    topLay->addWidget(pwmLbl);
-    topLay->addWidget(m_pwmSlider);
-    topLay->addWidget(m_pwmValLabel);
-    topLay->addSpacing(8);
-    topLay->addWidget(batLbl);
-    topLay->addWidget(m_batCapSpin);
-    topLay->addStretch();
-    topLay->addWidget(m_btnExport);
+    row2->addWidget(pwmLbl);
+    row2->addWidget(m_pwmSlider);
+    row2->addWidget(m_pwmValLabel);
+    row2->addSpacing(6);
+    row2->addWidget(batLbl);
+    row2->addWidget(m_batCapSpin);
+    row2->addSpacing(6);
+    row2->addWidget(m_chkChargingHeat);
+    row2->addStretch();
+    topV->addLayout(row2);
     root->addWidget(topBar);
+
+    // 嘉立创 EDA 实时进度/同步状态条
+    m_edaStatusBox = new QFrame(this);
+    m_edaStatusBox->setObjectName(QStringLiteral("simEdaProgressBox"));
+    m_edaStatusBox->setStyleSheet(QStringLiteral(
+        "QFrame#simEdaProgressBox { background-color: #232323; border: 1px solid #3D3D3D; border-radius: 6px; }"));
+    auto* epLay = new QHBoxLayout(m_edaStatusBox);
+    epLay->setContentsMargins(10, 6, 10, 6);
+    epLay->setSpacing(10);
+    m_edaStatusLabel = new QLabel(m_edaStatusBox);
+    m_edaStatusLabel->setStyleSheet(QStringLiteral("QLabel { color: #DCDCDC; font-size: 12px; background: transparent; }"));
+    m_edaProgressBar = new QProgressBar(m_edaStatusBox);
+    m_edaProgressBar->setRange(0, 100);
+    m_edaProgressBar->setFixedWidth(210);
+    epLay->addWidget(m_edaStatusLabel, 1);
+    epLay->addWidget(m_edaProgressBar);
+    m_edaStatusBox->hide();
+    root->addWidget(m_edaStatusBox);
 
     connect(m_pwmSlider, &QSlider::valueChanged, this, [this](int v) {
         m_pwmValLabel->setText(QStringLiteral("%1%").arg(v));
@@ -308,38 +378,190 @@ void BacklightSimDialog::buildUi() {
     connect(m_batCapSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
         rerunSimulation();
     });
+    connect(m_chkChargingHeat, &QCheckBox::toggled, this, [this](bool) {
+        rerunSimulation();
+    });
+    connect(m_btnBuildInEda, &QPushButton::clicked, this, &BacklightSimDialog::onBuildInJlcEdaClicked);
+    connect(m_btnSyncFromEda, &QPushButton::clicked, this, &BacklightSimDialog::onSyncFromJlcEdaClicked);
     connect(m_btnExport, &QPushButton::clicked, this, &BacklightSimDialog::onExportClicked);
 
-    // 主 Tab 区域
+    // 主 Tab 区域（3 个纯粹聚焦的标签页，移除本软件内的假原理图预览）
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName(QStringLiteral("tabBacklightSim"));
     root->addWidget(m_tabs, 1);
 
-    // ================= Tab 1: 电路与热仿真 =================
-    auto* tab1 = new QWidget(m_tabs);
-    auto* t1Lay = new QVBoxLayout(tab1);
+    // ================= Tab 1: 2D PCB 空间热仿真 =================
+    auto* tabTh = new QWidget(m_tabs);
+    auto* tThRoot = new QVBoxLayout(tabTh);
+    tThRoot->setContentsMargins(10, 10, 10, 10);
+    tThRoot->setSpacing(8);
+
+    m_thermalStack = new QStackedWidget(tabTh);
+
+    // Page 0：引导先在嘉立创 EDA 中放好真实原理图与带元件的 PCB
+    auto* gatePage = new QWidget(m_thermalStack);
+    auto* gateLay = new QVBoxLayout(gatePage);
+    gateLay->setContentsMargins(20, 20, 20, 20);
+    gateLay->addStretch(1);
+
+    auto* gateCard = new QFrame(gatePage);
+    gateCard->setObjectName(QStringLiteral("thermalGateCard"));
+    gateCard->setMinimumWidth(780);
+    gateCard->setMaximumWidth(860);
+    gateCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    gateCard->setStyleSheet(QStringLiteral(
+        "QFrame#thermalGateCard { background-color: #232323; border: 1px solid #3D3D3D; border-radius: 10px; }"));
+    auto* gcLay = new QVBoxLayout(gateCard);
+    gcLay->setContentsMargins(28, 24, 28, 24);
+    gcLay->setSpacing(14);
+
+    auto* gcTitle = new QLabel(
+        AppLang::tr("请先在嘉立创 EDA 中生成并放好带元件的 PCB", "Place Real Circuit & PCB in JLCEDA Pro First"),
+        gateCard);
+    gcTitle->setStyleSheet(QStringLiteral("QLabel { color: #F3F3F3; font-size: 16px; font-weight: bold; background: transparent; }"));
+
+    auto makeStepLine = [&](const QString& text, const QString& color) {
+        auto* lb = new QLabel(text, gateCard);
+        lb->setWordWrap(true);
+        lb->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        lb->setFixedWidth(724);
+        lb->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 13px; background: transparent; }").arg(color));
+        lb->setMinimumHeight(lb->heightForWidth(724) + 6);
+        return lb;
+    };
+    auto* gcIntro = makeStepLine(
+        AppLang::tr("原理图与真实封装布局直接在嘉立创 EDA 专业版中查看与编辑，2D PCB 热仿真基于真实摆好器件的 PCB 进行：",
+                    "Schematics and real PCB footprints live inside JLCEDA Pro, and 2D PCB thermal simulation runs on the actual placed PCB:"),
+        QStringLiteral("#B8B8B8"));
+    auto* gcStep1 = makeStepLine(
+        AppLang::tr("① 点击下方按钮，自动调用嘉立创 EDA 创建工程、放置立创官方真实原理图符号并连线、导入 PCB 封装并按物理坐标摆好器件与铜柱孔；",
+                    "1. Click below to build the real LCSC schematic, import footprints to PCB, and place all components, outline & standoff holes in JLCEDA Pro;"),
+        QStringLiteral("#E0E0E0"));
+    auto* gcStep2 = makeStepLine(
+        AppLang::tr("② 完成后会自动回读嘉立创 PCB 的真实器件坐标，并立即解锁 2D PCB 温度场热仿真；",
+                    "2. Once built, live PCB component coordinates are read back from JLCEDA Pro to unlock the 2D PCB thermal simulation;"),
+        QStringLiteral("#E0E0E0"));
+    auto* gcStep3 = makeStepLine(
+        AppLang::tr("③ 后续在嘉立创 EDA 里拖动任何芯片或电阻位置后，点击顶部「② 同步嘉立创当前 PCB 并重新仿真」即可刷新热场！",
+                    "3. Anytime you move a component in JLCEDA Pro, click Step 2 above to re-sync coordinates and refresh the thermal map!"),
+        QStringLiteral("#E0E0E0"));
+
+    auto* gcBtnRow = new QHBoxLayout;
+    gcBtnRow->setSpacing(10);
+    auto* btnGateBuild = new QPushButton(
+        AppLang::tr("① 在嘉立创 EDA 中生成原理图与 PCB", "1. Build Schematic & PCB in JLCEDA"),
+        gateCard);
+    btnGateBuild->setProperty("accent", true);
+    connect(btnGateBuild, &QPushButton::clicked, this, &BacklightSimDialog::onBuildInJlcEdaClicked);
+
+    auto* btnGateSync = new QPushButton(
+        AppLang::tr("② 从已打开的嘉立创 PCB 同步", "2. Sync Open JLCEDA PCB"),
+        gateCard);
+    connect(btnGateSync, &QPushButton::clicked, this, &BacklightSimDialog::onSyncFromJlcEdaClicked);
+
+    auto* btnOffline = new QPushButton(
+        AppLang::tr("离线预估预览（无 EDA 时）", "Offline Estimate"),
+        gateCard);
+    btnOffline->setObjectName(QStringLiteral("btnThermalOfflinePreview"));
+    connect(btnOffline, &QPushButton::clicked, this, [this]() {
+        m_allowOfflineEstimate = true;
+        rerunSimulation();
+    });
+
+    gcBtnRow->addWidget(btnGateBuild);
+    gcBtnRow->addWidget(btnGateSync);
+    gcBtnRow->addStretch();
+    gcBtnRow->addWidget(btnOffline);
+
+    gcLay->addWidget(gcTitle);
+    gcLay->addWidget(gcIntro);
+    gcLay->addWidget(gcStep1);
+    gcLay->addWidget(gcStep2);
+    gcLay->addWidget(gcStep3);
+    gcLay->addSpacing(8);
+    gcLay->addLayout(gcBtnRow);
+    gateLay->addWidget(gateCard, 0, Qt::AlignHCenter);
+    gateLay->addStretch(1);
+    m_thermalStack->addWidget(gatePage);
+
+    // Page 1：2D PCB 真实温度场热力图界面
+    auto* mapPage = new QWidget(m_thermalStack);
+    auto* mapPageLay = new QVBoxLayout(mapPage);
+    mapPageLay->setContentsMargins(0, 0, 0, 0);
+    mapPageLay->setSpacing(8);
+
+    m_thermalSourceBadge = new QLabel(mapPage);
+    m_thermalSourceBadge->setStyleSheet(QStringLiteral(
+        "QLabel { color: #F0C36D; background-color: #2B2418; border: 1px solid #6B5227; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"));
+    mapPageLay->addWidget(m_thermalSourceBadge);
+
+    auto* tThLay = new QHBoxLayout;
+    tThLay->setSpacing(12);
+
+    auto* leftTh = new QVBoxLayout;
+    leftTh->setSpacing(8);
+    m_thermalMapLabel = new QLabel(mapPage);
+    m_thermalMapLabel->setAlignment(Qt::AlignCenter);
+    m_thermalMapLabel->setMinimumSize(480, 390);
+    m_thermalMapLabel->setStyleSheet(QStringLiteral(
+        "QLabel { background-color: #1E1E1E; border: 1px solid #3D3D3D; border-radius: 8px; color: #A0A0A0; }"));
+    leftTh->addWidget(m_thermalMapLabel, 1);
+
+    m_thermalLegendBar = new QLabel(mapPage);
+    m_thermalLegendBar->setAlignment(Qt::AlignCenter);
+    m_thermalLegendBar->setFixedHeight(26);
+    m_thermalLegendBar->setStyleSheet(QStringLiteral(
+        "QLabel { color: #FFFFFF; font-size: 11px; font-weight: bold; border-radius: 6px; border: 1px solid #3D3D3D; "
+        "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #161038, stop:0.25 #52188a, stop:0.50 #b22276, stop:0.75 #ee6624, stop:1 #d9a014); }"));
+    leftTh->addWidget(m_thermalLegendBar);
+    tThLay->addLayout(leftTh, 3);
+
+    auto* rightTh = new QVBoxLayout;
+    rightTh->setSpacing(10);
+    rightTh->addWidget(makeKpiCard(AppLang::tr("PCB 最高热点温度 (T_max)", "Peak PCB Temp (T_max)"), m_thMaxVal, mapPage));
+    rightTh->addWidget(makeKpiCard(AppLang::tr("最热器件与耗散功率", "Hottest Component"), m_thHotspotVal, mapPage));
+    rightTh->addWidget(makeKpiCard(AppLang::tr("整板平均温度 (T_avg)", "Average PCB Temp"), m_thAvgVal, mapPage));
+    rightTh->addWidget(makeKpiCard(AppLang::tr("环境基准与散热边界", "Ambient & Boundary"), m_thAmbientVal, mapPage));
+
+    m_thAdviceLabel = new QLabel(mapPage);
+    m_thAdviceLabel->setWordWrap(true);
+    m_thAdviceLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_thAdviceLabel->setStyleSheet(QStringLiteral(
+        "QLabel { color: #DCDCDC; background-color: #232323; border: 1px solid #3D3D3D; border-radius: 8px; padding: 10px 12px; font-size: 12px; }"));
+    rightTh->addWidget(m_thAdviceLabel, 1);
+    tThLay->addLayout(rightTh, 2);
+
+    mapPageLay->addLayout(tThLay, 1);
+    m_thermalStack->addWidget(mapPage);
+    tThRoot->addWidget(m_thermalStack, 1);
+
+    m_tabs->addTab(tabTh, AppLang::tr("1. 2D PCB 空间热仿真", "1. 2D PCB Thermal Sim"));
+
+    // ================= Tab 2: 电路曲线与支路核算 =================
+    auto* tabCkt = new QWidget(m_tabs);
+    auto* t1Lay = new QVBoxLayout(tabCkt);
     t1Lay->setContentsMargins(10, 10, 10, 10);
     t1Lay->setSpacing(10);
 
     auto* kpiRow = new QHBoxLayout;
     kpiRow->setSpacing(10);
-    kpiRow->addWidget(makeKpiCard(AppLang::tr("标称供电与总电流", "Nominal Supply & Current"), m_kpiPowerVal, tab1));
-    kpiRow->addWidget(makeKpiCard(AppLang::tr("整板功耗与估算温升", "Total Power & Temp Rise"), m_kpiThermalVal, tab1));
-    kpiRow->addWidget(makeKpiCard(AppLang::tr("续航估算 (满亮 / 50%)", "Est. Runtime (100% / 50%)"), m_kpiRuntimeVal, tab1));
-    kpiRow->addWidget(makeKpiCard(AppLang::tr("器件与网络统计", "Components & Nets"), m_kpiBomVal, tab1));
+    kpiRow->addWidget(makeKpiCard(AppLang::tr("标称供电与总电流", "Nominal Supply & Current"), m_kpiPowerVal, tabCkt));
+    kpiRow->addWidget(makeKpiCard(AppLang::tr("整板功耗与 PCB 最高热点", "Power & Peak PCB Temp"), m_kpiThermalVal, tabCkt));
+    kpiRow->addWidget(makeKpiCard(AppLang::tr("续航估算 (满亮 / 50%)", "Est. Runtime (100% / 50%)"), m_kpiRuntimeVal, tabCkt));
+    kpiRow->addWidget(makeKpiCard(AppLang::tr("器件与网络统计", "Components & Nets"), m_kpiBomVal, tabCkt));
     t1Lay->addLayout(kpiRow);
 
-    m_warnBanner = new QLabel(tab1);
+    m_warnBanner = new QLabel(tabCkt);
     m_warnBanner->setWordWrap(true);
     m_warnBanner->setStyleSheet(QStringLiteral(
         "QLabel { color: #F0C36D; background-color: #2B2418; border: 1px solid #6B5227; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"));
     m_warnBanner->hide();
     t1Lay->addWidget(m_warnBanner);
 
-    m_sweepChart = new VoltageSweepChartWidget(tab1);
+    m_sweepChart = new VoltageSweepChartWidget(tabCkt);
     t1Lay->addWidget(m_sweepChart);
 
-    m_branchTable = new QTableWidget(tab1);
+    m_branchTable = new QTableWidget(tabCkt);
     m_branchTable->setColumnCount(8);
     m_branchTable->setHorizontalHeaderLabels({
         AppLang::tr("光源位号", "LED Ref"),
@@ -358,93 +580,55 @@ void BacklightSimDialog::buildUi() {
     m_branchTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     t1Lay->addWidget(m_branchTable, 1);
 
-    m_tabs->addTab(tab1, AppLang::tr("1. 电路与热仿真", "1. Circuit & Thermal Sim"));
+    m_tabs->addTab(tabCkt, AppLang::tr("2. 电路曲线与支路核算", "2. Circuit & Branches"));
 
-    // ================= Tab 2: 光学均匀度热力图 =================
-    auto* tab2 = new QWidget(m_tabs);
-    auto* t2Lay = new QHBoxLayout(tab2);
-    t2Lay->setContentsMargins(10, 10, 10, 10);
-    t2Lay->setSpacing(12);
-
-    auto* leftHeat = new QVBoxLayout;
-    leftHeat->setSpacing(8);
-    m_heatmapLabel = new QLabel(tab2);
-    m_heatmapLabel->setAlignment(Qt::AlignCenter);
-    m_heatmapLabel->setMinimumSize(460, 420);
-    m_heatmapLabel->setStyleSheet(QStringLiteral(
-        "QLabel { background-color: #1E1E1E; border: 1px solid #3D3D3D; border-radius: 8px; color: #A0A0A0; }"));
-    leftHeat->addWidget(m_heatmapLabel, 1);
-
-    auto* legendBar = new QLabel(tab2);
-    legendBar->setAlignment(Qt::AlignCenter);
-    legendBar->setFixedHeight(26);
-    legendBar->setStyleSheet(QStringLiteral(
-        "QLabel { color: #FFFFFF; font-size: 11px; font-weight: bold; border-radius: 6px; border: 1px solid #3D3D3D; "
-        "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1a237e, stop:0.28 #0284c7, stop:0.55 #15803d, stop:0.78 #b45309, stop:1 #b91c1c); }"));
-    legendBar->setText(AppLang::tr("照度热力图：暗区 (0%) ◀━━━━━━━━ 朗伯体物理透光照度 ━━━━━━━━▶ 峰值亮斑 (100%)   |   ○ LED / — 灯丝",
-                                   "Irradiance: Dark (0%) ◀━━━━━━━━ Lambertian Transmitted Flux ━━━━━━━━▶ Peak (100%)   |   ○ LED / — Filament"));
-    leftHeat->addWidget(legendBar);
-    t2Lay->addLayout(leftHeat, 3);
-
-    auto* rightOpt = new QVBoxLayout;
-    rightOpt->setSpacing(10);
-    rightOpt->addWidget(makeKpiCard(AppLang::tr("透光区照度均匀度 (1 - CV)", "Optical Uniformity (1 - CV)"), m_optUniformVal, tab2));
-    rightOpt->addWidget(makeKpiCard(AppLang::tr("峰值 / 均值亮斑比", "Hotspot Peak / Mean Ratio"), m_optHotspotVal, tab2));
-    rightOpt->addWidget(makeKpiCard(AppLang::tr("最暗点 / 均值比", "Min / Mean Ratio"), m_optMinMeanVal, tab2));
-    rightOpt->addWidget(makeKpiCard(AppLang::tr("低照度暗区占比 (<25% 峰值)", "Dark Area (<25% Peak)"), m_optDarkVal, tab2));
-
-    m_optAdviceLabel = new QLabel(tab2);
-    m_optAdviceLabel->setWordWrap(true);
-    m_optAdviceLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    m_optAdviceLabel->setStyleSheet(QStringLiteral(
-        "QLabel { color: #DCDCDC; background-color: #232323; border: 1px solid #3D3D3D; border-radius: 8px; padding: 10px 12px; font-size: 12px; }"));
-    rightOpt->addWidget(m_optAdviceLabel, 1);
-    t2Lay->addLayout(rightOpt, 2);
-
-    m_tabs->addTab(tab2, AppLang::tr("2. 光学均匀度热力图", "2. Optical Heatmap"));
-
-    // ================= Tab 3: 原理图、BOM / CPL 与 SPICE =================
-    auto* tab3 = new QWidget(m_tabs);
-    auto* t3Lay = new QVBoxLayout(tab3);
+    // ================= Tab 3: 光学均匀度热力图与 BOM / CPL =================
+    auto* tabOptBom = new QWidget(m_tabs);
+    auto* t3Lay = new QVBoxLayout(tabOptBom);
     t3Lay->setContentsMargins(10, 10, 10, 10);
     t3Lay->setSpacing(8);
 
-    auto* splitter = new QSplitter(Qt::Vertical, tab3);
+    auto* splitter = new QSplitter(Qt::Vertical, tabOptBom);
 
-    auto* svgPanel = new QWidget(splitter);
-    auto* svgPanelLay = new QVBoxLayout(svgPanel);
-    svgPanelLay->setContentsMargins(0, 0, 0, 0);
-    svgPanelLay->setSpacing(6);
+    // 上半：光学均匀度热力图 + 关键光学指标
+    auto* optTop = new QWidget(splitter);
+    auto* optLay = new QHBoxLayout(optTop);
+    optLay->setContentsMargins(0, 0, 0, 0);
+    optLay->setSpacing(10);
 
-    auto* svgHeader = new QHBoxLayout;
-    auto* svgTitle = new QLabel(
-        AppLang::tr("自动生成驱动原理图预览（支持导出嘉立创专业版 .esch2 与矢量 .svg）",
-                    "Auto-Generated Schematic Preview (Exports JLCEDA Pro .esch2 & Vector .svg)"),
-        svgPanel);
-    svgTitle->setStyleSheet(QStringLiteral("QLabel { color: #F3F3F3; font-weight: bold; }"));
-    m_btnSvgZoom = new QPushButton(AppLang::tr("切换 100% 原寸", "Toggle 100% Scale"), svgPanel);
-    connect(m_btnSvgZoom, &QPushButton::clicked, this, [this]() {
-        m_svgFullScale = !m_svgFullScale;
-        m_btnSvgZoom->setText(m_svgFullScale
-            ? AppLang::tr("适应窗口宽度", "Fit Width")
-            : AppLang::tr("切换 100% 原寸", "Toggle 100% Scale"));
-        updateSchematicPixmap();
-    });
-    svgHeader->addWidget(svgTitle);
-    svgHeader->addStretch();
-    svgHeader->addWidget(m_btnSvgZoom);
-    svgPanelLay->addLayout(svgHeader);
+    auto* heatCol = new QVBoxLayout;
+    heatCol->setSpacing(6);
+    m_heatmapLabel = new QLabel(optTop);
+    m_heatmapLabel->setAlignment(Qt::AlignCenter);
+    m_heatmapLabel->setMinimumSize(400, 260);
+    m_heatmapLabel->setStyleSheet(QStringLiteral(
+        "QLabel { background-color: #1E1E1E; border: 1px solid #3D3D3D; border-radius: 8px; color: #A0A0A0; }"));
+    heatCol->addWidget(m_heatmapLabel, 1);
 
-    auto* svgScroll = new QScrollArea(svgPanel);
-    svgScroll->setObjectName(QStringLiteral("simSvgScroll"));
-    svgScroll->setWidgetResizable(true);
-    svgScroll->setStyleSheet(QStringLiteral("QScrollArea#simSvgScroll { background-color: #1E1E1E; border: 1px solid #3D3D3D; border-radius: 8px; }"));
-    m_svgPreviewLabel = new QLabel(svgScroll);
-    m_svgPreviewLabel->setAlignment(Qt::AlignCenter);
-    m_svgPreviewLabel->setStyleSheet(QStringLiteral("QLabel { background-color: #1E1E1E; padding: 6px; }"));
-    svgScroll->setWidget(m_svgPreviewLabel);
-    svgPanelLay->addWidget(svgScroll, 1);
+    auto* optLegend = new QLabel(optTop);
+    optLegend->setAlignment(Qt::AlignCenter);
+    optLegend->setFixedHeight(24);
+    optLegend->setStyleSheet(QStringLiteral(
+        "QLabel { color: #FFFFFF; font-size: 11px; font-weight: bold; border-radius: 6px; border: 1px solid #3D3D3D; "
+        "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1a237e, stop:0.28 #0284c7, stop:0.55 #15803d, stop:0.78 #b45309, stop:1 #b91c1c); }"));
+    optLegend->setText(AppLang::tr("朗伯体透光照度：暗区 0% ◀━━━━━━━━▶ 峰值 100%   |   ○ LED / — 灯丝",
+                                   "Lambertian Flux: Dark 0% ◀━━━━━━━━▶ Peak 100%   |   ○ LED / — Filament"));
+    heatCol->addWidget(optLegend);
+    optLay->addLayout(heatCol, 3);
 
+    auto* optRight = new QVBoxLayout;
+    optRight->setSpacing(8);
+    optRight->addWidget(makeKpiCard(AppLang::tr("透光区照度均匀度", "Optical Uniformity"), m_optUniformVal, optTop));
+    optRight->addWidget(makeKpiCard(AppLang::tr("峰值 / 均值亮斑比", "Hotspot Ratio"), m_optHotspotVal, optTop));
+    optRight->addWidget(makeKpiCard(AppLang::tr("暗区占比 (<25% 峰值)", "Dark Area (<25%)"), m_optDarkVal, optTop));
+    m_optAdviceLabel = new QLabel(optTop);
+    m_optAdviceLabel->setWordWrap(true);
+    m_optAdviceLabel->setStyleSheet(QStringLiteral(
+        "QLabel { color: #DCDCDC; background-color: #232323; border: 1px solid #3D3D3D; border-radius: 8px; padding: 8px 10px; font-size: 11px; }"));
+    optRight->addWidget(m_optAdviceLabel, 1);
+    optLay->addLayout(optRight, 2);
+
+    // 下半：嘉立创 SMT BOM / 真实同步后的 CPL / SPICE 网表
     auto* dataTabs = new QTabWidget(splitter);
 
     m_bomTable = new QTableWidget(dataTabs);
@@ -485,20 +669,18 @@ void BacklightSimDialog::buildUi() {
     m_spiceEdit->setFont(monoF);
     dataTabs->addTab(m_spiceEdit, AppLang::tr("SPICE 网表 (.cir)", "SPICE Netlist (.cir)"));
 
-    splitter->addWidget(svgPanel);
+    splitter->addWidget(optTop);
     splitter->addWidget(dataTabs);
-    splitter->setStretchFactor(0, 3);
-    splitter->setStretchFactor(1, 2);
-    splitter->setSizes({360, 220});
+    splitter->setSizes({320, 230});
     t3Lay->addWidget(splitter, 1);
 
-    m_tabs->addTab(tab3, AppLang::tr("3. 原理图、BOM 与导出", "3. Schematic, BOM & Export"));
+    m_tabs->addTab(tabOptBom, AppLang::tr("3. 光学热力图与 BOM / CPL", "3. Optical & BOM / CPL"));
 
-    // 底部关闭按钮行
+    // 底部关闭行
     auto* botLay = new QHBoxLayout;
     auto* noteLbl = new QLabel(
-        AppLang::tr("注：本仿真在本地毫秒级完成非线性 LED I-V + 朗伯体光学求解；导出的 .esch2 符合嘉立创 EDA 专业版格式规范，.cir 可导入 ngspice/LTspice。",
-                    "Note: Local real-time non-linear LED I-V + Lambertian optical solver; exported .esch2 follows JLCEDA Pro format and .cir runs in ngspice/LTspice."),
+        AppLang::tr("原理图与真实封装布局直接在嘉立创 EDA 专业版中查看与编辑；修改 PCB 器件位置后点「② 同步嘉立创当前 PCB」即可实时重算 2D 热场。",
+                    "Edit schematics & footprints directly in JLCEDA Pro; click Step 2 after moving parts in JLCEDA to re-run the 2D PCB thermal simulation."),
         this);
     noteLbl->setStyleSheet(QStringLiteral("QLabel { color: #9A9A9A; font-size: 12px; }"));
     auto* btnClose = new QPushButton(AppLang::tr("关闭", "Close"), this);
@@ -508,15 +690,109 @@ void BacklightSimDialog::buildUi() {
     root->addLayout(botLay);
 }
 
+void BacklightSimDialog::setInitialEdaSync(const QString& exePath,
+                                           const QString& sessionId,
+                                           const QString& projectName,
+                                           const QJsonArray& liveComps) {
+    if (!exePath.isEmpty()) m_jlcExePath = exePath;
+    if (!sessionId.isEmpty()) m_edaSessionId = sessionId;
+    if (!liveComps.isEmpty()) {
+        applyLiveEdaComponents(liveComps, projectName);
+        rerunSimulation();
+    }
+}
+
+void BacklightSimDialog::applyLiveEdaComponents(const QJsonArray& liveComps, const QString& projName) {
+    int updated = 0;
+    QMap<QString, QJsonObject> byRef;
+    for (const QJsonValue& v : liveComps) {
+        const QJsonObject o = v.toObject();
+        const QString ref = o.value(QStringLiteral("refDes")).toString().trimmed();
+        if (!ref.isEmpty()) byRef.insert(ref, o);
+    }
+    for (auto& c : m_design.components) {
+        if (!byRef.contains(c.refDes)) continue;
+        const QJsonObject o = byRef.value(c.refDes);
+        c.xMm = o.value(QStringLiteral("xMm")).toDouble(c.xMm);
+        c.yMm = o.value(QStringLiteral("yMm")).toDouble(c.yMm);
+        const QString sd = o.value(QStringLiteral("side")).toString();
+        if (sd == QStringLiteral("Top") || sd == QStringLiteral("Bottom")) c.side = sd;
+        c.rotationDeg = o.value(QStringLiteral("rotationDeg")).toDouble(c.rotationDeg);
+        ++updated;
+    }
+    m_syncedFromEda = (updated > 0);
+    m_edaSyncedCompCount = updated;
+    if (!projName.isEmpty()) m_edaProjectName = projName;
+}
+
 void BacklightSimDialog::rerunSimulation() {
     const double duty = m_pwmSlider ? double(m_pwmSlider->value()) : 100.0;
     const int batMah = m_batCapSpin ? m_batCapSpin->value() : 1000;
+    const bool isBat = (m_design.config.powerMode == BacklightAssemblyConfig::BatteryLiPo);
+    const bool incChg = isBat && m_chkChargingHeat && m_chkChargingHeat->isChecked();
     m_sim = BacklightCircuit::runSimulation(
-        m_design, m_bottomMask, m_copperMask, m_boardShape, m_leds, duty, batMah);
+        m_design, m_bottomMask, m_copperMask, m_boardShape, m_leds, duty, batMah, incChg);
 
+    populateThermalTab();
     populateCircuitTab();
-    populateOpticalTab();
-    populateSchematicAndBomTab();
+    populateOpticalAndBomTab();
+}
+
+void BacklightSimDialog::populateThermalTab() {
+    if (!m_syncedFromEda && !m_allowOfflineEstimate) {
+        m_thermalStack->setCurrentIndex(0);
+        return;
+    }
+    m_thermalStack->setCurrentIndex(1);
+
+    if (m_syncedFromEda) {
+        m_thermalSourceBadge->setStyleSheet(QStringLiteral(
+            "QLabel { color: #6CCB5F; background-color: #1F2B21; border: 1px solid #39623D; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: bold; }"));
+        m_thermalSourceBadge->setText(AppLang::tr(
+            "✓ 已基于嘉立创 EDA 真实 PCB 布局运行热仿真（工程：%1 · 已同步 %2 个实放器件坐标）",
+            "✓ Thermal map synced from live JLCEDA Pro PCB (Project: %1 · %2 placed components)")
+            .arg(m_edaProjectName.isEmpty() ? m_defaultProjectName : m_edaProjectName)
+            .arg(m_edaSyncedCompCount));
+    } else {
+        m_thermalSourceBadge->setStyleSheet(QStringLiteral(
+            "QLabel { color: #F0C36D; background-color: #2B2418; border: 1px solid #6B5227; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"));
+        m_thermalSourceBadge->setText(AppLang::tr(
+            "⚠ 当前为离线规划坐标预估模式：建议点击顶部「① 在嘉立创 EDA 中生成原理图与 PCB」放好真实封装后再同步精算。",
+            "⚠ Offline planned-layout estimate: click Step 1 above to place real footprints in JLCEDA Pro for exact PCB thermal simulation."));
+    }
+
+    const auto& th = m_sim.thermal;
+    if (!th.valid || th.thermalMapImage.isNull()) {
+        m_thermalMapLabel->setPixmap(QPixmap());
+        m_thermalMapLabel->setText(AppLang::tr("暂无 PCB 热仿真数据", "No PCB thermal data available"));
+        return;
+    }
+
+    const QPixmap pm = QPixmap::fromImage(th.thermalMapImage).scaled(
+        540, 410, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    m_thermalMapLabel->setText(QString());
+    m_thermalMapLabel->setPixmap(pm);
+
+    m_thermalLegendBar->setText(AppLang::tr(
+        "PCB 红外温度场：%1°C ◀━━━━━━━━ 1oz 双面敷铜 FR-4 稳态导热 ━━━━━━━━▶ %2°C   |   实线=正面光源  虚线=背面驱动",
+        "PCB Thermal Field: %1°C ◀━━━━━━━━ 1oz 2-Layer FR-4 Steady-State ━━━━━━━━▶ %2°C   |   Solid=Top LED  Dashed=Bottom Driver")
+        .arg(th.ambientTempC, 0, 'f', 0)
+        .arg(qMax(th.ambientTempC + 8.0, th.maxTempC), 0, 'f', 1));
+
+    m_thMaxVal->setText(QStringLiteral("%1 °C  (ΔT +%2 °C)")
+        .arg(th.maxTempC, 0, 'f', 1).arg(th.maxDeltaTC, 0, 'f', 1));
+    m_thHotspotVal->setText(th.hotspotDetail.isEmpty() ? th.hotspotRefDes : th.hotspotDetail);
+    m_thAvgVal->setText(QStringLiteral("%1 °C").arg(th.avgTempC, 0, 'f', 1));
+    m_thAmbientVal->setText(AppLang::tr("室温 %1°C · 铜柱间隙 %2mm%3", "Ambient %1°C · Gap %2mm%3")
+        .arg(th.ambientTempC, 0, 'f', 0)
+        .arg(m_design.config.standoffHeightMm, 0, 'f', 1)
+        .arg(th.includeChargingHeat ? AppLang::tr(" · 边充边亮", " · Charging+On") : QString()));
+
+    QString adv = AppLang::tr("2D PCB 热设计评估：\n\n", "2D PCB Thermal Engineering Assessment:\n\n");
+    for (const QString& a : th.advice) {
+        adv += QStringLiteral("• ") + a + QStringLiteral("\n");
+    }
+    m_thAdviceLabel->setText(adv.trimmed());
 }
 
 void BacklightSimDialog::populateCircuitTab() {
@@ -524,9 +800,16 @@ void BacklightSimDialog::populateCircuitTab() {
     m_kpiPowerVal->setText(QStringLiteral("%1 V · %2 mA")
         .arg(m_sim.nominalVoltageV, 0, 'f', 1)
         .arg(m_sim.nominalCurrentMa, 0, 'f', 1));
-    m_kpiThermalVal->setText(QStringLiteral("%1 mW · ΔT +%2 °C")
-        .arg(m_sim.nominalPowerMw, 0, 'f', 0)
-        .arg(m_sim.estimatedTempRiseC, 0, 'f', 1));
+    if (m_sim.thermal.valid) {
+        m_kpiThermalVal->setText(QStringLiteral("%1 mW · 最高 %2°C (%3)")
+            .arg(m_sim.nominalPowerMw, 0, 'f', 0)
+            .arg(m_sim.thermal.maxTempC, 0, 'f', 1)
+            .arg(m_sim.thermal.hotspotRefDes));
+    } else {
+        m_kpiThermalVal->setText(QStringLiteral("%1 mW · ΔT +%2 °C")
+            .arg(m_sim.nominalPowerMw, 0, 'f', 0)
+            .arg(m_sim.estimatedTempRiseC, 0, 'f', 1));
+    }
 
     if (isUsb) {
         m_kpiRuntimeVal->setText(AppLang::tr("USB 5V 直供（无需电池）", "USB 5V Direct Power"));
@@ -579,51 +862,26 @@ void BacklightSimDialog::populateCircuitTab() {
     }
 }
 
-void BacklightSimDialog::populateOpticalTab() {
+void BacklightSimDialog::populateOpticalAndBomTab() {
     const auto& opt = m_sim.optical;
     if (!opt.valid || opt.heatmapImage.isNull()) {
         m_heatmapLabel->setPixmap(QPixmap());
-        m_heatmapLabel->setText(AppLang::tr("尚未布灯或当前无透光区，请先布置光源并确认透光阈值。",
-                                            "No LEDs or transmissive mask available yet."));
+        m_heatmapLabel->setText(AppLang::tr("尚未布灯或当前无透光区，请先布置光源。", "No LEDs or transmissive mask yet."));
         m_optUniformVal->setText(QStringLiteral("--"));
         m_optHotspotVal->setText(QStringLiteral("--"));
-        m_optMinMeanVal->setText(QStringLiteral("--"));
         m_optDarkVal->setText(QStringLiteral("--"));
-        m_optAdviceLabel->setText(AppLang::tr("提示：先在主界面点击「按硬件规格自动排布光源」，再打开本仿真窗口即可看到真实铜柱间距下的透光均匀度分布。",
-                                              "Tip: Click Auto-Place LEDs first to see the optical irradiance heatmap for your standoff height."));
-        return;
+        m_optAdviceLabel->setText(AppLang::tr("先点击「自动排布背光光源」即可查看光学均匀度分布。", "Place LEDs first to see optical heatmap."));
+    } else {
+        const QPixmap pm = QPixmap::fromImage(opt.heatmapImage).scaled(460, 270, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        m_heatmapLabel->setText(QString());
+        m_heatmapLabel->setPixmap(pm);
+        m_optUniformVal->setText(QStringLiteral("%1 %").arg(opt.uniformityPct, 0, 'f', 1));
+        m_optHotspotVal->setText(QStringLiteral("%1 ×").arg(opt.hotspotRatio, 0, 'f', 2));
+        m_optDarkVal->setText(QStringLiteral("%1 %").arg(opt.darkAreaPct, 0, 'f', 1));
+        m_optAdviceLabel->setText(opt.advice.join(QStringLiteral("\n")));
     }
 
-    const QPixmap pm = QPixmap::fromImage(opt.heatmapImage).scaled(
-        520, 440, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    m_heatmapLabel->setText(QString());
-    m_heatmapLabel->setPixmap(pm);
-
-    m_optUniformVal->setText(QStringLiteral("%1 %").arg(opt.uniformityPct, 0, 'f', 1));
-    m_optHotspotVal->setText(QStringLiteral("%1 ×").arg(opt.hotspotRatio, 0, 'f', 2));
-    m_optMinMeanVal->setText(QStringLiteral("%1 %").arg(opt.minToMeanPct, 0, 'f', 1));
-    m_optDarkVal->setText(QStringLiteral("%1 %").arg(opt.darkAreaPct, 0, 'f', 1));
-
-    QString advText = AppLang::tr("光学评估建议（当前铜柱高度 %1 mm）：\n\n",
-                                  "Optical Assessment (Standoff Height %1 mm):\n\n")
-        .arg(m_design.config.standoffHeightMm, 0, 'f', 1);
-    for (const QString& a : opt.advice) {
-        advText += QStringLiteral("• ") + a + QStringLiteral("\n");
-    }
-    m_optAdviceLabel->setText(advText.trimmed());
-}
-
-void BacklightSimDialog::populateSchematicAndBomTab() {
-    m_currentSvgText = BacklightCircuit::buildSchematicSvgText(m_design, m_sim);
-    updateSchematicPixmap();
-
-    // BOM 分组汇总
-    struct BomRow {
-        QString comment;
-        QString footprint;
-        QString lcsc;
-        QStringList refs;
-    };
+    struct BomRow { QString comment, footprint, lcsc; QStringList refs; };
     QVector<BomRow> rows;
     for (const auto& c : m_design.components) {
         if (c.category == QStringLiteral("Standoff") || c.category == QStringLiteral("TouchPad")) continue;
@@ -648,7 +906,6 @@ void BacklightSimDialog::populateSchematicAndBomTab() {
         m_bomTable->setItem(i, 4, qItem);
     }
 
-    // CPL 贴片坐标表
     const double bH = m_design.boardPhysicalMm.height();
     QVector<BacklightCircuit::CircuitComponent> smtList;
     for (const auto& c : m_design.components) {
@@ -667,35 +924,136 @@ void BacklightSimDialog::populateSchematicAndBomTab() {
     m_spiceEdit->setPlainText(BacklightCircuit::buildSpiceNetlistText(m_design, m_sim.pwmDutyPct));
 }
 
-void BacklightSimDialog::updateSchematicPixmap() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    QSvgRenderer renderer(m_currentSvgText.toUtf8());
-    if (!renderer.isValid()) {
-        m_svgPreviewLabel->setText(AppLang::tr("SVG 原理图渲染失败", "SVG schematic render failed"));
-        return;
+void BacklightSimDialog::onBuildInJlcEdaClicked() {
+    m_btnBuildInEda->setEnabled(false);
+    m_btnSyncFromEda->setEnabled(false);
+    m_edaStatusBox->show();
+    m_edaProgressBar->show();
+    m_edaProgressBar->setValue(4);
+    m_edaStatusLabel->setText(AppLang::tr("正在检测本机嘉立创 EDA 专业版 CLI 与运行模式...",
+                                          "Detecting JLCEDA Pro CLI and running mode..."));
+
+    JlcEdaCli::detectModeAsync(this, [this](const JlcEdaCli::ModeInfo& info) {
+        if (!info.cliFound || info.exePath.isEmpty()) {
+            m_btnBuildInEda->setEnabled(true);
+            m_btnSyncFromEda->setEnabled(true);
+            m_edaStatusBox->hide();
+            QMessageBox::warning(this, AppLang::tr("未检测到嘉立创 EDA 专业版", "JLCEDA Pro Not Found"),
+                                 AppLang::tr("未检测到嘉立创 EDA 专业版客户端（v4.1.70+），请先安装并打开嘉立创 EDA 专业版后再试。",
+                                             "JLCEDA Pro desktop client (v4.1.70+) not detected."));
+            return;
+        }
+        if (!info.isHalfOfflineOrOffline()) {
+            m_btnBuildInEda->setEnabled(true);
+            m_btnSyncFromEda->setEnabled(true);
+            m_edaStatusBox->hide();
+            QMessageBox::information(this, AppLang::tr("需要半离线或离线模式", "Half-Offline / Offline Required"),
+                                     AppLang::tr("当前嘉立创 EDA 状态为：%1。\n请打开嘉立创 EDA 专业版并切换为「半离线模式」后再点击本按钮。",
+                                                 "Current JLCEDA mode: %1.\nPlease open JLCEDA Pro in HALF_OFFLINE mode and try again.")
+                                         .arg(info.mode.isEmpty() ? AppLang::tr("未运行", "Not running") : info.mode));
+            return;
+        }
+
+        m_jlcExePath = info.exePath;
+        const QJsonObject payload = buildEdaDriverPayload(m_design, m_boardShape, m_defaultProjectName);
+        JlcEdaCli::buildDriverCircuitInEdaAsync(
+            info.exePath,
+            payload,
+            true,
+            this,
+            [this](int pct, const QString& msg) {
+                m_edaProgressBar->setValue(qBound(0, pct, 100));
+                m_edaStatusLabel->setText(msg);
+            },
+            [this](const JlcEdaCli::DriverEdaResult& res) {
+                m_btnBuildInEda->setEnabled(true);
+                m_btnSyncFromEda->setEnabled(true);
+                if (res.ok) {
+                    if (m_ownsEdaSession && !m_edaSessionId.isEmpty() && m_edaSessionId != res.sessionId && !m_jlcExePath.isEmpty()) {
+                        JlcEdaCli::releaseSessionAsync(m_jlcExePath, m_edaSessionId, false);
+                    }
+                    m_edaSessionId = res.sessionId;
+                    m_ownsEdaSession = !res.sessionId.isEmpty();
+                    m_edaProjectName = res.projectName;
+                    applyLiveEdaComponents(res.livePcbComponents, res.projectName);
+                    rerunSimulation();
+                    m_tabs->setCurrentIndex(0);
+
+                    m_edaProgressBar->setValue(100);
+                    m_edaStatusLabel->setText(AppLang::tr(
+                        "✓ 已在嘉立创 EDA 打开工程「%1」（原理图 %2 个真实符号，PCB 已定位 %3 个封装、%4 个铜柱孔），并已同步生成 2D PCB 热仿真！",
+                        "✓ Opened '%1' in JLCEDA Pro (%2 schematic symbols, %3 placed PCB footprints, %4 holes) and synced 2D PCB thermal simulation!")
+                        .arg(res.projectName).arg(res.schPlacedCount).arg(res.pcbMovedCount).arg(res.standoffHolesCreated));
+                } else {
+                    m_edaStatusBox->hide();
+                    QMessageBox::warning(this, AppLang::tr("嘉立创 EDA 构建失败", "JLCEDA Build Failed"), res.error);
+                }
+            });
+    });
+}
+
+void BacklightSimDialog::onSyncFromJlcEdaClicked() {
+    m_btnBuildInEda->setEnabled(false);
+    m_btnSyncFromEda->setEnabled(false);
+    m_edaStatusBox->show();
+    m_edaProgressBar->show();
+    m_edaProgressBar->setValue(25);
+    m_edaStatusLabel->setText(AppLang::tr("正在从嘉立创 EDA 实时读取当前 PCB 器件坐标与层信息...",
+                                          "Reading live PCB component coordinates from JLCEDA Pro..."));
+
+    auto doRead = [this](const QString& exePath) {
+        m_jlcExePath = exePath;
+        JlcEdaCli::readLivePcbLayoutAsync(
+            exePath,
+            m_edaSessionId,
+            m_edaProjectName,
+            m_design.boardPhysicalMm.height(),
+            this,
+            [this](const JlcEdaCli::DriverEdaResult& res) {
+                m_btnBuildInEda->setEnabled(true);
+                m_btnSyncFromEda->setEnabled(true);
+                if (res.ok && !res.livePcbComponents.isEmpty()) {
+                    m_edaSessionId = res.sessionId;
+                    applyLiveEdaComponents(res.livePcbComponents, res.projectName);
+                    rerunSimulation();
+                    m_tabs->setCurrentIndex(0);
+                    m_edaProgressBar->setValue(100);
+                    m_edaStatusLabel->setText(AppLang::tr(
+                        "✓ 已从嘉立创 EDA 同步最新 PCB 布局（匹配 %1 个器件），2D PCB 热场与 CPL 已更新！",
+                        "✓ Synced live PCB layout from JLCEDA Pro (%1 components matched); thermal map & CPL refreshed!")
+                        .arg(m_edaSyncedCompCount));
+                } else {
+                    m_edaStatusBox->hide();
+                    QMessageBox::information(this, AppLang::tr("未能同步嘉立创 PCB", "Sync Failed"),
+                                             res.error.isEmpty()
+                                                 ? AppLang::tr("当前嘉立创 PCB 中未检测到已放置器件，请先点击步骤 ① 生成并打开 PCB。",
+                                                               "No placed components found in JLCEDA PCB. Please run Step 1 first.")
+                                                 : res.error);
+                }
+            });
+    };
+
+    if (!m_jlcExePath.isEmpty()) {
+        doRead(m_jlcExePath);
+    } else {
+        JlcEdaCli::detectModeAsync(this, [this, doRead](const JlcEdaCli::ModeInfo& info) {
+            if (!info.cliFound || info.exePath.isEmpty()) {
+                m_btnBuildInEda->setEnabled(true);
+                m_btnSyncFromEda->setEnabled(true);
+                m_edaStatusBox->hide();
+                QMessageBox::warning(this, AppLang::tr("未检测到嘉立创 EDA 专业版", "JLCEDA Pro Not Found"),
+                                     AppLang::tr("未检测到嘉立创 EDA 专业版客户端。", "JLCEDA Pro CLI not detected."));
+                return;
+            }
+            doRead(info.exePath);
+        });
     }
-    QSize sz = renderer.defaultSize();
-    if (!sz.isValid() || sz.isEmpty()) sz = QSize(1040, 560);
-    if (!m_svgFullScale && sz.width() > 920) {
-        const double s = 920.0 / double(sz.width());
-        sz = QSize(920, qMax(260, int(std::round(sz.height() * s))));
-    }
-    QImage img(sz, QImage::Format_ARGB32_Premultiplied);
-    img.fill(QColor(0x1E, 0x1E, 0x1E));
-    QPainter p(&img);
-    renderer.render(&p);
-    p.end();
-    m_svgPreviewLabel->setPixmap(QPixmap::fromImage(img));
-#else
-    m_svgPreviewLabel->setText(AppLang::tr("当前 Qt5 编译环境不含 SVG 预览，请直接导出后用浏览器查看 .svg。",
-                                           "SVG preview requires Qt6; please export and open the .svg file."));
-#endif
 }
 
 void BacklightSimDialog::onExportClicked() {
     const QString dir = QFileDialog::getExistingDirectory(
         this,
-        AppLang::tr("选择背光驱动电路资料导出目录", "Select Output Directory for Driver PCB Package"));
+        AppLang::tr("选择背光驱动板资料导出目录", "Select Output Directory for Driver PCB Files"));
     if (dir.isEmpty()) return;
 
     const auto res = BacklightCircuit::exportStage2Package(m_design, m_sim, dir, m_defaultProjectName);
@@ -705,25 +1063,22 @@ void BacklightSimDialog::onExportClicked() {
     }
 
     QString msg = AppLang::tr(
-        "已成功导出阶段 2 完整电路与仿真资料到：\n%1\n\n"
+        "已成功导出背光驱动板制造与仿真资料到：\n%1\n\n"
         "• 嘉立创 SMT BOM：%2\n"
-        "• 嘉立创 SMT CPL 坐标：%3\n"
-        "• 嘉立创专业版原理图 (.esch2)：%4\n"
-        "• 矢量原理图 (.svg)：%5\n"
-        "• SPICE 仿真网表 (.cir)：%6\n"
+        "• 嘉立创 SMT CPL 坐标（已按当前布局）：%3\n"
+        "• SPICE 仿真网表 (.cir)：%4\n"
+        "• 2D PCB 温度场热力图 (.png)：%5\n"
+        "• 朗伯体光学热力图 (.png)：%6\n"
         "• 完整网表与仿真报告 (.json)：%7",
-        "Exported Stage 2 driver package to:\n%1\n\n"
+        "Exported driver PCB files to:\n%1\n\n"
         "• JLCPCB SMT BOM: %2\n"
         "• JLCPCB SMT CPL: %3\n"
-        "• JLCEDA Pro Schematic (.esch2): %4\n"
-        "• Vector Schematic (.svg): %5\n"
-        "• SPICE Netlist (.cir): %6\n"
+        "• SPICE Netlist (.cir): %4\n"
+        "• 2D PCB Thermal Map (.png): %5\n"
+        "• Optical Heatmap (.png): %6\n"
         "• Design & Sim Report (.json): %7")
-        .arg(res.outputDir, res.bomCsvPath, res.cplCsvPath, res.schematicEsch2Path,
-             res.schematicSvgPath, res.spiceCirPath, res.netlistJsonPath);
-    if (!res.heatmapPngPath.isEmpty()) {
-        msg += AppLang::tr("\n• 朗伯体光学热力图 (.png)：%1", "\n• Optical Heatmap (.png): %1").arg(res.heatmapPngPath);
-    }
+        .arg(res.outputDir, res.bomCsvPath, res.cplCsvPath,
+             res.spiceCirPath, res.thermalPngPath, res.heatmapPngPath, res.netlistJsonPath);
 
     QMessageBox box(QMessageBox::Information, AppLang::tr("导出完成", "Export Complete"), msg, QMessageBox::Ok, this);
     QPushButton* openBtn = box.addButton(AppLang::tr("打开输出文件夹", "Open Output Folder"), QMessageBox::ActionRole);

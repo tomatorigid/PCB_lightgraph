@@ -4,9 +4,12 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QMetaObject>
 #include <QPointer>
 #include <QProcess>
@@ -925,6 +928,602 @@ void JlcEdaCli::orderPcbOneClickAsync(const QString& exePath,
                 exePath,
                 {QStringLiteral("mode"), QStringLiteral("switch"), QStringLiteral("--target"), QStringLiteral("offline")},
                 5000);
+        }
+
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard, [guard, res, onDone = std::move(onDone)]() {
+            if (guard && onDone) onDone(res);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void JlcEdaCli::buildDriverCircuitInEdaAsync(const QString& exePath,
+                                             const QJsonObject& designPayload,
+                                             bool keepWindowOpen,
+                                             QObject* context,
+                                             std::function<void(int, const QString&)> onProgress,
+                                             std::function<void(const DriverEdaResult&)> onDone)
+{
+    QPointer<QObject> guard(context);
+    runInDetachedThread([exePath, designPayload, keepWindowOpen, guard, onProgress = std::move(onProgress), onDone = std::move(onDone)]() mutable {
+        auto emitProgress = [&](int pct, const QString& msg) {
+            if (!guard || !onProgress) return;
+            QMetaObject::invokeMethod(guard, [guard, pct, msg, onProgress]() {
+                if (guard && onProgress) onProgress(pct, msg);
+            }, Qt::QueuedConnection);
+        };
+
+        DriverEdaResult res;
+        emitProgress(5, AppLang::tr("阶段 1/5：正在连接嘉立创 EDA 专业版并打开工作会话...",
+                                    "Stage 1/5: Connecting to JLCEDA Pro and opening session..."));
+
+        QStringList openArgs{QStringLiteral("open")};
+        if (!keepWindowOpen) {
+            openArgs << QStringLiteral("--headless") << QStringLiteral("true");
+        }
+        const CliJsonReply openRep = runCliJsonSync(exePath, openArgs, 45000);
+        if (!openRep.ok) {
+            res.error = openRep.error.isEmpty()
+                ? AppLang::tr("无法打开嘉立创 EDA 会话，请确认已打开嘉立创 EDA 专业版且处于半离线或离线模式。",
+                              "Failed to open JLCEDA Pro session. Ensure JLCEDA Pro is running in HALF_OFFLINE or OFFLINE mode.")
+                : openRep.error;
+            if (guard && onDone) {
+                QMetaObject::invokeMethod(guard, [guard, res, onDone = std::move(onDone)]() {
+                    if (guard && onDone) onDone(res);
+                }, Qt::QueuedConnection);
+            }
+            return;
+        }
+        const QString sid = extractSessionId(openRep.json);
+        if (sid.isEmpty()) {
+            res.error = AppLang::tr("嘉立创 EDA 未返回有效会话 ID。", "JLCEDA Pro returned empty session ID.");
+            if (guard && onDone) {
+                QMetaObject::invokeMethod(guard, [guard, res, onDone = std::move(onDone)]() {
+                    if (guard && onDone) onDone(res);
+                }, Qt::QueuedConnection);
+            }
+            return;
+        }
+
+        emitProgress(18, AppLang::tr("阶段 2/5：正在准备真实立创器件库查询与原理图/PCB 自动构建脚本...",
+                                     "Stage 2/5: Preparing LCSC device lookup & schematic/PCB builder script..."));
+
+        QTemporaryDir tmpDir;
+        if (!tmpDir.isValid()) {
+            res.error = AppLang::tr("无法创建临时脚本目录。", "Cannot create temporary script directory.");
+        } else {
+            const QString jsPath = tmpDir.filePath(QStringLiteral("pcblg_build_driver.js"));
+            const QByteArray payloadBytes = QJsonDocument(designPayload).toJson(QJsonDocument::Compact);
+
+            static const char* kBuilderBody = R"PCBLG_JS(
+const MM2MIL = 39.37007874;
+// 1. 等待系统器件库列表冷启动就绪（半离线模式通常 1~3 秒内完成）
+for (let i = 0; i < 16; i++) {
+  try {
+    const p = await eda.lib_Device.search('0805 10K', undefined, undefined, undefined, 1, 1);
+    if (p) break;
+  } catch (e) {}
+  await new Promise(r => setTimeout(r, 400));
+}
+const sysLib = await eda.lib_LibrariesList.getSystemLibraryUuid();
+
+// 2. 新建真实 .eprj3 工程 + 原理图 + PCB + 板子关联
+const projTitle = (DESIGN.projectName || 'PCB_Backlight_Driver') + '_' + String(Date.now()).slice(-4);
+const pUuid = await eda.dmt_Project.createProject(projTitle);
+if (!pUuid) throw new Error('创建嘉立创工程失败（请确认处于半离线或离线模式）');
+await eda.dmt_Project.openProject(pUuid);
+await eda.dmt_Project.waitForReady(pUuid);
+
+const schUuid = await eda.dmt_Schematic.createSchematic();
+await eda.dmt_Project.waitForReady(pUuid);
+const pcbUuid = await eda.dmt_Pcb.createPcb();
+await eda.dmt_Project.waitForReady(pUuid);
+const boardName = await eda.dmt_Board.createBoard(schUuid, pcbUuid);
+await eda.dmt_Project.waitForReady(pUuid);
+
+let schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid);
+if (!schInfo) {
+  const allSch = await eda.dmt_Schematic.getAllSchematicsInfo();
+  schInfo = allSch && allSch[0];
+}
+if (!schInfo || !schInfo.page || !schInfo.page.length) {
+  throw new Error('未能获取新建工程的原理图图页');
+}
+const page = schInfo.page[0];
+const id3 = { projectId: pUuid, schematicName: schInfo.name, pageName: page.name };
+
+// 3. 缓存解析真实立创标准器件
+const devCache = new Map();
+const missingDevices = [];
+
+async function lookupByLcsc(cid) {
+  if (!cid || !/^C\d+$/i.test(cid)) return null;
+  if (devCache.has(cid)) return devCache.get(cid);
+  try {
+    let d = await eda.lib_Device.getByLcscIds(cid);
+    if (Array.isArray(d)) d = d[0];
+    if (!d) {
+      const s = await eda.lib_Device.searchByProperties({ supplierId: cid }, undefined, undefined, undefined, 2, 1);
+      if (Array.isArray(s) && s.length) d = s[0];
+    }
+    if (d) { devCache.set(cid, d); return d; }
+  } catch (e) {}
+  return null;
+}
+
+async function resolveDevice(c) {
+  let d = await lookupByLcsc(c.lcscPart);
+  if (d) return d;
+  const cacheKey = c.category + '|' + c.footprint + '|' + c.value;
+  if (devCache.has(cacheKey)) return devCache.get(cacheKey);
+  if (c.category === 'Resistor') {
+    const pkg = c.footprint.replace(/^R/i, '');
+    try {
+      const s = await eda.lib_Device.search(pkg + ' ' + c.value + ' 1%', undefined, undefined, undefined, 3, 1);
+      if (Array.isArray(s) && s.length) d = s[0];
+    } catch (e) {}
+    if (!d) {
+      const fallback = (pkg === '0603') ? 'C22775' : (pkg === '1206' ? 'C325893' : 'C17408');
+      d = await lookupByLcsc(fallback);
+    }
+  } else if (c.category === 'Capacitor') {
+    const pkg = c.footprint.replace(/^C/i, '');
+    const fallback = (pkg === '0603') ? 'C14663' : 'C49678';
+    d = await lookupByLcsc(fallback);
+  } else if (c.category === 'Filament' || c.value === 'BAT_PADS_2P') {
+    d = await lookupByLcsc('C295747');
+  } else if (c.category === 'LED') {
+    d = await lookupByLcsc('C34499');
+  }
+  if (d) devCache.set(cacheKey, d);
+  else missingDevices.push(c.refDes + ':' + (c.lcscPart || c.value));
+  return d;
+}
+
+// 4. 分区排布原理图坐标（电源区 / 控制区 / 并联 LED+限流电阻阵列）
+const comps = (DESIGN.components || []).filter(c => c.category !== 'Standoff' && c.category !== 'TouchPad');
+const powerComps = [];
+const ctrlComps = [];
+const ledMap = new Map();
+const ledResMap = new Map();
+const ledOrder = [];
+
+for (const c of comps) {
+  if (c.category === 'LED' || c.category === 'Filament') {
+    ledMap.set(c.refDes, c);
+    ledOrder.push(c.refDes);
+  } else if (c.category === 'Resistor' && c.pins && c.pins.length && String(c.pins[0].net || '').startsWith('N_LED_')) {
+    const idx = String(c.pins[0].net).replace('N_LED_', '');
+    ledResMap.set('D' + idx, c);
+  } else if (c.refDes === 'J1' || c.refDes === 'J2' || c.refDes === 'U1' || c.refDes === 'Q2'
+             || c.value === '5.1k' || c.value === '2k' || c.value === '10uF' || c.value === 'DW01A') {
+    powerComps.push(c);
+  } else {
+    ctrlComps.push(c);
+  }
+}
+
+const schPos = new Map();
+powerComps.forEach((c, idx) => {
+  const col = idx % 4;
+  const row = Math.floor(idx / 4);
+  schPos.set(c.refDes, { x: 180 + col * 200, y: 920 - row * 190 });
+});
+ctrlComps.forEach((c, idx) => {
+  const col = idx % 3;
+  const row = Math.floor(idx / 3);
+  schPos.set(c.refDes, { x: 1050 + col * 200, y: 920 - row * 190 });
+});
+ledOrder.forEach((dRef, idx) => {
+  const col = idx % 6;
+  const row = Math.floor(idx / 6);
+  const bx = 180 + col * 220;
+  const by = 480 - row * 260;
+  schPos.set(dRef, { x: bx, y: by });
+  const rComp = ledResMap.get(dRef);
+  if (rComp) schPos.set(rComp.refDes, { x: bx, y: by - 110 });
+});
+
+function matchPinNet(c, pin) {
+  const pNum = String(pin.pinNumber || '').trim();
+  const pNam = String(pin.pinName || '').trim().toUpperCase();
+  const cPins = c.pins || [];
+  // 先按引脚号精确匹配
+  for (const cp of cPins) {
+    if (String(cp.pin || '').trim() === pNum) return cp.net || '';
+  }
+  // 常见电源/地与芯片引脚名匹配
+  if (pNam === 'GND' || pNam === 'VSS' || pNam === 'VS' || pNam === 'EP' || pNam === 'EH' || pNum === '0') {
+    if (c.value === 'DW01A' && pNam === 'GND') return 'B_MINUS';
+    return 'GND';
+  }
+  if (pNam === 'B12' || pNam === 'A12') return 'GND';
+  if (pNam === 'B9' || pNam === 'A9' || pNam === 'VBUS') return 'VBUS';
+  if (pNam === 'A5' || pNam === 'CC1') return 'CC1';
+  if (pNam === 'B5' || pNam === 'CC2') return 'CC2';
+  for (const cp of cPins) {
+    if (String(cp.name || '').trim().toUpperCase() === pNam && cp.net) return cp.net;
+  }
+  // 双端阻容/LED 按 1/A/+ -> pins[0], 2/K/- -> pins[1]
+  if (cPins.length >= 2) {
+    if (pNum === '1' || pNam === 'A' || pNam === '+') return cPins[0].net || '';
+    if (pNum === '2' || pNam === 'K' || pNam === '-') return cPins[1].net || '';
+  }
+  return '';
+}
+
+let schPlacedCount = 0;
+const powerNets = new Set(['VBUS', 'VBAT', 'VCC_SW']);
+const gndNets = new Set(['GND']);
+
+for (const c of comps) {
+  const d = await resolveDevice(c);
+  if (!d) continue;
+  const pos = schPos.get(c.refDes) || { x: 200, y: 200 };
+  const addRes = await eda.sch_SourcePrimitiveComponent.add({
+    ...id3,
+    libraryUuid: d.libraryUuid || sysLib,
+    name: d.name,
+    x: pos.x,
+    y: pos.y,
+    designator: c.refDes
+  });
+  if (!addRes || !addRes.ok) continue;
+  schPlacedCount++;
+
+  const pg = await eda.sch_SourcePin.getGeometry({ ...id3, primitiveId: addRes.value.primitiveId });
+  if (!pg || !pg.ok || !Array.isArray(pg.value)) continue;
+
+  const seenPinCoords = new Set();
+  for (const pin of pg.value) {
+    const key = Math.round(pin.x) + ',' + Math.round(pin.y);
+    if (seenPinCoords.has(key)) continue;
+    seenPinCoords.add(key);
+
+    const net = matchPinNet(c, pin);
+    if (!net) continue;
+
+    const side = String(pin.side || 'right').toLowerCase();
+    const stub = 25;
+    let x1 = pin.x, y1 = pin.y;
+    if (side === 'left') x1 -= stub;
+    else if (side === 'right') x1 += stub;
+    else if (side === 'top') y1 += stub;
+    else y1 -= stub;
+
+    if (powerNets.has(net)) {
+      const yUp = (side === 'top') ? y1 : (y1 + 15);
+      const pts = (side === 'top') ? [[pin.x, pin.y], [x1, y1]] : [[pin.x, pin.y], [x1, y1], [x1, yUp]];
+      await eda.sch_SourcePrimitiveWire.add({ ...id3, line: pts, net });
+      await eda.sch_SourcePrimitiveComponent.addNetFlag({ ...id3, type: 'Power', net, x: x1, y: yUp, rotation: 0 });
+    } else if (gndNets.has(net)) {
+      const yDn = (side === 'bottom') ? y1 : (y1 - 15);
+      const pts = (side === 'bottom') ? [[pin.x, pin.y], [x1, y1]] : [[pin.x, pin.y], [x1, y1], [x1, yDn]];
+      await eda.sch_SourcePrimitiveWire.add({ ...id3, line: pts, net: 'GND' });
+      await eda.sch_SourcePrimitiveComponent.addNetFlag({ ...id3, type: 'Ground', net: 'GND', x: x1, y: yDn, rotation: 0 });
+    } else {
+      await eda.sch_SourcePrimitiveWire.add({ ...id3, line: [[pin.x, pin.y], [x1, y1]], net });
+      await eda.sch_SourcePrimitiveAttribute.addNetLabel({ ...id3, net, x: x1, y: y1, rotation: 0 });
+    }
+  }
+}
+
+await eda.sch_SourceDocument.waitForPersistReady({ projectId: pUuid });
+
+// 打开真实原理图标签页
+const schTab = await eda.dmt_EditorControl.openDocument(page.uuid);
+if (schTab) await eda.dmt_EditorControl.waitForDocumentReady(schTab).catch(() => {});
+
+// 5. 打开 PCB 并从原理图全量无弹窗同步真实封装与网表
+const pcbTab = await eda.dmt_EditorControl.openDocument(pcbUuid);
+if (pcbTab) await eda.dmt_EditorControl.waitForDocumentReady(pcbTab);
+const importedToPcb = !!(await eda.pcb_Document.importChanges(schUuid, true));
+
+// 6. 绘制精确驱动板外轮廓（BOARD_OUTLINE = 11）与铜柱定位孔（MULTI = 12）
+const bW = DESIGN.boardWidthMm || 85.6;
+const bH = DESIGN.boardHeightMm || 54.0;
+let outlineCreated = false;
+try {
+  const pts = DESIGN.outlinePointsMm || [];
+  let polyArr = [];
+  if (pts.length >= 3) {
+    polyArr.push(pts[0][0] * MM2MIL, (bH - pts[0][1]) * MM2MIL, 'L');
+    for (let i = 1; i < pts.length; i++) {
+      polyArr.push(pts[i][0] * MM2MIL, (bH - pts[i][1]) * MM2MIL);
+    }
+    polyArr.push(pts[0][0] * MM2MIL, (bH - pts[0][1]) * MM2MIL);
+  } else {
+    polyArr = [0, 0, 'L', bW * MM2MIL, 0, bW * MM2MIL, bH * MM2MIL, 0, bH * MM2MIL, 0, 0];
+  }
+  const poly = eda.pcb_MathPolygon.createPolygon(polyArr);
+  const ol = await eda.pcb_PrimitivePolyline.create('', 11, poly, 8, false);
+  outlineCreated = !!ol;
+} catch (e) {}
+
+let standoffHolesCreated = 0;
+for (const c of (DESIGN.components || [])) {
+  if (c.category === 'Standoff') {
+    try {
+      const drill = (c.pins && c.pins[0] && c.pins[0].drillMm) ? c.pins[0].drillMm : 2.2;
+      const outer = c.bodyWidthMm || 4.6;
+      const h = await eda.pcb_PrimitivePad.create(
+        12, c.refDes, c.xMm * MM2MIL, (bH - c.yMm) * MM2MIL, 0,
+        ['ELLIPSE', outer * MM2MIL, outer * MM2MIL], 'GND', ['ROUND', drill * MM2MIL], 0, 0, 0, true
+      );
+      if (h) standoffHolesCreated++;
+    } catch (e) {}
+  } else if (c.category === 'TouchPad') {
+    try {
+      await eda.pcb_PrimitivePad.create(
+        2, c.refDes, c.xMm * MM2MIL, (bH - c.yMm) * MM2MIL, 0,
+        ['RECT', (c.bodyWidthMm || 10) * MM2MIL, (c.bodyHeightMm || 10) * MM2MIL], 'TOUCH_IN', null
+      );
+    } catch (e) {}
+  }
+}
+
+// 7. 将同步到 PCB 的所有真实立创封装精准摆放到物理坐标（Top=光源朝艺术板，Bottom=驱动电路）
+const compByRef = new Map();
+for (const c of (DESIGN.components || [])) compByRef.set(c.refDes, c);
+const pcbComps = await eda.pcb_PrimitiveComponent.getAll();
+let pcbMovedCount = 0;
+for (const pc of (pcbComps || [])) {
+  const ref = pc.getState_Designator();
+  const spec = compByRef.get(ref);
+  if (!spec) continue;
+  const layer = (spec.side === 'Top') ? 1 : 2;
+  try {
+    await eda.pcb_PrimitiveComponent.modify(pc.getState_PrimitiveId(), {
+      x: spec.xMm * MM2MIL,
+      y: (bH - spec.yMm) * MM2MIL,
+      layer,
+      rotation: spec.rotationDeg || 0
+    });
+    pcbMovedCount++;
+  } catch (e) {}
+}
+
+await eda.pcb_Document.save();
+const finalPcbComps = await eda.pcb_PrimitiveComponent.getAll();
+const livePcbComponents = [];
+for (const pc of (finalPcbComps || [])) {
+  try {
+    const ref = pc.getState_Designator();
+    if (!ref) continue;
+    const xMil = Number(pc.getState_X());
+    const yMil = Number(pc.getState_Y());
+    const layer = Number(pc.getState_Layer());
+    const rot = Number(pc.getState_Rotation() || 0);
+    livePcbComponents.push({
+      refDes: ref,
+      xMm: Number((xMil / MM2MIL).toFixed(3)),
+      yMm: Number((bH - yMil / MM2MIL).toFixed(3)),
+      side: (layer === 1) ? 'Top' : 'Bottom',
+      rotationDeg: Number(rot.toFixed(1))
+    });
+  } catch (e) {}
+}
+return {
+  projectUuid: pUuid,
+  projectName: projTitle,
+  boardName,
+  schPlacedCount,
+  pcbMovedCount,
+  importedToPcb,
+  outlineCreated,
+  standoffHolesCreated,
+  missingDevices,
+  livePcbComponents
+};
+)PCBLG_JS";
+
+            QFile f(jsPath);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                res.error = AppLang::tr("无法写入临时构建脚本。", "Cannot write temporary builder script.");
+            } else {
+                f.write("const DESIGN = ");
+                f.write(payloadBytes);
+                f.write(";\n");
+                f.write(kBuilderBody);
+                f.close();
+
+                emitProgress(35, AppLang::tr("阶段 3/5：正在嘉立创 EDA 中创建工程、放置真实立创原理图符号并自动连线标网...",
+                                             "Stage 3/5: Creating project, placing real LCSC symbols & wiring schematic..."));
+
+                const CliJsonReply invRep = runCliJsonSync(
+                    exePath,
+                    {QStringLiteral("invoke"), QStringLiteral("--session"), sid,
+                     QStringLiteral("--timeout"), QStringLiteral("180000"),
+                     QStringLiteral("--code-file"), jsPath},
+                    190000);
+
+                if (invRep.ok) {
+                    const QJsonObject val = invRep.json.value(QStringLiteral("value")).toObject();
+                    res.ok = true;
+                    res.projectUuid = val.value(QStringLiteral("projectUuid")).toString();
+                    res.projectName = val.value(QStringLiteral("projectName")).toString();
+                    res.boardName = val.value(QStringLiteral("boardName")).toString();
+                    res.schPlacedCount = val.value(QStringLiteral("schPlacedCount")).toInt();
+                    res.pcbMovedCount = val.value(QStringLiteral("pcbMovedCount")).toInt();
+                    res.importedToPcb = val.value(QStringLiteral("importedToPcb")).toBool();
+                    res.outlineCreated = val.value(QStringLiteral("outlineCreated")).toBool();
+                    res.standoffHolesCreated = val.value(QStringLiteral("standoffHolesCreated")).toInt();
+                    res.livePcbComponents = val.value(QStringLiteral("livePcbComponents")).toArray();
+                    if (keepWindowOpen) {
+                        res.sessionId = sid;
+                    }
+                    for (const QJsonValue& mv : val.value(QStringLiteral("missingDevices")).toArray()) {
+                        res.missingDevices.append(mv.toString());
+                    }
+                    emitProgress(96, AppLang::tr("阶段 5/5：已完成原理图连线、PCB 器件摆放与实时坐标回读，正在切至嘉立创 EDA 窗口...",
+                                                 "Stage 5/5: Schematic & PCB placement finished and synced, focusing JLCEDA Pro..."));
+                } else {
+                    res.error = invRep.error.isEmpty()
+                        ? AppLang::tr("嘉立创 EDA 自动化构建原理图/PCB 失败。", "JLCEDA schematic/PCB build failed.")
+                        : invRep.error;
+                }
+            }
+        }
+
+        // 无头模式或构建失败时立即销毁/释放会话；keepWindowOpen=true 且成功时保留会话以便实时回读用户调整后的 PCB 坐标
+        if (!keepWindowOpen || !res.ok) {
+            QStringList closeArgs{QStringLiteral("session"), QStringLiteral("close"), QStringLiteral("--session"), sid};
+            if (!keepWindowOpen) {
+                closeArgs << QStringLiteral("--destroy") << QStringLiteral("true");
+            }
+            runCliJsonSync(exePath, closeArgs, 15000);
+        }
+
+#ifdef Q_OS_WIN
+        if (res.ok && keepWindowOpen) {
+            if (HWND hw = findJlcWindowByProjectHint(QString(), res.projectName)) {
+                bringWindowToFront(hw);
+            }
+        }
+#endif
+        if (res.ok) {
+            emitProgress(100, AppLang::tr("已在嘉立创 EDA 专业版中放好真实原理图与驱动 PCB！",
+                                          "Real schematic & placed driver PCB are now open in JLCEDA Pro!"));
+        }
+
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard, [guard, res, onDone = std::move(onDone)]() {
+            if (guard && onDone) onDone(res);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void JlcEdaCli::readLivePcbLayoutAsync(const QString& exePath,
+                                       const QString& existingSessionId,
+                                       const QString& projectNameHint,
+                                       double boardHeightMm,
+                                       QObject* context,
+                                       std::function<void(const DriverEdaResult&)> onDone)
+{
+    QPointer<QObject> guard(context);
+    runInDetachedThread([exePath, existingSessionId, projectNameHint, boardHeightMm, guard, onDone = std::move(onDone)]() mutable {
+        DriverEdaResult res;
+
+        auto invokeReadOnSession = [&](const QString& sid, const QString& jsPath) -> CliJsonReply {
+            return runCliJsonSync(
+                exePath,
+                {QStringLiteral("invoke"), QStringLiteral("--session"), sid,
+                 QStringLiteral("--timeout"), QStringLiteral("25000"),
+                 QStringLiteral("--code-file"), jsPath},
+                30000);
+        };
+
+        QTemporaryDir tempDir;
+        if (!tempDir.isValid()) {
+            res.error = AppLang::tr("无法创建临时目录。", "Cannot create temporary directory.");
+        } else {
+            const QString jsPath = tempDir.filePath(QStringLiteral("read_live_pcb.js"));
+            const QString jsCode = QStringLiteral(R"PCBLG_READ(
+const MM2MIL = 39.37007874015748;
+const bH = %1;
+let projInfo = null;
+try { projInfo = await eda.dmt_Project.getCurrentProjectInfo(); } catch (e) {}
+let comps = [];
+try { comps = await eda.pcb_PrimitiveComponent.getAll(); } catch (e) { comps = []; }
+if (!comps || comps.length === 0) {
+  try {
+    const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+    if (pcbs && pcbs.length > 0 && pcbs[0].uuid) {
+      await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
+      await new Promise(r => setTimeout(r, 350));
+      comps = await eda.pcb_PrimitiveComponent.getAll();
+    }
+  } catch (e) {}
+}
+const livePcbComponents = [];
+for (const pc of (comps || [])) {
+  try {
+    const ref = pc.getState_Designator();
+    if (!ref) continue;
+    const xMil = Number(pc.getState_X());
+    const yMil = Number(pc.getState_Y());
+    const layer = Number(pc.getState_Layer());
+    const rot = Number(pc.getState_Rotation() || 0);
+    livePcbComponents.push({
+      refDes: ref,
+      xMm: Number((xMil / MM2MIL).toFixed(3)),
+      yMm: Number((bH - yMil / MM2MIL).toFixed(3)),
+      side: (layer === 1) ? 'Top' : 'Bottom',
+      rotationDeg: Number(rot.toFixed(1))
+    });
+  } catch (e) {}
+}
+return {
+  projectUuid: (projInfo && projInfo.uuid) ? String(projInfo.uuid) : '',
+  projectName: (projInfo && (projInfo.friendlyName || projInfo.name)) ? String(projInfo.friendlyName || projInfo.name) : '',
+  livePcbComponents
+};
+)PCBLG_READ").arg(boardHeightMm, 0, 'f', 4);
+
+            QFile f(jsPath);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                res.error = AppLang::tr("无法写入临时回读脚本。", "Cannot write temporary read-back script.");
+            } else {
+                f.write(jsCode.toUtf8());
+                f.close();
+
+                QString activeSid = existingSessionId.trimmed();
+                CliJsonReply invRep;
+                if (!activeSid.isEmpty()) {
+                    invRep = invokeReadOnSession(activeSid, jsPath);
+                }
+
+                // 若原会话已失效或未提供，从 session list 查找处于 open 状态的非无头会话
+                if (!invRep.ok) {
+                    activeSid.clear();
+                    const CliJsonReply listRep = runCliJsonSync(exePath, {QStringLiteral("session"), QStringLiteral("list")}, 10000);
+                    if (listRep.ok) {
+                        const QJsonValue val = listRep.json.value(QStringLiteral("value"));
+                        const QJsonArray arr = val.isArray()
+                            ? val.toArray()
+                            : val.toObject().value(QStringLiteral("sessions")).toArray();
+                        QString fallbackSid;
+                        for (const QJsonValue& sv : arr) {
+                            const QJsonObject so = sv.toObject();
+                            const QString st = so.value(QStringLiteral("status")).toString().toLower();
+                            const bool headless = so.value(QStringLiteral("headless")).toBool(false);
+                            const QString sid = so.value(QStringLiteral("sessionId")).toString().trimmed();
+                            const QString title = so.value(QStringLiteral("title")).toString();
+                            if (sid.isEmpty() || st != QStringLiteral("open") || headless) continue;
+                            if (!projectNameHint.isEmpty() && title.contains(projectNameHint, Qt::CaseInsensitive)) {
+                                activeSid = sid;
+                                break;
+                            }
+                            if (fallbackSid.isEmpty()) fallbackSid = sid;
+                        }
+                        if (activeSid.isEmpty()) activeSid = fallbackSid;
+                    }
+                    if (!activeSid.isEmpty()) {
+                        invRep = invokeReadOnSession(activeSid, jsPath);
+                    }
+                }
+
+                if (invRep.ok) {
+                    const QJsonObject val = invRep.json.value(QStringLiteral("value")).toObject();
+                    res.ok = true;
+                    res.sessionId = activeSid;
+                    res.projectUuid = val.value(QStringLiteral("projectUuid")).toString();
+                    res.projectName = val.value(QStringLiteral("projectName")).toString();
+                    res.livePcbComponents = val.value(QStringLiteral("livePcbComponents")).toArray();
+                    res.pcbMovedCount = res.livePcbComponents.size();
+                    if (res.livePcbComponents.isEmpty()) {
+                        res.ok = false;
+                        res.error = AppLang::tr(
+                            "嘉立创 EDA 当前工程的 PCB 中未读取到已放置封装，请先点击步骤 ① 在嘉立创中生成原理图与 PCB。",
+                            "No placed PCB components were found in the active JLCEDA project. Please run Step 1 first.");
+                    }
+                } else {
+                    res.error = invRep.error.isEmpty()
+                        ? AppLang::tr("未找到活动的嘉立创 EDA 会话，请先点击步骤 ① 在嘉立创中生成并打开驱动 PCB。",
+                                      "No active JLCEDA Pro session found. Please click Step 1 to build & open the driver PCB first.")
+                        : invRep.error;
+                }
+            }
         }
 
         if (!guard) return;

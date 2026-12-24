@@ -1,8 +1,11 @@
 #ifndef JLCEDACLI_H
 #define JLCEDACLI_H
 
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <functional>
 
 /**
@@ -76,6 +79,45 @@ public:
                                       QObject* context,
                                       std::function<void(int, const QString&)> onProgress,
                                       std::function<void(const ActionResult&)> onDone);
+
+    struct DriverEdaResult {
+        bool ok = false;
+        QString sessionId;
+        QString projectUuid;
+        QString projectName;
+        QString boardName;
+        int schPlacedCount = 0;
+        int pcbMovedCount = 0;
+        bool importedToPcb = false;
+        bool outlineCreated = false;
+        int standoffHolesCreated = 0;
+        QJsonArray livePcbComponents; // 从嘉立创真实 PCB 回读的器件坐标 [{refDes, xMm, yMm, side, rotationDeg}]
+        QStringList missingDevices;
+        QString error;
+    };
+
+    /**
+     * @brief 通过嘉立创 EDA 专业版 CLI 在真实工程中放置立创官方原理图符号、自动连线标网，
+     *        同步导入 PCB 真实封装并按物理坐标摆好正面光源与背面驱动器件、板框及铜柱定位孔，
+     *        并回读嘉立创 PCB 中实际的器件坐标供热仿真使用。
+     */
+    static void buildDriverCircuitInEdaAsync(const QString& exePath,
+                                             const QJsonObject& designPayload,
+                                             bool keepWindowOpen,
+                                             QObject* context,
+                                             std::function<void(int, const QString&)> onProgress,
+                                             std::function<void(const DriverEdaResult&)> onDone);
+
+    /**
+     * @brief 从正在运行的嘉立创 EDA 专业版 PCB 窗口中实时回读所有已摆放器件的真实物理坐标与所在层，
+     *        供本软件在真实 PCB 布局基础上运行 2D 空间热仿真与电路核算。
+     */
+    static void readLivePcbLayoutAsync(const QString& exePath,
+                                       const QString& existingSessionId,
+                                       const QString& projectNameHint,
+                                       double boardHeightMm,
+                                       QObject* context,
+                                       std::function<void(const DriverEdaResult&)> onDone);
 
     static void releaseSessionAsync(const QString& exePath,
                                     const QString& sessionId,

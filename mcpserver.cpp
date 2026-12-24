@@ -290,10 +290,15 @@ QJsonArray McpServer::tools()
         bat.insert(QStringLiteral("default"), 1000);
         p.insert(QStringLiteral("batteryCapacityMah"), bat);
         p.insert(QStringLiteral("heatmapPath"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：将朗伯体光学照度均匀度热力图保存为 PNG 的输出路径")));
+        p.insert(QStringLiteral("thermalPath"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：将 2D PCB 空间温度场热力图保存为 PNG 的输出路径")));
+        p.insert(QStringLiteral("includeChargingHeat"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否叠加锂电充电芯片（TP4056/TP4057）线性充电热源（边充边亮最坏态）")));
+        QJsonObject useEda = schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否优先采用最近一次嘉立创 EDA 生成/同步的真实 PCB 器件坐标进行 2D 热仿真（默认 true）"));
+        useEda.insert(QStringLiteral("default"), true);
+        p.insert(QStringLiteral("useEdaLayout"), useEda);
         QJsonObject inc = schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：是否在返回中附带完整器件/焊盘/网表 JSON（默认 false）"));
         inc.insert(QStringLiteral("default"), false);
         p.insert(QStringLiteral("includeDesign"), inc);
-        result.append(tool(QStringLiteral("backlight_simulate"), QStringLiteral("实时运行背光驱动电路非线性 I-V、电压扫描、温升、电阻余量与朗伯体光学均匀度热力图仿真"), p, QJsonArray{}));
+        result.append(tool(QStringLiteral("backlight_simulate"), QStringLiteral("运行背光驱动电路非线性 I-V、2D PCB 空间温度场热仿真（优先使用嘉立创 EDA 同步的真实 PCB 器件坐标）、电阻余量与光学均匀度仿真"), p, QJsonArray{}));
     }
     {
         QJsonObject p;
@@ -301,7 +306,22 @@ QJsonArray McpServer::tools()
         p.insert(QStringLiteral("projectName"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：工程/文件前缀名（默认 Backlight_Driver）")));
         p.insert(QStringLiteral("pwmDutyPct"), schemaProperty(QStringLiteral("number"), QStringLiteral("可选：SPICE 与仿真所用的 PWM 占空比（5..100%，默认 100）")));
         p.insert(QStringLiteral("batteryCapacityMah"), schemaProperty(QStringLiteral("integer"), QStringLiteral("可选：续航估算所用的电池容量 mAh（默认 1000）")));
-        result.append(tool(QStringLiteral("backlight_export_stage2"), QStringLiteral("一键导出背光驱动板全套阶段 2 资料（嘉立创 SMT BOM/CPL CSV、SPICE .cir 网表、矢量原理图 .svg、嘉立创专业版 .esch2 原理图、JSON 报告与光学热力图 PNG）"), p, QJsonArray{QStringLiteral("directory")}));
+        p.insert(QStringLiteral("includeChargingHeat"), schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：2D PCB 热仿真是否计入充电芯片发热")));
+        result.append(tool(QStringLiteral("backlight_export_stage2"), QStringLiteral("一键导出背光驱动板制造与仿真资料（嘉立创 SMT BOM/CPL CSV、SPICE .cir、2D PCB 热力图、光学热力图与 JSON 报告）"), p, QJsonArray{QStringLiteral("directory")}));
+    }
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("projectName"), schemaProperty(QStringLiteral("string"), QStringLiteral("可选：在嘉立创 EDA 中创建的工程名前缀（默认 PCB_Backlight_Driver）")));
+        QJsonObject keep = schemaProperty(QStringLiteral("boolean"), QStringLiteral("可选：生成后是否保留可见嘉立创 EDA 窗口与会话（默认 true；自动化无头测试可传 false）"));
+        keep.insert(QStringLiteral("default"), true);
+        p.insert(QStringLiteral("keepWindowOpen"), keep);
+        result.append(tool(QStringLiteral("backlight_open_in_eda"), QStringLiteral("步骤 ①：非阻塞调用嘉立创 EDA 专业版创建真实工程、放置立创官方原理图符号并自动连线标网、同步导入 PCB 真实封装并按物理坐标摆好器件与板框/铜柱孔，同时回读真实 PCB 坐标（配合 backlight_eda_status 轮询）"), p, QJsonArray{}));
+    }
+    {
+        result.append(tool(QStringLiteral("backlight_sync_from_eda"), QStringLiteral("步骤 ②：非阻塞从已打开的嘉立创 EDA 专业版 PCB 窗口实时回读当前器件物理坐标与层信息（用户在 EDA 中拖动器件后可调用本工具刷新，配合 backlight_eda_status 轮询后调用 backlight_simulate 重算 2D 热仿真）"), QJsonObject()));
+    }
+    {
+        result.append(tool(QStringLiteral("backlight_eda_status"), QStringLiteral("非阻塞查询嘉立创 EDA 驱动原理图/PCB 构建或坐标同步的实时进度与结果"), QJsonObject()));
     }
     result.append(tool(QStringLiteral("app_state"), QStringLiteral("读取应用状态"), QJsonObject()));
     return result;

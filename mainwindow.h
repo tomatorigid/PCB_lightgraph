@@ -37,6 +37,7 @@ class Pcb3DPreviewWidget;
 #include "eprj3exporter.h"
 #include "tutorialguide.h"
 #include <QPointer>
+#include <QJsonArray>
 #include <memory>
 class QListWidget;
 class RegionSlider;
@@ -464,6 +465,29 @@ private:
         qint64 finishedAtMs = 0;
     };
     Jlc3DTaskState m_jlc3dTask;
+
+    // MCP 非阻塞嘉立创 EDA 背光驱动板真实原理图+PCB 构建任务状态
+    struct BacklightEdaTaskState {
+        QString state = QStringLiteral("idle"); // "idle" | "detecting" | "running" | "done" | "error"
+        int percent = 0;
+        QString stage;
+        QString error;
+        QString exePath;
+        QString sessionId;
+        QString projectUuid;
+        QString projectName;
+        QString boardName;
+        int schPlacedCount = 0;
+        int pcbMovedCount = 0;
+        bool importedToPcb = false;
+        bool outlineCreated = false;
+        int standoffHolesCreated = 0;
+        QStringList missingDevices;
+        QJsonArray livePcbComponents;
+        qint64 startedAtMs = 0;
+        qint64 finishedAtMs = 0;
+    };
+    BacklightEdaTaskState m_blEdaTask;
     QString m_lastExportedEprj3Path;
     QSlider *s_ledIntensity; // 灯光中心不透明度控制 (0-255)
     QCheckBox *check_showLEDOverlay; // 在主预览上叠加显示灯光与范围
@@ -569,6 +593,9 @@ private:
     QCheckBox *check_blFil53 = nullptr;
     QLabel *m_blFixedColorLabel = nullptr;
     QComboBox *combo_blFixedColor = nullptr;
+    QWidget *m_lightLegacyAutoRow = nullptr;
+    QLabel *m_lightManagedHintLabel = nullptr;
+    QSlider *s_blLedCount = nullptr;
     QPushButton *m_btnBlAutoLayout = nullptr;
     QPushButton *m_btnBlSimulate = nullptr;
     QPointer<QDialog> m_backlightSimDialog;

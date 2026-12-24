@@ -804,26 +804,75 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestForAssembly(
     if (assemblyCfg.allowFil26mm) allowedLengthsMm.append(26);
     if (assemblyCfg.allowFil38mm) allowedLengthsMm.append(38);
     if (assemblyCfg.allowFil53mm) allowedLengthsMm.append(53);
-    if (allowedLengthsMm.isEmpty()) allowedLengthsMm.append(38);
+    if (allowedLengthsMm.isEmpty()) allowedLengthsMm.append(26);
 
-    const float minFilClearPx = float(qMax(10.0, 5.5 * pxPerMm));
-    const double padMarginPx = qMax(edgeMargin, 2.5 * pxPerMm);
+    const float minFilClearPx = float(qMax(8.0, 4.2 * pxPerMm));
+    const double padMarginPx = qMax(edgeMargin, 2.0 * pxPerMm);
+    const double filStandoffClearPx = (0.5 * BacklightAssembly::standoffOuterDiameterMm(assemblyCfg.standoffSpec) + 1.2) * pxPerMm;
+
+    auto pointSafeFil = [&](double x, double y) -> bool {
+        if (!pointInsideSafeBoard(boardShape, x, y, w, h, padMarginPx)) return false;
+        for (const QPointF& sc : standoffCentersPx) {
+            if (std::hypot(x - sc.x(), y - sc.y()) < filStandoffClearPx) return false;
+        }
+        return true;
+    };
 
     auto segmentSafeAll = [&](const QPointF& a, const QPointF& b) -> bool {
+        if (!pointSafeFil(a.x(), a.y()) || !pointSafeFil(b.x(), b.y())) return false;
         const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
-        const int steps = qMax(10, int(std::ceil(len / 3.0)));
-        for (int i = 0; i <= steps; ++i) {
+        const int steps = qMax(10, int(std::ceil(len / 4.0)));
+        for (int i = 1; i < steps; ++i) {
             const double t = double(i) / double(steps);
-            if (!pointSafeAll(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t, padMarginPx)) {
+            if (!pointSafeFil(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t)) {
                 return false;
             }
         }
         return true;
     };
 
+    // 评估一根候选灯丝沿发光段覆盖的透光权重（越高越贴合透光区）
+    auto scoreSegmentCoverage = [&](const QPointF& a, const QPointF& b, double& outR, double& outG, double& outB) -> double {
+        double score = 0.0;
+        double sr = 0.0, sg = 0.0, sb = 0.0, cw = 0.0;
+        const int evalPts = 13;
+        for (int i = 0; i < evalPts; ++i) {
+            const double t = 0.10 + 0.80 * (double(i) / double(evalPts - 1));
+            const int px = qBound(0, int(std::round(a.x() + (b.x() - a.x()) * t)), w - 1);
+            const int py = qBound(0, int(std::round(a.y() + (b.y() - a.y()) * t)), h - 1);
+            const int gx = qBound(0, px / step, gw - 1);
+            const int gy = qBound(0, py / step, gh - 1);
+            const float wt = gridWeights[gy * gw + gx];
+            score += double(wt) + 0.05;
+            if (wt > 0.01f) {
+                const QRgb rgb = src.pixel(px, py);
+                sr += double(qRed(rgb)) * double(wt);
+                sg += double(qGreen(rgb)) * double(wt);
+                sb += double(qBlue(rgb)) * double(wt);
+                cw += double(wt);
+            }
+        }
+        if (cw > 1e-6) {
+            outR = sr / cw; outG = sg / cw; outB = sb / cw;
+        } else {
+            outR = 255.0; outG = 224.0; outB = 158.0;
+        }
+        return score;
+    };
+
+    auto clashesExisting = [&](const QPointF& p0, const QPointF& p1) -> bool {
+        for (const LEDStrip& existing : result) {
+            if (segmentToSegmentDistance(p0, p1, QPointF(existing.start), QPointF(existing.end)) < minFilClearPx) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 1. 基于透光簇优先放置（同时测试主轴角 + 标准水平0°/垂直90°/±45°角，并在2D方向大幅滑移寻找板内最优位置）
     for (const ClusterStats& st : stats) {
         if (result.size() >= kCount) break;
-        if (st.count < 3 || st.totalW <= 1e-6) continue;
+        if (st.count < 2 || st.totalW <= 1e-6) continue;
 
         const double vxx = st.cxx / st.totalW;
         const double vxy = st.cxy / st.totalW;
@@ -841,18 +890,8 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestForAssembly(
             ux = 0.0; uy = 1.0;
         }
 
-        double centerX = st.cx, centerY = st.cy;
-        if (!pointSafeAll(centerX, centerY, padMarginPx)) {
-            double bestD2 = 1e30;
-            bool found = false;
-            for (const Sample& sp : samples) {
-                if (sp.cluster != st.id) continue;
-                if (!pointSafeAll(double(sp.x), double(sp.y), padMarginPx)) continue;
-                const double d2 = std::pow(double(sp.x) - st.cx, 2) + std::pow(double(sp.y) - st.cy, 2);
-                if (d2 < bestD2) { bestD2 = d2; centerX = double(sp.x); centerY = double(sp.y); found = true; }
-            }
-            if (!found) continue;
-        }
+        double centerX = qBound(padMarginPx, st.cx, double(w) - padMarginPx);
+        double centerY = qBound(padMarginPx, st.cy, double(h) - padMarginPx);
 
         const double idealLenMm = (2.6 * std::sqrt(qMax(0.0, lambdaMax))) / qMax(1e-4, pxPerMm);
         QVector<int> orderedSpecs = allowedLengthsMm;
@@ -860,43 +899,68 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestForAssembly(
             return std::abs(double(a) - idealLenMm) < std::abs(double(b) - idealLenMm);
         });
 
+        const double baseAngle = std::atan2(uy, ux);
+        const double kRad = 3.14159265358979323846 / 180.0;
+        const QVector<double> candAngles = {
+            baseAngle,
+            0.0,
+            90.0 * kRad,
+            45.0 * kRad,
+            -45.0 * kRad,
+            baseAngle + 90.0 * kRad,
+            30.0 * kRad,
+            -30.0 * kRad,
+            60.0 * kRad,
+            -60.0 * kRad
+        };
+
         bool placed = false;
         QPointF bestP0, bestP1;
         int bestSpecMm = 0;
+        double bestScore = -1.0;
 
-        // 依次尝试最匹配长度与可选替代角度（主轴 + 微调角度 + 水平/垂直），确保严格定长放入板框内
-        const double baseAngle = std::atan2(uy, ux);
-        static const double kAngleOffsetsDeg[] = {0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 90.0};
         for (int specMm : orderedSpecs) {
             const double halfLenPx = 0.5 * double(specMm) * pxPerMm;
-            for (double deg : kAngleOffsetsDeg) {
-                const double a = baseAngle + deg * (3.14159265358979323846 / 180.0);
+            // 若该规格物理长度本身就超出板框对角安全跨度，直接跳过尝试更短规格
+            if (double(specMm) + 4.0 > std::hypot(physMm.width(), physMm.height())) continue;
+
+            for (double a : candAngles) {
                 const double dx = std::cos(a);
                 const double dy = std::sin(a);
-                // 支持沿主轴小幅平移，以避开一侧圆角或铜柱孔
-                static const double kShiftFracs[] = {0.0, 0.15, -0.15, 0.30, -0.30};
-                for (double sf : kShiftFracs) {
-                    const double mx = centerX + dx * (sf * halfLenPx);
-                    const double my = centerY + dy * (sf * halfLenPx);
-                    const QPointF p0(mx - dx * halfLenPx, my - dy * halfLenPx);
-                    const QPointF p1(mx + dx * halfLenPx, my + dy * halfLenPx);
-                    if (!segmentSafeAll(p0, p1)) continue;
-                    bool overlaps = false;
-                    for (const LEDStrip& existing : result) {
-                        if (segmentToSegmentDistance(p0, p1, QPointF(existing.start), QPointF(existing.end)) < minFilClearPx) {
-                            overlaps = true;
-                            break;
+                const double nx = -dy;
+                const double ny = dx;
+
+                // 先把中心拉回能容纳该角度半长的安全区间内，再做轴向 + 法向多点搜索
+                const double reqX = std::abs(dx) * halfLenPx + padMarginPx + 1.0;
+                const double reqY = std::abs(dy) * halfLenPx + padMarginPx + 1.0;
+                if (reqX * 2.0 > double(w) || reqY * 2.0 > double(h)) continue;
+                const double clampedCx = qBound(reqX, centerX, double(w) - reqX);
+                const double clampedCy = qBound(reqY, centerY, double(h) - reqY);
+
+                static const double kAxialShifts[] = {0.0, 0.25, -0.25, 0.55, -0.55, 0.85, -0.85};
+                static const double kNormShifts[]  = {0.0, 0.22, -0.22, 0.45, -0.45};
+                for (double af : kAxialShifts) {
+                    for (double nf : kNormShifts) {
+                        const double mx = qBound(reqX, clampedCx + dx * (af * halfLenPx) + nx * (nf * halfLenPx), double(w) - reqX);
+                        const double my = qBound(reqY, clampedCy + dy * (af * halfLenPx) + ny * (nf * halfLenPx), double(h) - reqY);
+                        const QPointF p0(mx - dx * halfLenPx, my - dy * halfLenPx);
+                        const QPointF p1(mx + dx * halfLenPx, my + dy * halfLenPx);
+                        if (!segmentSafeAll(p0, p1)) continue;
+                        if (clashesExisting(p0, p1)) continue;
+
+                        double dr = 0.0, dg = 0.0, db = 0.0;
+                        const double cov = scoreSegmentCoverage(p0, p1, dr, dg, db);
+                        const double distPen = std::hypot(mx - centerX, my - centerY) / qMax(1.0, shortSide);
+                        const double sc = cov - distPen * 1.2;
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestP0 = p0;
+                            bestP1 = p1;
+                            bestSpecMm = specMm;
+                            placed = true;
                         }
                     }
-                    if (!overlaps) {
-                        bestP0 = p0;
-                        bestP1 = p1;
-                        bestSpecMm = specMm;
-                        placed = true;
-                        break;
-                    }
                 }
-                if (placed) break;
             }
             if (placed) break;
         }
@@ -912,6 +976,80 @@ QVector<LEDStrip> LEDLayoutEngine::autoSuggestForAssembly(
         fil.filamentLengthMm = bestSpecMm;
         fil.color = pickCatalogColor(st, fil.catalogColorId);
         result.append(fil);
+    }
+
+    // 2. 全板滑动网格兜底：当透光质心靠近边角/铜柱导致簇放置不足目标数（甚至为 0）时，
+    //    在板内安全区域按水平/垂直/斜向全局扫描，按覆盖透光权重贪心补足灯丝
+    if (result.size() < kCount) {
+        QVector<int> shortFirst = allowedLengthsMm;
+        std::sort(shortFirst.begin(), shortFirst.end()); // 最容易放进板框的规格兜底优先
+        const double kRad = 3.14159265358979323846 / 180.0;
+        const QVector<double> scanAngles = {0.0, 90.0 * kRad, 45.0 * kRad, -45.0 * kRad};
+
+        while (result.size() < kCount) {
+            bool foundAny = false;
+            QPointF bestP0, bestP1;
+            int bestSpecMm = 0;
+            double bestScore = -1.0;
+            double bestR = 255.0, bestG = 224.0, bestB = 158.0;
+
+            for (int specMm : shortFirst) {
+                const double halfLenPx = 0.5 * double(specMm) * pxPerMm;
+                for (double a : scanAngles) {
+                    const double dx = std::cos(a);
+                    const double dy = std::sin(a);
+                    const double reqX = std::abs(dx) * halfLenPx + padMarginPx + 1.0;
+                    const double reqY = std::abs(dy) * halfLenPx + padMarginPx + 1.0;
+                    if (reqX * 2.0 > double(w) || reqY * 2.0 > double(h)) continue;
+
+                    const int nxSteps = 7;
+                    const int nySteps = 7;
+                    for (int iy = 0; iy < nySteps; ++iy) {
+                        const double fy = (nySteps == 1) ? 0.5 : (double(iy) / double(nySteps - 1));
+                        const double my = reqY + fy * (double(h) - 2.0 * reqY);
+                        for (int ix = 0; ix < nxSteps; ++ix) {
+                            const double fx = (nxSteps == 1) ? 0.5 : (double(ix) / double(nxSteps - 1));
+                            const double mx = reqX + fx * (double(w) - 2.0 * reqX);
+                            const QPointF p0(mx - dx * halfLenPx, my - dy * halfLenPx);
+                            const QPointF p1(mx + dx * halfLenPx, my + dy * halfLenPx);
+                            if (!segmentSafeAll(p0, p1)) continue;
+                            if (clashesExisting(p0, p1)) continue;
+
+                            double cr = 255.0, cg = 224.0, cb = 158.0;
+                            const double cov = scoreSegmentCoverage(p0, p1, cr, cg, cb);
+                            if (cov > bestScore) {
+                                bestScore = cov;
+                                bestP0 = p0;
+                                bestP1 = p1;
+                                bestSpecMm = specMm;
+                                bestR = cr; bestG = cg; bestB = cb;
+                                foundAny = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!foundAny) break;
+
+            LEDStrip fil;
+            fil.start = QPoint(qBound(0, int(std::round(bestP0.x())), w - 1),
+                               qBound(0, int(std::round(bestP0.y())), h - 1));
+            fil.end   = QPoint(qBound(0, int(std::round(bestP1.x())), w - 1),
+                               qBound(0, int(std::round(bestP1.y())), h - 1));
+            fil.radius = ledRadius;
+            fil.isPoint = false;
+            fil.filamentLengthMm = bestSpecMm;
+            if (assemblyCfg.fixedCatalogColor >= 0 && assemblyCfg.fixedCatalogColor < BacklightAssemblyConfig::CatalogColorCount) {
+                fil.catalogColorId = assemblyCfg.fixedCatalogColor;
+            } else {
+                fil.catalogColorId = BacklightAssembly::matchCatalogColor(
+                    QColor(qBound(0, int(std::round(bestR)), 255),
+                           qBound(0, int(std::round(bestG)), 255),
+                           qBound(0, int(std::round(bestB)), 255)));
+            }
+            fil.color = BacklightAssembly::catalogColorInfo(fil.catalogColorId).renderColor;
+            result.append(fil);
+        }
     }
 
     return result;

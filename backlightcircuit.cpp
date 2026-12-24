@@ -41,7 +41,7 @@ int nearestE24Ohm(double target) {
 }
 
 QString resistorLcscCode(int ohm, int passivePkg) {
-    // 常用立创基础库贴片电阻编号（含 CC 5.1kΩ、上拉/下拉 10kΩ、编程 2kΩ、指示 1kΩ 及常见限流值）
+    // 经本机嘉立创专业版器件库核实的常用立创贴片电阻编号（其余阻值保留标准阻值说明供 EDA 动态检索）
     if (passivePkg == BacklightAssemblyConfig::Pkg0603) {
         switch (ohm) {
         case 10:    return QStringLiteral("C22859");
@@ -51,14 +51,13 @@ QString resistorLcscCode(int ohm, int passivePkg) {
         case 47:    return QStringLiteral("C23182");
         case 68:    return QStringLiteral("C23212");
         case 100:   return QStringLiteral("C22775");
-        case 110:   return QStringLiteral("C25804");
         case 120:   return QStringLiteral("C22787");
         case 150:   return QStringLiteral("C22808");
         case 1000:  return QStringLiteral("C21190");
-        case 2000:  return QStringLiteral("C22975");
-        case 5100:  return QStringLiteral("C23186");
-        case 10000: return QStringLiteral("C25804");
-        default:    return QStringLiteral("LCSC-R0603-%1R").arg(ohm);
+        case 2000:  return QStringLiteral("C269421");
+        case 5100:  return QStringLiteral("C269716");
+        case 10000: return QStringLiteral("C2904526");
+        default:    return QStringLiteral("R0603-%1R").arg(ohm);
         }
     }
     if (passivePkg == BacklightAssemblyConfig::Pkg1206) {
@@ -73,15 +72,15 @@ QString resistorLcscCode(int ohm, int passivePkg) {
         case 30:    return QStringLiteral("C17960");
         case 33:    return QStringLiteral("C17966");
         case 47:    return QStringLiteral("C17982");
-        case 100:   return QStringLiteral("C17901");
+        case 100:   return QStringLiteral("C325893");
         case 1000:  return QStringLiteral("C4410");
-        case 2000:  return QStringLiteral("C17935");
-        case 5100:  return QStringLiteral("C17994");
-        case 10000: return QStringLiteral("C17902");
-        default:    return QStringLiteral("LCSC-R1206-%1R").arg(ohm);
+        case 2000:  return QStringLiteral("C325895");
+        case 5100:  return QStringLiteral("C325932");
+        case 10000: return QStringLiteral("C269766");
+        default:    return QStringLiteral("R1206-%1R").arg(ohm);
         }
     }
-    // 0805 默认
+    // 0805 默认（均已实测核实立创 C 编号）
     switch (ohm) {
     case 10:    return QStringLiteral("C17414");
     case 22:    return QStringLiteral("C17560");
@@ -93,18 +92,18 @@ QString resistorLcscCode(int ohm, int passivePkg) {
     case 120:   return QStringLiteral("C17440");
     case 150:   return QStringLiteral("C17471");
     case 1000:  return QStringLiteral("C17513");
-    case 2000:  return QStringLiteral("C17530");
-    case 5100:  return QStringLiteral("C27834");
-    case 10000: return QStringLiteral("C17414");
-    default:    return QStringLiteral("LCSC-R0805-%1R").arg(ohm);
+    case 2000:  return QStringLiteral("C269745");
+    case 5100:  return QStringLiteral("C269748");
+    case 10000: return QStringLiteral("C269742");
+    default:    return QStringLiteral("R0805-%1R").arg(ohm);
     }
 }
 
 QString smdLedLcscCode(int smdPackage, int colorId) {
-    // 常见立创商城贴片 LED 编号表（6 色 × 3 封装）
-    static const char* k0603[6] = {"C72038", "C2290", "C2286", "C72041", "C5149202", "C72043"};
-    static const char* k0805[6] = {"C2297",  "C34499", "C84256", "C2293", "C2843785", "C2296"};
-    static const char* k2835[6] = {"C2843778", "C114587", "C2985977", "C2843780", "C2985981", "C2843782"};
+    // 经本机嘉立创专业版库实测核实的常见贴片 LED 编号表（顺序：暖白/冷白/红/蓝/粉/绿）
+    static const char* k0603[6] = {"C72038", "C2290",  "C2286",  "C72041", "C2286",  "C72043"};
+    static const char* k0805[6] = {"C2296",  "C34499", "C84256", "C2293",  "C34499", "C2297"};
+    static const char* k2835[6] = {"C34499", "C34499", "C84256", "C2293",  "C34499", "C2297"};
     const int c = qBound(0, colorId, 5);
     if (smdPackage == BacklightAssemblyConfig::Smd0603) return QString::fromLatin1(k0603[c]);
     if (smdPackage == BacklightAssemblyConfig::Smd2835) return QString::fromLatin1(k2835[c]);
@@ -344,6 +343,20 @@ QJsonObject SimulationResult::toJson() const {
     opt["advice"] = adv;
     o["optical"] = opt;
 
+    QJsonObject th;
+    th["valid"] = thermal.valid;
+    th["includeChargingHeat"] = thermal.includeChargingHeat;
+    th["ambientTempC"] = std::round(thermal.ambientTempC * 10.0) / 10.0;
+    th["maxTempC"] = std::round(thermal.maxTempC * 10.0) / 10.0;
+    th["avgTempC"] = std::round(thermal.avgTempC * 10.0) / 10.0;
+    th["maxDeltaTC"] = std::round(thermal.maxDeltaTC * 10.0) / 10.0;
+    th["hotspotRefDes"] = thermal.hotspotRefDes;
+    th["hotspotDetail"] = thermal.hotspotDetail;
+    QJsonArray thAdv;
+    for (const QString& a : thermal.advice) thAdv.append(a);
+    th["advice"] = thAdv;
+    o["thermal"] = th;
+
     QJsonArray wArr;
     for (const QString& w : warnings) wArr.append(w);
     o["warnings"] = wArr;
@@ -362,6 +375,7 @@ QJsonObject Stage2ExportResult::toJson() const {
         {"schematicEsch2Path", schematicEsch2Path},
         {"netlistJsonPath", netlistJsonPath},
         {"heatmapPngPath", heatmapPngPath},
+        {"thermalPngPath", thermalPngPath},
         {"componentCount", componentCount},
         {"smtComponentCount", smtComponentCount},
         {"netCount", netCount}
@@ -430,24 +444,26 @@ CircuitDesign generateDesign(
     {
         CircuitComponent j1;
         j1.refDes = QStringLiteral("J1");
-        j1.value = QStringLiteral("TYPE-C-6P");
+        j1.value = QStringLiteral("TYPE-C-31-M-17");
         j1.category = QStringLiteral("Connector");
-        j1.footprint = QStringLiteral("USB-C-SMD_TYPE-C-31-M-12");
-        j1.lcscPart = QStringLiteral("C2765186");
-        j1.description = QStringLiteral("USB Type-C 6P 仅供电母座");
+        j1.footprint = QStringLiteral("USB-C-SMD_TYPE-C-31-M-17");
+        j1.lcscPart = QStringLiteral("C283540");
+        j1.description = QStringLiteral("USB Type-C 6P 仅供电母座 (立创标准件)");
         j1.side = QStringLiteral("Bottom");
         j1.xMm = usbPt.x();
         j1.yMm = usbPt.y();
         j1.rotationDeg = usbRot;
         j1.bodyWidthMm = 9.0;
         j1.bodyHeightMm = 7.3;
+        // 严格对齐立创 C283540 官方符号引脚号（1=B12 GND, 2=B9 VBUS, 3=A5 CC1, 4=B5 CC2, 5=A9 VBUS, 6=A12 GND, 0=壳体GND）
         j1.pins = {
-            {QStringLiteral("A1B12"), QStringLiteral("GND"),  -3.2, -2.5, 0.6, 1.8, 0.0, QStringLiteral("GND")},
-            {QStringLiteral("A4B9"),  QStringLiteral("VBUS"), -1.8, -2.5, 0.6, 1.8, 0.0, QStringLiteral("VBUS")},
-            {QStringLiteral("A5"),    QStringLiteral("CC1"),  -0.6, -2.5, 0.5, 1.8, 0.0, QStringLiteral("CC1")},
-            {QStringLiteral("B5"),    QStringLiteral("CC2"),  +0.6, -2.5, 0.5, 1.8, 0.0, QStringLiteral("CC2")},
-            {QStringLiteral("B4A9"),  QStringLiteral("VBUS"), +1.8, -2.5, 0.6, 1.8, 0.0, QStringLiteral("VBUS")},
-            {QStringLiteral("B1A12"), QStringLiteral("GND"),  +3.2, -2.5, 0.6, 1.8, 0.0, QStringLiteral("GND")}
+            {QStringLiteral("1"), QStringLiteral("B12"), -3.2, -2.5, 0.6, 1.8, 0.0, QStringLiteral("GND")},
+            {QStringLiteral("2"), QStringLiteral("B9"),  -1.8, -2.5, 0.6, 1.8, 0.0, QStringLiteral("VBUS")},
+            {QStringLiteral("3"), QStringLiteral("A5"),  -0.6, -2.5, 0.5, 1.8, 0.0, QStringLiteral("CC1")},
+            {QStringLiteral("4"), QStringLiteral("B5"),  +0.6, -2.5, 0.5, 1.8, 0.0, QStringLiteral("CC2")},
+            {QStringLiteral("5"), QStringLiteral("A9"),  +1.8, -2.5, 0.6, 1.8, 0.0, QStringLiteral("VBUS")},
+            {QStringLiteral("6"), QStringLiteral("A12"), +3.2, -2.5, 0.6, 1.8, 0.0, QStringLiteral("GND")},
+            {QStringLiteral("0"), QStringLiteral("SH"),   0.0,  0.0, 1.0, 1.8, 0.0, QStringLiteral("GND")}
         };
         d.components.append(j1);
 
@@ -515,7 +531,7 @@ CircuitDesign generateDesign(
             const bool isLgs = (cfg.chargerIc == BacklightAssemblyConfig::ChargerLGS4056H);
             uChg.value = isLgs ? QStringLiteral("LGS4056H") : QStringLiteral("TP4056");
             uChg.footprint = QStringLiteral("SOP-8-EP");
-            uChg.lcscPart = isLgs ? QStringLiteral("C5139878") : QStringLiteral("C16581");
+            uChg.lcscPart = isLgs ? QStringLiteral("C5370934") : QStringLiteral("C16581");
             uChg.description = QStringLiteral("单节锂电线性充电 IC (1A, 默认 RPROG=2kΩ 580mA)");
             uChg.bodyWidthMm = 5.0; uChg.bodyHeightMm = 4.0;
             uChg.pins = {
@@ -526,7 +542,8 @@ CircuitDesign generateDesign(
                 {QStringLiteral("5"), QStringLiteral("BAT"),   +1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("VBAT")},
                 {QStringLiteral("6"), QStringLiteral("STDBY"), +0.635, +2.6, 0.6, 1.5, 0.0, QStringLiteral("STDBY")},
                 {QStringLiteral("7"), QStringLiteral("CHRG"),  -0.635, +2.6, 0.6, 1.5, 0.0, QStringLiteral("CHRG")},
-                {QStringLiteral("8"), QStringLiteral("CE"),    -1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("VBUS")}
+                {QStringLiteral("8"), QStringLiteral("CE"),    -1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("VBUS")},
+                {QStringLiteral("9"), QStringLiteral("EP"),     0.000,  0.0, 2.5, 2.5, 0.0, QStringLiteral("GND")}
             };
         }
         d.components.append(uChg);
@@ -580,8 +597,8 @@ CircuitDesign generateDesign(
         } else if (cfg.batteryConnector == BacklightAssemblyConfig::ConnMX125) {
             jBat.value = QStringLiteral("MX1.25-2P");
             jBat.footprint = QStringLiteral("CONN-SMD_2P-P1.25_MX1.25");
-            jBat.lcscPart = QStringLiteral("C265001");
-            jBat.description = QStringLiteral("MX1.25 2P 卧贴锂电池座");
+            jBat.lcscPart = QStringLiteral("C9900014668");
+            jBat.description = QStringLiteral("1.25mm 2P 卧贴锂电池座");
             jBat.bodyWidthMm = 4.8; jBat.bodyHeightMm = 4.2;
             jBat.pins = twoPinSmdPads(1.25, 0.8, 1.8, QStringLiteral("VBAT"), batNegNet, QStringLiteral("B+"), QStringLiteral("B-"));
         } else {
@@ -722,7 +739,7 @@ CircuitDesign generateDesign(
             } else if (cfg.dimmerIc == BacklightAssemblyConfig::IcEC190708) {
                 uDim.value = QStringLiteral("EC190708");
                 uDim.footprint = QStringLiteral("SOT-23-6");
-                uDim.lcscPart = QStringLiteral("C2908660");
+                uDim.lcscPart = QStringLiteral("C9900307799");
                 uDim.description = QStringLiteral("物理按键无级 PWM 调光 IC");
                 uDim.bodyWidthMm = 2.9; uDim.bodyHeightMm = 1.6;
                 uDim.pins = {
@@ -732,16 +749,19 @@ CircuitDesign generateDesign(
                     {QStringLiteral("5"), QStringLiteral("VDD"),   0.00, +1.2, 0.55, 0.9, 0.0, ledSupplyNet}
                 };
             } else {
+                // 严格对齐立创 C81650 (SGL8022W) 真实引脚：3=VDD, 4=GND, 5=T1(触摸/按键输入), 6/8=OPT(接GND为渐明渐暗无级调光), 7=SO(PWM输出)
                 uDim.value = QStringLiteral("SGL8022W");
                 uDim.footprint = QStringLiteral("SOP-8");
-                uDim.lcscPart = QStringLiteral("C264516");
-                uDim.description = QStringLiteral("触摸/按键无级 PWM 调光驱动 IC");
+                uDim.lcscPart = QStringLiteral("C81650");
+                uDim.description = QStringLiteral("触摸/按键无级 PWM 调光驱动 IC (立创标准件)");
                 uDim.bodyWidthMm = 5.0; uDim.bodyHeightMm = 4.0;
                 uDim.pins = {
-                    {QStringLiteral("2"), QStringLiteral("VDD"),  -0.635, -2.6, 0.6, 1.5, 0.0, ledSupplyNet},
-                    {QStringLiteral("5"), QStringLiteral("TI"),   +1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("TOUCH_IN")},
-                    {QStringLiteral("6"), QStringLiteral("GND"),  +0.635, +2.6, 0.6, 1.5, 0.0, QStringLiteral("GND")},
-                    {QStringLiteral("8"), QStringLiteral("OUT"),  -1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("LED_GATE")}
+                    {QStringLiteral("3"), QStringLiteral("VDD"),  +0.635, -2.6, 0.6, 1.5, 0.0, ledSupplyNet},
+                    {QStringLiteral("4"), QStringLiteral("GND"),  +1.905, -2.6, 0.6, 1.5, 0.0, QStringLiteral("GND")},
+                    {QStringLiteral("5"), QStringLiteral("T1"),   +1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("TOUCH_IN")},
+                    {QStringLiteral("6"), QStringLiteral("OPT1"), +0.635, +2.6, 0.6, 1.5, 0.0, QStringLiteral("GND")},
+                    {QStringLiteral("7"), QStringLiteral("SO"),   -0.635, +2.6, 0.6, 1.5, 0.0, QStringLiteral("LED_GATE")},
+                    {QStringLiteral("8"), QStringLiteral("OPT2"), -1.905, +2.6, 0.6, 1.5, 0.0, QStringLiteral("GND")}
                 };
             }
             d.components.append(uDim);
@@ -926,7 +946,8 @@ SimulationResult runSimulation(
     const BoardShapeConfig& boardShape,
     const QVector<LEDStrip>& leds,
     double pwmDutyPct,
-    int batteryCapacityMah)
+    int batteryCapacityMah,
+    bool includeChargingHeat)
 {
     SimulationResult sim;
     const BacklightAssemblyConfig& cfg = design.config;
@@ -1224,6 +1245,314 @@ SimulationResult runSimulation(
         }
     }
 
+    // 4. 2D 有限差分 PCB 空间稳态温度场热仿真（-K_lat * ∇²T + h_eff * (T - T_amb) = q''(x,y)）
+    {
+        const double bW = qMax(12.0, design.boardPhysicalMm.width());
+        const double bH = qMax(12.0, design.boardPhysicalMm.height());
+        const int maxCells = 112;
+        const double aspect = bW / bH;
+        const int nx = (aspect >= 1.0) ? maxCells : qMax(36, int(std::round(maxCells * aspect)));
+        const int ny = (aspect >= 1.0) ? qMax(36, int(std::round(maxCells / aspect))) : maxCells;
+        const double dxM = (bW / double(nx)) * 1e-3;
+        const double dyM = (bH / double(ny)) * 1e-3;
+        const double cellAreaM2 = dxM * dyM;
+
+        // 板框裁剪掩膜（仅在真实驱动板轮廓内导热）
+        QImage tBoardMask(nx, ny, QImage::Format_Grayscale8);
+        tBoardMask.fill(0);
+        {
+            const QPolygonF outline = BoardShape::buildUnifiedOutlinePolygon(boardShape, QSize(nx, ny), false);
+            QPainter mp(&tBoardMask);
+            mp.setPen(Qt::NoPen);
+            mp.setBrush(Qt::white);
+            if (outline.size() >= 3) mp.drawPolygon(outline);
+            else mp.fillRect(0, 0, nx, ny, Qt::white);
+            mp.end();
+        }
+        std::vector<uint8_t> inside(size_t(nx) * size_t(ny), 0);
+        for (int y = 0; y < ny; ++y) {
+            const uchar* row = tBoardMask.constScanLine(y);
+            for (int x = 0; x < nx; ++x) {
+                if (row[x] >= 128) inside[size_t(y) * size_t(nx) + size_t(x)] = 1;
+            }
+        }
+
+        // 建立每个真实发热器件的物理功率分布 (W)
+        QMap<QString, double> branchResPowerW;
+        QMap<QString, double> branchLedHeatW;
+        for (const auto& br : sim.branches) {
+            const double pRes = (double(br.resistorOhm) * (br.iLedMa / 1000.0) * (br.iLedMa / 1000.0)) / qMax(0.05, duty);
+            branchResPowerW[br.resistorRefDes] = pRes;
+            // LED 电功率中约 72% 转化为热耗散（28% 转化为光通量）
+            branchLedHeatW[br.ledRefDes] = 0.72 * br.vLed * (br.iLedMa / 1000.0);
+        }
+
+        std::vector<double> qDensity(size_t(nx) * size_t(ny), 0.0); // W/m²
+        struct HeatCompTag {
+            QString refDes;
+            QString desc;
+            double powerMw = 0.0;
+            double cxMm = 0.0;
+            double cyMm = 0.0;
+        };
+        QVector<HeatCompTag> heatSources;
+
+        auto depositRectHeat = [&](double cxMm, double cyMm, double wMm, double hMm, double rotDeg, double powerW) {
+            if (powerW <= 1e-6) return;
+            const double rad = rotDeg * (3.14159265358979323846 / 180.0);
+            const double ca = std::cos(rad), sa = std::sin(rad);
+            const double hw = qMax(1.0, 0.5 * wMm);
+            const double hh = qMax(0.8, 0.5 * hMm);
+            const double extX = std::abs(ca) * hw + std::abs(sa) * hh;
+            const double extY = std::abs(sa) * hw + std::abs(ca) * hh;
+            const int x0 = qBound(0, int(std::floor((cxMm - extX) / bW * nx)), nx - 1);
+            const int x1 = qBound(0, int(std::ceil ((cxMm + extX) / bW * nx)), nx - 1);
+            const int y0 = qBound(0, int(std::floor((cyMm - extY) / bH * ny)), ny - 1);
+            const int y1 = qBound(0, int(std::ceil ((cyMm + extY) / bH * ny)), ny - 1);
+            QVector<size_t> hitCells;
+            for (int y = y0; y <= y1; ++y) {
+                const double py = (double(y) + 0.5) / double(ny) * bH;
+                for (int x = x0; x <= x1; ++x) {
+                    const size_t idx = size_t(y) * size_t(nx) + size_t(x);
+                    if (!inside[idx]) continue;
+                    const double px = (double(x) + 0.5) / double(nx) * bW;
+                    const double lx =  (px - cxMm) * ca + (py - cyMm) * sa;
+                    const double ly = -(px - cxMm) * sa + (py - cyMm) * ca;
+                    if (std::abs(lx) <= hw + 0.45 && std::abs(ly) <= hh + 0.45) {
+                        hitCells.append(idx);
+                    }
+                }
+            }
+            if (hitCells.isEmpty()) {
+                const int cx = qBound(0, int(cxMm / bW * nx), nx - 1);
+                const int cy = qBound(0, int(cyMm / bH * ny), ny - 1);
+                const size_t idx = size_t(cy) * size_t(nx) + size_t(cx);
+                if (inside[idx]) hitCells.append(idx);
+            }
+            if (!hitCells.isEmpty()) {
+                const double qPerCell = powerW / (double(hitCells.size()) * cellAreaM2);
+                for (size_t idx : hitCells) qDensity[idx] += qPerCell;
+            }
+        };
+
+        for (const CircuitComponent& c : design.components) {
+            double pW = 0.0;
+            if (c.category == QStringLiteral("Resistor") && branchResPowerW.contains(c.refDes)) {
+                pW = branchResPowerW.value(c.refDes);
+            } else if ((c.category == QStringLiteral("LED") || c.category == QStringLiteral("Filament"))
+                       && branchLedHeatW.contains(c.refDes)) {
+                pW = branchLedHeatW.value(c.refDes);
+            } else if (c.category == QStringLiteral("MOSFET") && c.refDes == QStringLiteral("Q1")) {
+                const double iA = sim.nominalCurrentMa / 1000.0;
+                pW = iA * iA * 0.045;
+            } else if (c.category == QStringLiteral("IC") && includeChargingHeat
+                       && (c.value == QStringLiteral("TP4056") || c.value == QStringLiteral("TP4057")
+                           || c.value == QStringLiteral("LGS4056H"))) {
+                // 线性充电芯片在 5V -> 3.7V 恒流段（TP4056/LGS4056H 约 580mA, TP4057 约 500mA）的真实线性压降热耗散
+                const double iChgA = (c.value == QStringLiteral("TP4057")) ? 0.50 : 0.58;
+                pW = (5.0 - 3.7) * iChgA;
+            }
+            if (pW > 1e-5) {
+                depositRectHeat(c.xMm, c.yMm, c.bodyWidthMm, c.bodyHeightMm, c.rotationDeg, pW);
+                heatSources.append({c.refDes, c.value, pW * 1000.0, c.xMm, c.yMm});
+            }
+        }
+
+        // 2层 1oz 敷铜 FR-4 等效面内导热系数 K_lat (W/K) + 双板夹层综合自然对流/辐射换热系数 h_eff (W/m²K)
+        const double kLat = 0.0155; // 1.6mm FR-4 (0.35 W/mK) + 双面 35um 铜皮 (~55% 敷铜率)
+        const double hEff = 14.5 + 1.15 * qBound(2.0, cfg.standoffHeightMm, 10.0);
+        const double tAmb = 25.0;
+        const double ax = kLat / (dxM * dxM);
+        const double ay = kLat / (dyM * dyM);
+        const double omega = 1.62;
+
+        std::vector<double> temp(size_t(nx) * size_t(ny), tAmb);
+        for (int iter = 0; iter < 180; ++iter) {
+            for (int parity = 0; parity < 2; ++parity) {
+                for (int y = 0; y < ny; ++y) {
+                    const size_t rowOff = size_t(y) * size_t(nx);
+                    for (int x = (y + parity) & 1; x < nx; x += 2) {
+                        const size_t idx = rowOff + size_t(x);
+                        if (!inside[idx]) continue;
+                        double diag = hEff;
+                        double rhs = hEff * tAmb + qDensity[idx];
+                        if (x > 0 && inside[idx - 1])      { diag += ax; rhs += ax * temp[idx - 1]; }
+                        if (x + 1 < nx && inside[idx + 1]) { diag += ax; rhs += ax * temp[idx + 1]; }
+                        if (y > 0 && inside[idx - nx])     { diag += ay; rhs += ay * temp[idx - nx]; }
+                        if (y + 1 < ny && inside[idx + nx]){ diag += ay; rhs += ay * temp[idx + nx]; }
+                        const double tNew = rhs / diag;
+                        temp[idx] += omega * (tNew - temp[idx]);
+                    }
+                }
+            }
+        }
+
+        double maxT = tAmb, sumT = 0.0;
+        int cntInside = 0, hotX = nx / 2, hotY = ny / 2;
+        for (int y = 0; y < ny; ++y) {
+            for (int x = 0; x < nx; ++x) {
+                const size_t idx = size_t(y) * size_t(nx) + size_t(x);
+                if (!inside[idx]) continue;
+                const double t = temp[idx];
+                sumT += t;
+                ++cntInside;
+                if (t > maxT) { maxT = t; hotX = x; hotY = y; }
+            }
+        }
+
+        if (cntInside > 0) {
+            const double avgT = sumT / double(cntInside);
+            const double hotMmX = (double(hotX) + 0.5) / double(nx) * bW;
+            const double hotMmY = (double(hotY) + 0.5) / double(ny) * bH;
+
+            // 查找距最高温点最近的发热器件
+            QString hotRef = QStringLiteral("PCB");
+            QString hotVal;
+            double hotPowMw = 0.0;
+            double bestD = 1e9;
+            for (const auto& hs : heatSources) {
+                const double d = std::hypot(hs.cxMm - hotMmX, hs.cyMm - hotMmY);
+                if (d < bestD) { bestD = d; hotRef = hs.refDes; hotVal = hs.desc; hotPowMw = hs.powerMw; }
+            }
+
+            // 绘制高分辨率 2D PCB 温度场热力图（含板框、铜柱孔、器件轮廓与位号、热点十字标尺）
+            const int imgLong = 480;
+            const int imgW = (aspect >= 1.0) ? imgLong : qMax(220, int(std::round(imgLong * aspect)));
+            const int imgH = (aspect >= 1.0) ? qMax(220, int(std::round(imgLong / aspect))) : imgLong;
+
+            auto ironbowColor = [](double tNorm) -> QRgb {
+                const double v = qBound(0.0, tNorm, 1.0);
+                // 经典红外热像仪 Ironbow 配色：深紫黑 -> 蓝紫 -> 洋红 -> 橙红 -> 明黄 -> 亮白
+                struct Stop { double t; int r, g, b; };
+                static const Stop stops[] = {
+                    {0.00,  22,  16,  56},
+                    {0.22,  82,  24, 138},
+                    {0.45, 178,  34, 118},
+                    {0.68, 238, 102,  36},
+                    {0.88, 252, 206,  48},
+                    {1.00, 255, 252, 224}
+                };
+                for (int i = 0; i < 5; ++i) {
+                    if (v <= stops[i + 1].t) {
+                        const double f = (v - stops[i].t) / qMax(1e-6, stops[i + 1].t - stops[i].t);
+                        const int r = int(std::round(stops[i].r + (stops[i + 1].r - stops[i].r) * f));
+                        const int g = int(std::round(stops[i].g + (stops[i + 1].g - stops[i].g) * f));
+                        const int b = int(std::round(stops[i].b + (stops[i + 1].b - stops[i].b) * f));
+                        return qRgba(r, g, b, 255);
+                    }
+                }
+                return qRgba(255, 252, 224, 255);
+            };
+
+            const double tSpan = qMax(8.0, maxT - tAmb);
+            QImage lowHeat(nx, ny, QImage::Format_ARGB32);
+            lowHeat.fill(qRgba(30, 30, 30, 255));
+            for (int y = 0; y < ny; ++y) {
+                QRgb* dst = reinterpret_cast<QRgb*>(lowHeat.scanLine(y));
+                for (int x = 0; x < nx; ++x) {
+                    const size_t idx = size_t(y) * size_t(nx) + size_t(x);
+                    if (!inside[idx]) continue;
+                    dst[x] = ironbowColor((temp[idx] - tAmb) / tSpan);
+                }
+            }
+            QImage tImg = lowHeat.scaled(imgW, imgH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+
+            QPainter tp(&tImg);
+            tp.setRenderHint(QPainter::Antialiasing, true);
+            const double sx = double(imgW) / bW;
+            const double sy = double(imgH) / bH;
+
+            // 板框轮廓
+            const QPolygonF boardPoly = BoardShape::buildUnifiedOutlinePolygon(boardShape, QSize(imgW, imgH), false);
+            if (boardPoly.size() >= 3) {
+                tp.setPen(QPen(QColor(220, 220, 225, 190), 1.6));
+                tp.setBrush(Qt::NoBrush);
+                tp.drawPolygon(boardPoly);
+            }
+
+            // 叠加器件物理占位轮廓与关键位号（区分 Top 光源与 Bottom 驱动器件）
+            QFont refF(QStringLiteral("Consolas"), 7);
+            refF.setBold(true);
+            tp.setFont(refF);
+            for (const CircuitComponent& c : design.components) {
+                const double cx = c.xMm * sx;
+                const double cy = c.yMm * sy;
+                tp.save();
+                tp.translate(cx, cy);
+                tp.rotate(c.rotationDeg);
+                if (c.category == QStringLiteral("Standoff")) {
+                    const double rOut = 0.5 * c.bodyWidthMm * sx;
+                    const double rIn = 0.5 * (c.pins.isEmpty() ? 2.0 : c.pins[0].drillMm) * sx;
+                    tp.setPen(QPen(QColor(230, 200, 120, 220), 1.2));
+                    tp.setBrush(QColor(30, 30, 30, 180));
+                    tp.drawEllipse(QPointF(0, 0), rOut, rOut);
+                    tp.drawEllipse(QPointF(0, 0), rIn, rIn);
+                } else {
+                    const double rw = qMax(4.0, c.bodyWidthMm * sx);
+                    const double rh = qMax(3.0, c.bodyHeightMm * sy);
+                    const bool isTop = (c.side == QStringLiteral("Top"));
+                    tp.setPen(QPen(isTop ? QColor(255, 255, 255, 210) : QColor(120, 220, 255, 200), 1.0,
+                                   isTop ? Qt::SolidLine : Qt::DashLine));
+                    tp.setBrush(QColor(0, 0, 0, 55));
+                    tp.drawRect(QRectF(-0.5 * rw, -0.5 * rh, rw, rh));
+                }
+                tp.restore();
+
+                // 标注核心芯片、接口和部分主要器件位号（避免密密麻麻重叠）
+                if (c.category == QStringLiteral("IC") || c.category == QStringLiteral("Connector")
+                    || c.category == QStringLiteral("MOSFET") || c.category == QStringLiteral("Switch")
+                    || c.category == QStringLiteral("TouchPad") || c.refDes == hotRef) {
+                    tp.setPen(QColor(255, 255, 255, 235));
+                    tp.drawText(QRectF(cx - 24, cy - 16, 48, 13), Qt::AlignCenter, c.refDes);
+                }
+            }
+
+            // 热点十字准星与温度标签
+            const double hx = hotMmX * sx;
+            const double hy = hotMmY * sy;
+            tp.setPen(QPen(QColor(255, 255, 255, 240), 1.4));
+            tp.drawEllipse(QPointF(hx, hy), 7.0, 7.0);
+            tp.drawLine(QPointF(hx - 11.0, hy), QPointF(hx + 11.0, hy));
+            tp.drawLine(QPointF(hx, hy - 11.0), QPointF(hx, hy + 11.0));
+            const QString tag = QStringLiteral("MAX %1°C (%2)").arg(maxT, 0, 'f', 1).arg(hotRef);
+            const double tx = (hx + 115.0 > imgW) ? (hx - 118.0) : (hx + 10.0);
+            const double ty = (hy - 22.0 < 4.0) ? (hy + 10.0) : (hy - 22.0);
+            tp.setPen(QPen(QColor(255, 190, 90, 220), 1.0));
+            tp.setBrush(QColor(22, 22, 24, 215));
+            tp.drawRoundedRect(QRectF(tx, ty, 112.0, 18.0), 4, 4);
+            tp.setPen(QColor(255, 232, 160));
+            tp.drawText(QRectF(tx, ty, 112.0, 18.0), Qt::AlignCenter, tag);
+            tp.end();
+
+            sim.thermal.valid = true;
+            sim.thermal.includeChargingHeat = includeChargingHeat;
+            sim.thermal.ambientTempC = tAmb;
+            sim.thermal.maxTempC = maxT;
+            sim.thermal.avgTempC = avgT;
+            sim.thermal.maxDeltaTC = maxT - tAmb;
+            sim.thermal.hotspotRefDes = hotRef;
+            sim.thermal.hotspotDetail = hotVal.isEmpty()
+                ? hotRef
+                : QStringLiteral("%1 (%2 · %3 mW)").arg(hotRef, hotVal).arg(hotPowMw, 0, 'f', 0);
+            sim.thermal.thermalMapImage = tImg;
+            sim.estimatedTempRiseC = sim.thermal.maxDeltaTC;
+
+            if (maxT >= 85.0) {
+                sim.thermal.advice.append(QStringLiteral("最高热点 %1 达到 %2°C（ΔT +%3°C），存在明显过热风险！建议升级电阻至 1206、在芯片底部加散热过孔阵列并增大铜柱高度。")
+                    .arg(sim.thermal.hotspotDetail).arg(maxT, 0, 'f', 1).arg(maxT - tAmb, 0, 'f', 1));
+            } else if (maxT >= 60.0) {
+                sim.thermal.advice.append(QStringLiteral("最高热点 %1 约 %2°C（温热可控），建议在 %3 周围保留大面积底层 GND 敷铜并打 4~6 颗散热过孔。")
+                    .arg(sim.thermal.hotspotDetail).arg(maxT, 0, 'f', 1).arg(hotRef));
+            } else {
+                sim.thermal.advice.append(QStringLiteral("PCB 最高热点 %1 仅 %2°C（整板均温 %3°C），散热余量充足，双板夹层安全可靠。")
+                    .arg(sim.thermal.hotspotDetail).arg(maxT, 0, 'f', 1).arg(avgT, 0, 'f', 1));
+            }
+            if (cfg.powerMode == BacklightAssemblyConfig::BatteryLiPo && !includeChargingHeat) {
+                sim.thermal.advice.append(QStringLiteral("提示：可勾选顶部「含充电芯片发热」查看边充边亮最坏工况下 TP4056 的局部温升热点。"));
+            }
+        }
+    }
+
     return sim;
 }
 
@@ -1338,105 +1667,304 @@ QString buildSpiceNetlistText(const CircuitDesign& design, double pwmDutyPct) {
 }
 
 QString buildSchematicSvgText(const CircuitDesign& design, const SimulationResult& sim) {
+    // 真实标准电气符号原理图（IEC 矩形电阻、电容平行板、LED 二极管+发光箭头、N-MOSFET 符号、带引脚号 IC 符号、VCC/GND 符号、正交导线与结点圆点）
     const int ledCount = sim.branches.size();
-    const int ledCols = qMax(1, qMin(6, ledCount));
-    const int ledRows = (ledCount + ledCols - 1) / ledCols;
-    const int svgW = 1040;
-    const int svgH = qMax(540, 320 + ledRows * 115);
+    const int colsPerRow = qMax(1, qMin(8, ledCount));
+    const int ledRows = (ledCount > 0) ? ((ledCount + colsPerRow - 1) / colsPerRow) : 1;
+    const int svgW = 1140;
+    const int ledStartY = 395;
+    const int rowStrideY = 175;
+    const int svgH = qMax(620, ledStartY + ledRows * rowStrideY + 45);
+
+    const bool isBat = (design.config.powerMode == BacklightAssemblyConfig::BatteryLiPo);
+    const bool usesMos = (design.config.controlMode >= BacklightAssemblyConfig::TactileDimmer);
+    const QString supNet = isBat
+        ? ((design.config.controlMode == BacklightAssemblyConfig::SlideSwitch) ? QStringLiteral("VCC_SW") : QStringLiteral("VBAT"))
+        : ((design.config.controlMode == BacklightAssemblyConfig::SlideSwitch) ? QStringLiteral("VCC_SW") : QStringLiteral("VBUS"));
+    const QString retNet = usesMos ? QStringLiteral("LED_SINK") : QStringLiteral("GND");
 
     QString s;
     s += QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%1\" height=\"%2\" viewBox=\"0 0 %1 %2\">\n").arg(svgW).arg(svgH);
+    s += QStringLiteral("<defs><style>"
+                        ".wire{stroke:#4EC9B0;stroke-width:1.6;fill:none;stroke-linecap:square;}"
+                        ".pwr{stroke:#F48771;stroke-width:1.8;fill:none;}"
+                        ".gnd{stroke:#9CDCFE;stroke-width:1.5;fill:none;}"
+                        ".sym{stroke:#E6E6E6;stroke-width:1.5;fill:#2A2A2A;}"
+                        ".symfill{stroke:#E6E6E6;stroke-width:1.5;fill:#333333;}"
+                        ".pin{stroke:#D4D4D4;stroke-width:1.4;}"
+                        ".ref{fill:#60CDFF;font-family:Consolas,Segoe UI,monospace;font-size:11px;font-weight:bold;}"
+                        ".val{fill:#F0C36D;font-family:Consolas,Segoe UI,monospace;font-size:10px;}"
+                        ".pnum{fill:#9A9A9A;font-family:Consolas,monospace;font-size:9px;}"
+                        ".pnam{fill:#DCDCDC;font-family:Consolas,monospace;font-size:9px;}"
+                        ".net{fill:#6CCB5F;font-family:Consolas,monospace;font-size:10px;font-weight:bold;}"
+                        ".title{fill:#F3F3F3;font-family:Microsoft YaHei,Segoe UI,sans-serif;}"
+                        "</style></defs>\n");
+
+    // 原理图图纸背景 + 工程细网格 + 标准外框标题栏
     s += QStringLiteral("<rect width=\"100%\" height=\"100%\" fill=\"#1E1E1E\"/>\n");
-    s += QStringLiteral("<rect x=\"14\" y=\"14\" width=\"%1\" height=\"%2\" rx=\"8\" fill=\"none\" stroke=\"#3D3D3D\" stroke-width=\"1.5\"/>\n").arg(svgW - 28).arg(svgH - 28);
-    s += QStringLiteral("<text x=\"30\" y=\"42\" fill=\"#F3F3F3\" font-family=\"Microsoft YaHei, Segoe UI, sans-serif\" font-size=\"18\" font-weight=\"bold\">PCB_lightgraph 自动生成背光驱动原理图 (Stage 2)</text>\n");
-    s += QStringLiteral("<text x=\"30\" y=\"64\" fill=\"#A8A8A8\" font-family=\"Microsoft YaHei, Segoe UI, sans-serif\" font-size=\"12\">尺寸: %1×%2 mm | 供电: %3 | 标称电流: %4 mA (%5 mW) | 元件数: %6 | 网络数: %7</text>\n")
-        .arg(design.boardPhysicalMm.width(), 0, 'f', 1)
-        .arg(design.boardPhysicalMm.height(), 0, 'f', 1)
-        .arg(design.config.powerMode == BacklightAssemblyConfig::Usb5V ? QStringLiteral("USB Type-C 5V") : QStringLiteral("3.7V 锂电充放电"))
-        .arg(sim.nominalCurrentMa, 0, 'f', 1)
-        .arg(sim.nominalPowerMw, 0, 'f', 0)
-        .arg(design.components.size())
-        .arg(design.nets.size());
+    for (int gx = 30; gx < svgW - 20; gx += 30) {
+        s += QStringLiteral("<line x1=\"%1\" y1=\"16\" x2=\"%1\" y2=\"%2\" stroke=\"#252525\" stroke-width=\"0.6\"/>\n").arg(gx).arg(svgH - 16);
+    }
+    for (int gy = 30; gy < svgH - 20; gy += 30) {
+        s += QStringLiteral("<line x1=\"16\" y1=\"%1\" x2=\"%2\" y2=\"%1\" stroke=\"#252525\" stroke-width=\"0.6\"/>\n").arg(gy).arg(svgW - 16);
+    }
+    s += QStringLiteral("<rect x=\"14\" y=\"14\" width=\"%1\" height=\"%2\" fill=\"none\" stroke=\"#505050\" stroke-width=\"1.6\"/>\n").arg(svgW - 28).arg(svgH - 28);
+    s += QStringLiteral("<rect x=\"18\" y=\"18\" width=\"%1\" height=\"%2\" fill=\"none\" stroke=\"#3A3A3A\" stroke-width=\"0.9\"/>\n").arg(svgW - 36).arg(svgH - 36);
 
-    // 模块 1：电源输入 & 充电区
-    s += QStringLiteral("<rect x=\"30\" y=\"84\" width=\"460\" height=\"160\" rx=\"8\" fill=\"#252525\" stroke=\"#4A4A4A\" stroke-width=\"1.5\"/>\n");
-    s += QStringLiteral("<text x=\"46\" y=\"108\" fill=\"#60CDFF\" font-family=\"Microsoft YaHei, Segoe UI\" font-size=\"13\" font-weight=\"bold\">1. 电源与充电管理模块 (Power Block)</text>\n");
-    s += QStringLiteral("<rect x=\"50\" y=\"122\" width=\"120\" height=\"80\" rx=\"5\" fill=\"#2D2D2D\" stroke=\"#555555\"/>\n");
-    s += QStringLiteral("<text x=\"110\" y=\"152\" text-anchor=\"middle\" fill=\"#F3F3F3\" font-size=\"12\" font-weight=\"bold\">J1 TYPE-C 6P</text>\n");
-    s += QStringLiteral("<text x=\"110\" y=\"170\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">C2765186</text>\n");
-    s += QStringLiteral("<text x=\"110\" y=\"188\" text-anchor=\"middle\" fill=\"#F0C36D\" font-size=\"10\">CC1/CC2 5.1kΩ</text>\n");
-    s += QStringLiteral("<line x1=\"170\" y1=\"145\" x2=\"230\" y2=\"145\" stroke=\"#F08080\" stroke-width=\"2\"/>\n");
-    s += QStringLiteral("<text x=\"182\" y=\"139\" fill=\"#F08080\" font-size=\"10\">VBUS</text>\n");
+    s += QStringLiteral("<text x=\"32\" y=\"42\" class=\"title\" font-size=\"15\" font-weight=\"bold\">SCHEMATIC · 背光驱动电路原理图（标准符号参考 · 可一键在嘉立创 EDA 中生成可编辑工程）</text>\n");
+    s += QStringLiteral("<text x=\"32\" y=\"60\" fill=\"#A8A8A8\" font-family=\"Microsoft YaHei,Consolas\" font-size=\"11\">Board: %1×%2 mm | Supply: %3 | Load: %4 mA (%5 mW) | Hotspot: %6°C | %7 Parts / %8 Nets</text>\n")
+        .arg(design.boardPhysicalMm.width(), 0, 'f', 1).arg(design.boardPhysicalMm.height(), 0, 'f', 1)
+        .arg(isBat ? QStringLiteral("Li-Po 3.7V + USB-C") : QStringLiteral("USB Type-C 5V"))
+        .arg(sim.nominalCurrentMa, 0, 'f', 1).arg(sim.nominalPowerMw, 0, 'f', 0)
+        .arg(sim.thermal.valid ? sim.thermal.maxTempC : (25.0 + sim.estimatedTempRiseC), 0, 'f', 1)
+        .arg(design.components.size()).arg(design.nets.size());
 
-    if (design.config.powerMode == BacklightAssemblyConfig::BatteryLiPo) {
-        s += QStringLiteral("<rect x=\"230\" y=\"122\" width=\"125\" height=\"80\" rx=\"5\" fill=\"#2D2D2D\" stroke=\"#60CDFF\"/>\n");
-        s += QStringLiteral("<text x=\"292\" y=\"150\" text-anchor=\"middle\" fill=\"#F3F3F3\" font-size=\"12\" font-weight=\"bold\">%1</text>\n").arg(xmlEsc(BacklightAssembly::chargerIcName(design.config.chargerIc)));
-        s += QStringLiteral("<text x=\"292\" y=\"168\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">RPROG=2kΩ (580mA)</text>\n");
-        s += QStringLiteral("<line x1=\"355\" y1=\"145\" x2=\"395\" y2=\"145\" stroke=\"#F0C36D\" stroke-width=\"2\"/>\n");
-        s += QStringLiteral("<rect x=\"395\" y=\"126\" width=\"82\" height=\"72\" rx=\"5\" fill=\"#2D2D2D\" stroke=\"#F0C36D\"/>\n");
-        s += QStringLiteral("<text x=\"436\" y=\"156\" text-anchor=\"middle\" fill=\"#F0C36D\" font-size=\"11\" font-weight=\"bold\">J2 电池座</text>\n");
-        s += QStringLiteral("<text x=\"436\" y=\"174\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">%1</text>\n").arg(xmlEsc(BacklightAssembly::batteryConnectorName(design.config.batteryConnector)));
+    // 电气图元绘制工具 lambda
+    auto drawDot = [&](double x, double y) {
+        s += QStringLiteral("<circle cx=\"%1\" cy=\"%2\" r=\"2.8\" fill=\"#4EC9B0\"/>\n").arg(x).arg(y);
+    };
+    auto drawGnd = [&](double x, double y) {
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"gnd\"/>\n").arg(x).arg(y).arg(y + 10);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"gnd\"/>\n").arg(x - 10).arg(y + 10).arg(x + 10);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"gnd\"/>\n").arg(x - 6.5).arg(y + 14).arg(x + 6.5);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"gnd\"/>\n").arg(x - 3).arg(y + 18).arg(x + 3);
+    };
+    auto drawVcc = [&](double x, double y, const QString& net) {
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pwr\"/>\n").arg(x).arg(y).arg(y - 12);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"pwr\"/>\n").arg(x - 8).arg(y - 12).arg(x + 8);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"#F48771\" font-family=\"Consolas\" font-size=\"10\" font-weight=\"bold\">%3</text>\n")
+            .arg(x - 14).arg(y - 16).arg(xmlEsc(net));
+    };
+    auto drawResistorV = [&](double x, double yTop, const QString& ref, const QString& val, const QString& strokeCol = QString()) {
+        const QString st = strokeCol.isEmpty() ? QStringLiteral("#E6E6E6") : strokeCol;
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pin\"/>\n").arg(x).arg(yTop).arg(yTop + 8);
+        s += QStringLiteral("<rect x=\"%1\" y=\"%2\" width=\"12\" height=\"28\" fill=\"#2B2B2B\" stroke=\"%3\" stroke-width=\"1.5\"/>\n").arg(x - 6).arg(yTop + 8).arg(st);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pin\"/>\n").arg(x).arg(yTop + 36).arg(yTop + 44);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"ref\">%3</text>\n").arg(x + 10).arg(yTop + 20).arg(xmlEsc(ref));
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"val\">%3</text>\n").arg(x + 10).arg(yTop + 33).arg(xmlEsc(val));
+    };
+    auto drawCapV = [&](double x, double yTop, const QString& ref, const QString& val) {
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pin\"/>\n").arg(x).arg(yTop).arg(yTop + 15);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" stroke=\"#E6E6E6\" stroke-width=\"2\"/>\n").arg(x - 9).arg(yTop + 15).arg(x + 9);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" stroke=\"#E6E6E6\" stroke-width=\"2\"/>\n").arg(x - 9).arg(yTop + 21).arg(x + 9);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pin\"/>\n").arg(x).arg(yTop + 21).arg(yTop + 36);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"ref\">%3</text>\n").arg(x + 12).arg(yTop + 16).arg(xmlEsc(ref));
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"val\">%3</text>\n").arg(x + 12).arg(yTop + 29).arg(xmlEsc(val));
+    };
+    auto drawLedV = [&](double x, double yTop, const QString& ref, const QString& colTxt) {
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pin\"/>\n").arg(x).arg(yTop).arg(yTop + 10);
+        // 二极管阳极三角 + 阴极横杠
+        s += QStringLiteral("<polygon points=\"%1,%2 %3,%2 %4,%5\" fill=\"#353535\" stroke=\"#6CCB5F\" stroke-width=\"1.5\"/>\n")
+            .arg(x - 9).arg(yTop + 10).arg(x + 9).arg(x).arg(yTop + 26);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" stroke=\"#6CCB5F\" stroke-width=\"2\"/>\n")
+            .arg(x - 9).arg(yTop + 26).arg(x + 9);
+        // 双发光箭头
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"#F0C36D\" stroke-width=\"1.2\"/>\n").arg(x + 9).arg(yTop + 13).arg(x + 17).arg(yTop + 7);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"#F0C36D\" stroke-width=\"1.2\"/>\n").arg(x + 11).arg(yTop + 20).arg(x + 19).arg(yTop + 14);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"pin\"/>\n").arg(x).arg(yTop + 26).arg(yTop + 36);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"ref\">%3</text>\n").arg(x + 22).arg(yTop + 16).arg(xmlEsc(ref));
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"val\">%3</text>\n").arg(x + 22).arg(yTop + 29).arg(xmlEsc(colTxt));
+    };
+
+    // ==================== 区域 1：USB Type-C 供电入口 + CC 下拉 + 锂电充电 ====================
+    s += QStringLiteral("<rect x=\"28\" y=\"76\" width=\"535\" height=\"278\" rx=\"4\" fill=\"none\" stroke=\"#3D3D3D\" stroke-dasharray=\"5 3\"/>\n");
+    s += QStringLiteral("<text x=\"38\" y=\"94\" fill=\"#60CDFF\" font-family=\"Microsoft YaHei\" font-size=\"11\" font-weight=\"bold\">SECTION 1: POWER INPUT &amp; BATTERY CHARGER</text>\n");
+
+    // J1 TYPE-C 6P 标准符号
+    s += QStringLiteral("<rect x=\"48\" y=\"128\" width=\"76\" height=\"124\" class=\"sym\"/>\n");
+    s += QStringLiteral("<text x=\"78\" y=\"121\" class=\"ref\">J1</text>\n");
+    s += QStringLiteral("<text x=\"42\" y=\"266\" class=\"val\">TYPE-C-6P (C283540)</text>\n");
+    struct JPin { const char* num; const char* name; double py; };
+    static const JPin jPins[] = {{"2,5","VBUS",148}, {"3","CC1",176}, {"4","CC2",204}, {"1,6","GND",232}};
+    for (const auto& jp : jPins) {
+        s += QStringLiteral("<line x1=\"124\" y1=\"%1\" x2=\"154\" y2=\"%1\" class=\"pin\"/>\n").arg(jp.py);
+        s += QStringLiteral("<text x=\"92\" y=\"%1\" class=\"pnam\">%2</text>\n").arg(jp.py + 3).arg(jp.name);
+        s += QStringLiteral("<text x=\"128\" y=\"%1\" class=\"pnum\">%2</text>\n").arg(jp.py - 3).arg(jp.num);
+    }
+    // VBUS 母线 + C1 10uF 滤波电容
+    s += QStringLiteral("<polyline points=\"154,148 250,148\" class=\"pwr\"/>\n");
+    drawVcc(205, 148, QStringLiteral("VBUS"));
+    drawDot(205, 148);
+    drawDot(235, 148);
+    s += QStringLiteral("<line x1=\"235\" y1=\"148\" x2=\"235\" y2=\"164\" class=\"wire\"/>\n");
+    drawCapV(235, 164, QStringLiteral("C1"), QStringLiteral("10uF"));
+    drawGnd(235, 200);
+    // CC1 / CC2 5.1kΩ 下拉电阻
+    s += QStringLiteral("<polyline points=\"154,176 174,176 174,256\" class=\"wire\"/>\n");
+    drawResistorV(174, 256, QStringLiteral("R1"), QStringLiteral("5.1k"));
+    drawGnd(174, 300);
+    s += QStringLiteral("<polyline points=\"154,204 214,204 214,256\" class=\"wire\"/>\n");
+    drawResistorV(214, 256, QStringLiteral("R2"), QStringLiteral("5.1k"));
+    drawGnd(214, 300);
+    // J1 GND
+    s += QStringLiteral("<polyline points=\"154,232 154,300\" class=\"gnd\"/>\n");
+    drawGnd(154, 300);
+
+    if (isBat) {
+        // U1 充电芯片符号（TP4056 / TP4057 / LGS4056H）
+        const QString chgName = BacklightAssembly::chargerIcName(design.config.chargerIc);
+        s += QStringLiteral("<rect x=\"308\" y=\"122\" width=\"104\" height=\"126\" class=\"sym\"/>\n");
+        s += QStringLiteral("<text x=\"352\" y=\"115\" class=\"ref\">U1</text>\n");
+        s += QStringLiteral("<text x=\"336\" y=\"192\" class=\"val\">%1</text>\n").arg(xmlEsc(chgName));
+        // 左侧：VCC(4), CE(8), PROG(2), GND(3,1)
+        s += QStringLiteral("<line x1=\"250\" y1=\"148\" x2=\"308\" y2=\"148\" class=\"pwr\"/>\n");
+        s += QStringLiteral("<text x=\"312\" y=\"151\" class=\"pnam\">VCC(4)</text>\n");
+        s += QStringLiteral("<polyline points=\"286,148 286,174 308,174\" class=\"pwr\"/>\n");
+        drawDot(286, 148);
+        s += QStringLiteral("<text x=\"312\" y=\"177\" class=\"pnam\">CE(8)</text>\n");
+        s += QStringLiteral("<polyline points=\"280,204 308,204\" class=\"wire\"/>\n");
+        s += QStringLiteral("<polyline points=\"280,204 280,256\" class=\"wire\"/>\n");
+        s += QStringLiteral("<text x=\"312\" y=\"207\" class=\"pnam\">PROG(2)</text>\n");
+        drawResistorV(280, 256, QStringLiteral("R3"), QStringLiteral("2k"));
+        drawGnd(280, 300);
+        s += QStringLiteral("<line x1=\"360\" y1=\"248\" x2=\"360\" y2=\"300\" class=\"gnd\"/>\n");
+        s += QStringLiteral("<text x=\"334\" y=\"241\" class=\"pnam\">GND(3)/EP</text>\n");
+        drawGnd(360, 300);
+        // 右侧：BAT(5) -> VBAT + C2 10uF + J2 电池座
+        s += QStringLiteral("<polyline points=\"412,148 492,148\" class=\"pwr\"/>\n");
+        s += QStringLiteral("<text x=\"372\" y=\"151\" class=\"pnam\">BAT(5)</text>\n");
+        drawVcc(455, 148, QStringLiteral("VBAT"));
+        drawDot(455, 148);
+        s += QStringLiteral("<line x1=\"455\" y1=\"148\" x2=\"455\" y2=\"172\" class=\"wire\"/>\n");
+        drawCapV(455, 172, QStringLiteral("C2"), QStringLiteral("10uF"));
+        drawGnd(455, 208);
+        // J2 电池座符号
+        s += QStringLiteral("<rect x=\"492\" y=\"132\" width=\"54\" height=\"64\" class=\"sym\"/>\n");
+        s += QStringLiteral("<text x=\"512\" y=\"125\" class=\"ref\">J2</text>\n");
+        s += QStringLiteral("<text x=\"502\" y=\"152\" class=\"pnam\">1:B+</text>\n");
+        s += QStringLiteral("<text x=\"502\" y=\"178\" class=\"pnam\">2:B-</text>\n");
+        s += QStringLiteral("<polyline points=\"492,174 476,174 476,264\" class=\"gnd\"/>\n");
+        drawGnd(476, 264);
+        if (design.config.includeBatteryProtection) {
+            s += QStringLiteral("<text x=\"388\" y=\"334\" class=\"net\">+ DW01A &amp; FS8205A 保护</text>\n");
+        }
     } else {
-        s += QStringLiteral("<rect x=\"230\" y=\"128\" width=\"230\" height=\"68\" rx=\"5\" fill=\"#2A2A2A\" stroke=\"#555555\" stroke-dasharray=\"4 3\"/>\n");
-        s += QStringLiteral("<text x=\"345\" y=\"158\" text-anchor=\"middle\" fill=\"#F3F3F3\" font-size=\"12\">5V 直供模式 (C1=10uF 去耦)</text>\n");
-        s += QStringLiteral("<text x=\"345\" y=\"178\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">直连 LED 阳极供电母线</text>\n");
+        s += QStringLiteral("<polyline points=\"250,148 390,148\" class=\"pwr\"/>\n");
+        s += QStringLiteral("<text x=\"398\" y=\"152\" class=\"net\">VBUS (5V 直供 LED 阳极母线)</text>\n");
     }
 
-    // 模块 2：触发与调光控制区
-    s += QStringLiteral("<rect x=\"515\" y=\"84\" width=\"495\" height=\"160\" rx=\"8\" fill=\"#252525\" stroke=\"#4A4A4A\" stroke-width=\"1.5\"/>\n");
-    s += QStringLiteral("<text x=\"531\" y=\"108\" fill=\"#F0C36D\" font-family=\"Microsoft YaHei, Segoe UI\" font-size=\"13\" font-weight=\"bold\">2. 触发与亮度控制模块 (Switch / PWM Driver)</text>\n");
+    // ==================== 区域 2：开关 / 按键 / 电容触摸 PWM 调光驱动 ====================
+    s += QStringLiteral("<rect x=\"582\" y=\"76\" width=\"530\" height=\"278\" rx=\"4\" fill=\"none\" stroke=\"#3D3D3D\" stroke-dasharray=\"5 3\"/>\n");
+    s += QStringLiteral("<text x=\"592\" y=\"94\" fill=\"#F0C36D\" font-family=\"Microsoft YaHei\" font-size=\"11\" font-weight=\"bold\">SECTION 2: SWITCH / TOUCH PWM DRIVER</text>\n");
+
     if (design.config.controlMode == BacklightAssemblyConfig::AlwaysOn) {
-        s += QStringLiteral("<text x=\"760\" y=\"166\" text-anchor=\"middle\" fill=\"#DCDCDC\" font-size=\"13\">无开关常亮模式：LED 限流电阻直接回流至 GND</text>\n");
+        s += QStringLiteral("<text x=\"650\" y=\"210\" fill=\"#DCDCDC\" font-family=\"Microsoft YaHei\" font-size=\"13\">常亮直通模式：无开关/调光器件，LED 限流电阻阴极直连 GND</text>\n");
     } else if (design.config.controlMode == BacklightAssemblyConfig::SlideSwitch) {
-        s += QStringLiteral("<rect x=\"560\" y=\"128\" width=\"200\" height=\"72\" rx=\"5\" fill=\"#2D2D2D\" stroke=\"#F0C36D\"/>\n");
-        s += QStringLiteral("<text x=\"660\" y=\"158\" text-anchor=\"middle\" fill=\"#F3F3F3\" font-size=\"12\" font-weight=\"bold\">SW1 侧按物理拨动开关</text>\n");
-        s += QStringLiteral("<text x=\"660\" y=\"178\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">C431540 · 串联主供电零静态功耗</text>\n");
+        const QString rawSup = isBat ? QStringLiteral("VBAT") : QStringLiteral("VBUS");
+        drawVcc(660, 180, rawSup);
+        s += QStringLiteral("<line x1=\"660\" y1=\"180\" x2=\"740\" y2=\"180\" class=\"pwr\"/>\n");
+        s += QStringLiteral("<circle cx=\"744\" cy=\"180\" r=\"3.5\" class=\"sym\"/>\n");
+        s += QStringLiteral("<line x1=\"747\" y1=\"178\" x2=\"802\" y2=\"162\" stroke=\"#F0C36D\" stroke-width=\"2\"/>\n");
+        s += QStringLiteral("<circle cx=\"806\" cy=\"180\" r=\"3.5\" class=\"sym\"/>\n");
+        s += QStringLiteral("<line x1=\"810\" y1=\"180\" x2=\"890\" y2=\"180\" class=\"pwr\"/>\n");
+        drawVcc(890, 180, QStringLiteral("VCC_SW"));
+        s += QStringLiteral("<text x=\"734\" y=\"148\" class=\"ref\">SW1 (C431540)</text>\n");
+        s += QStringLiteral("<text x=\"722\" y=\"208\" class=\"val\">MSK12C02 侧按总开关</text>\n");
     } else {
         const bool isTouch = (design.config.controlMode >= BacklightAssemblyConfig::CapacitiveTouchSwitch);
-        s += QStringLiteral("<rect x=\"535\" y=\"124\" width=\"115\" height=\"76\" rx=\"5\" fill=\"#2D2A22\" stroke=\"#D4AF37\"/>\n");
-        s += QStringLiteral("<text x=\"592\" y=\"156\" text-anchor=\"middle\" fill=\"#F0C36D\" font-size=\"11\" font-weight=\"bold\">%1</text>\n")
-            .arg(isTouch ? QStringLiteral("TP1 沉金触摸区") : QStringLiteral("SW1 轻触按键"));
-        s += QStringLiteral("<text x=\"592\" y=\"174\" text-anchor=\"middle\" fill=\"#DCDCDC\" font-size=\"10\">%1</text>\n")
-            .arg(isTouch ? QStringLiteral("10×10mm 铜皮") : QStringLiteral("C318884"));
-        s += QStringLiteral("<line x1=\"650\" y1=\"162\" x2=\"695\" y2=\"162\" stroke=\"#F0C36D\" stroke-width=\"2\"/>\n");
-        s += QStringLiteral("<rect x=\"695\" y=\"124\" width=\"140\" height=\"76\" rx=\"5\" fill=\"#2D2D2D\" stroke=\"#60CDFF\"/>\n");
-        s += QStringLiteral("<text x=\"765\" y=\"154\" text-anchor=\"middle\" fill=\"#F3F3F3\" font-size=\"11\" font-weight=\"bold\">%1</text>\n")
-            .arg(xmlEsc(BacklightAssembly::dimmerIcName(design.config.dimmerIc)));
-        s += QStringLiteral("<text x=\"765\" y=\"174\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">PWM → LED_GATE</text>\n");
-        s += QStringLiteral("<line x1=\"835\" y1=\"162\" x2=\"875\" y2=\"162\" stroke=\"#6CCB5F\" stroke-width=\"2\"/>\n");
-        s += QStringLiteral("<rect x=\"875\" y=\"124\" width=\"118\" height=\"76\" rx=\"5\" fill=\"#2D2D2D\" stroke=\"#6CCB5F\"/>\n");
-        s += QStringLiteral("<text x=\"934\" y=\"154\" text-anchor=\"middle\" fill=\"#6CCB5F\" font-size=\"11\" font-weight=\"bold\">Q1 AO3400A</text>\n");
-        s += QStringLiteral("<text x=\"934\" y=\"174\" text-anchor=\"middle\" fill=\"#A8A8A8\" font-size=\"10\">LED_SINK → GND</text>\n");
+        if (isTouch) {
+            s += QStringLiteral("<rect x=\"604\" y=\"174\" width=\"42\" height=\"42\" rx=\"4\" fill=\"#3A321C\" stroke=\"#D4AF37\" stroke-width=\"1.8\"/>\n");
+            s += QStringLiteral("<text x=\"614\" y=\"167\" class=\"ref\">TP1</text>\n");
+            s += QStringLiteral("<text x=\"610\" y=\"199\" class=\"val\">TOUCH</text>\n");
+            s += QStringLiteral("<line x1=\"646\" y1=\"195\" x2=\"712\" y2=\"195\" class=\"wire\"/>\n");
+        } else {
+            s += QStringLiteral("<line x1=\"626\" y1=\"195\" x2=\"712\" y2=\"195\" class=\"wire\"/>\n");
+            s += QStringLiteral("<circle cx=\"626\" cy=\"195\" r=\"3\" class=\"sym\"/>\n");
+            s += QStringLiteral("<circle cx=\"626\" cy=\"235\" r=\"3\" class=\"sym\"/>\n");
+            s += QStringLiteral("<line x1=\"618\" y1=\"200\" x2=\"618\" y2=\"230\" stroke=\"#F0C36D\" stroke-width=\"1.8\"/>\n");
+            s += QStringLiteral("<line x1=\"610\" y1=\"215\" x2=\"618\" y2=\"215\" stroke=\"#F0C36D\" stroke-width=\"1.8\"/>\n");
+            s += QStringLiteral("<text x=\"616\" y=\"182\" class=\"ref\">SW1</text>\n");
+            drawGnd(626, 238);
+        }
+        s += QStringLiteral("<text x=\"654\" y=\"189\" class=\"net\">TOUCH_IN</text>\n");
+
+        const QString icName = BacklightAssembly::dimmerIcName(design.config.dimmerIc);
+        s += QStringLiteral("<rect x=\"712\" y=\"142\" width=\"118\" height=\"106\" class=\"sym\"/>\n");
+        s += QStringLiteral("<text x=\"752\" y=\"135\" class=\"ref\">U_DIM</text>\n");
+        s += QStringLiteral("<text x=\"736\" y=\"214\" class=\"val\">%1</text>\n").arg(xmlEsc(icName));
+        s += QStringLiteral("<text x=\"716\" y=\"198\" class=\"pnam\">T1(5)</text>\n");
+        s += QStringLiteral("<text x=\"752\" y=\"156\" class=\"pnam\">VDD(3)</text>\n");
+        s += QStringLiteral("<text x=\"752\" y=\"241\" class=\"pnam\">GND(4)</text>\n");
+        s += QStringLiteral("<text x=\"794\" y=\"198\" class=\"pnam\">SO(7)</text>\n");
+        drawVcc(771, 142, supNet);
+        s += QStringLiteral("<line x1=\"771\" y1=\"248\" x2=\"771\" y2=\"292\" class=\"gnd\"/>\n");
+        drawGnd(771, 292);
+        s += QStringLiteral("<polyline points=\"771,134 700,134 700,148\" class=\"wire\"/>\n");
+        drawCapV(700, 148, QStringLiteral("C_DEC"), QStringLiteral("100nF"));
+        drawGnd(700, 184);
+
+        s += QStringLiteral("<line x1=\"830\" y1=\"195\" x2=\"966\" y2=\"195\" class=\"wire\"/>\n");
+        s += QStringLiteral("<text x=\"868\" y=\"189\" class=\"net\">LED_GATE</text>\n");
+        drawDot(896, 195);
+        s += QStringLiteral("<line x1=\"896\" y1=\"195\" x2=\"896\" y2=\"218\" class=\"wire\"/>\n");
+        drawResistorV(896, 218, QStringLiteral("R_PD"), QStringLiteral("10k"));
+        drawGnd(896, 262);
+
+        const double qx = 990.0, qy = 195.0;
+        s += QStringLiteral("<circle cx=\"%1\" cy=\"%2\" r=\"24\" fill=\"#262626\" stroke=\"#6CCB5F\" stroke-width=\"1.4\"/>\n").arg(qx).arg(qy);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" stroke=\"#E6E6E6\" stroke-width=\"2\"/>\n").arg(qx - 10).arg(qy - 12).arg(qy + 12);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"pin\"/>\n").arg(qx - 24).arg(qy).arg(qx - 10);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" stroke=\"#E6E6E6\" stroke-width=\"2\"/>\n").arg(qx - 5).arg(qy - 14).arg(qy - 6);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" stroke=\"#E6E6E6\" stroke-width=\"2\"/>\n").arg(qx - 5).arg(qy - 3).arg(qy + 4);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" stroke=\"#E6E6E6\" stroke-width=\"2\"/>\n").arg(qx - 5).arg(qy + 7).arg(qy + 15);
+        s += QStringLiteral("<polyline points=\"%1,%2 %3,%2 %3,%4\" class=\"wire\"/>\n").arg(qx - 5).arg(qy - 10).arg(qx + 10).arg(qy - 52);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"net\">LED_SINK</text>\n").arg(qx - 14).arg(qy - 58);
+        s += QStringLiteral("<polyline points=\"%1,%2 %3,%2 %3,%4\" class=\"gnd\"/>\n").arg(qx - 5).arg(qy + 11).arg(qx + 10).arg(qy + 64);
+        s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"gnd\"/>\n").arg(qx - 5).arg(qy).arg(qx + 10);
+        drawGnd(qx + 10, qy + 64);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"ref\">Q1</text>\n").arg(qx + 28).arg(qy - 4);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"val\">AO3400A</text>\n").arg(qx + 28).arg(qy + 10);
+        s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"pnum\">C20917</text>\n").arg(qx + 28).arg(qy + 22);
     }
 
-    // 模块 3：LED 光源与独立限流支路阵列
-    s += QStringLiteral("<rect x=\"30\" y=\"264\" width=\"980\" height=\"%1\" rx=\"8\" fill=\"#252525\" stroke=\"#4A4A4A\" stroke-width=\"1.5\"/>\n").arg(svgH - 294);
-    s += QStringLiteral("<text x=\"46\" y=\"288\" fill=\"#6CCB5F\" font-family=\"Microsoft YaHei, Segoe UI\" font-size=\"13\" font-weight=\"bold\">3. 背光 LED 阵列与每路独立限流支路（共 %1 路 · 阻容封装 %2）</text>\n")
+    // ==================== 区域 3：并联 LED + 独立限流电阻阵列（标准二极管+电阻支路） ====================
+    s += QStringLiteral("<rect x=\"28\" y=\"366\" width=\"1084\" height=\"%1\" rx=\"4\" fill=\"none\" stroke=\"#3D3D3D\" stroke-dasharray=\"5 3\"/>\n").arg(svgH - 392);
+    s += QStringLiteral("<text x=\"38\" y=\"384\" fill=\"#6CCB5F\" font-family=\"Microsoft YaHei\" font-size=\"11\" font-weight=\"bold\">SECTION 3: PARALLEL BACKLIGHT LED &amp; CURRENT-LIMITING BRANCHES (%1 CHANNELS · %2)</text>\n")
         .arg(ledCount).arg(BacklightAssembly::passivePackageName(design.config.passivePackage));
 
     if (ledCount == 0) {
-        s += QStringLiteral("<text x=\"520\" y=\"390\" text-anchor=\"middle\" fill=\"#A0A0A0\" font-size=\"13\">当前尚未布灯，请先点击「按硬件规格自动排布光源」生成 LED 支路</text>\n");
-    }
-    for (int i = 0; i < ledCount; ++i) {
-        const auto& br = sim.branches[i];
-        const int col = i % ledCols;
-        const int row = i / ledCols;
-        const int bx = 48 + col * 158;
-        const int by = 304 + row * 108;
-        const QString strokeCol = (br.status == QStringLiteral("OVERLOAD")) ? QStringLiteral("#FF7A7A")
-                                : (br.status == QStringLiteral("WARN") ? QStringLiteral("#F0C36D") : QStringLiteral("#4A4A4A"));
-        s += QStringLiteral("<rect x=\"%1\" y=\"%2\" width=\"146\" height=\"94\" rx=\"6\" fill=\"#2D2D2D\" stroke=\"%3\" stroke-width=\"1.3\"/>\n")
-            .arg(bx).arg(by).arg(strokeCol);
-        s += QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"#F3F3F3\" font-size=\"11\" font-weight=\"bold\">%3 · %4</text>\n")
-            .arg(bx + 10).arg(by + 20).arg(xmlEsc(br.ledRefDes), xmlEsc(br.colorName));
-        s += QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"#9ECBff\" font-size=\"10\">%3 = %4Ω</text>\n")
-            .arg(bx + 10).arg(by + 40).arg(xmlEsc(br.resistorRefDes)).arg(br.resistorOhm);
-        s += QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"#DCDCDC\" font-size=\"10\">Vf=%3V · I=%4mA</text>\n")
-            .arg(bx + 10).arg(by + 58).arg(br.vLed, 0, 'f', 2).arg(br.iLedMa, 0, 'f', 1);
-        s += QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"10\">Pr=%4mW [%5]</text>\n")
-            .arg(bx + 10).arg(by + 78)
-            .arg(br.status == QStringLiteral("OK") ? QStringLiteral("#6CCB5F") : strokeCol)
-            .arg(br.resistorPowerMw, 0, 'f', 0).arg(xmlEsc(br.status));
+        s += QStringLiteral("<text x=\"360\" y=\"480\" fill=\"#A0A0A0\" font-size=\"13\">当前尚未布灯，请先点击「自动排布背光光源」生成 LED 支路</text>\n");
+    } else {
+        for (int r = 0; r < ledRows; ++r) {
+            const int rowStart = r * colsPerRow;
+            const int rowEnd = qMin(ledCount, rowStart + colsPerRow);
+            const int topBusY = ledStartY + r * rowStrideY + 24;
+            const int botBusY = topBusY + 114;
+            const double xFirst = 92.0;
+            const double xLast = 92.0 + double(rowEnd - rowStart - 1) * 128.0;
+
+            // 顶供电母线 & 底回流母线
+            s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"pwr\"/>\n").arg(xFirst - 28).arg(topBusY).arg(xLast + 20);
+            drawVcc(xFirst - 28, topBusY, supNet);
+            s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%2\" class=\"wire\"/>\n").arg(xFirst - 28).arg(botBusY).arg(xLast + 20);
+            if (usesMos) {
+                s += QStringLiteral("<text x=\"%1\" y=\"%2\" class=\"net\">%3</text>\n").arg(xFirst - 48).arg(botBusY + 14).arg(retNet);
+            } else {
+                drawGnd(xFirst - 28, botBusY);
+            }
+
+            for (int i = rowStart; i < rowEnd; ++i) {
+                const auto& br = sim.branches[i];
+                const double bx = 92.0 + double(i - rowStart) * 128.0;
+                drawDot(bx, topBusY);
+                drawDot(bx, botBusY);
+
+                // LED 二极管符号
+                s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"wire\"/>\n").arg(bx).arg(topBusY).arg(topBusY + 8);
+                drawLedV(bx, topBusY + 8, br.ledRefDes, br.colorName);
+                // 节点连线至限流电阻
+                s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"wire\"/>\n").arg(bx).arg(topBusY + 44).arg(topBusY + 58);
+                const QString rStroke = (br.status == QStringLiteral("OVERLOAD")) ? QStringLiteral("#FF7A7A")
+                                      : (br.status == QStringLiteral("WARN") ? QStringLiteral("#F0C36D") : QString());
+                drawResistorV(bx, topBusY + 58, br.resistorRefDes, QStringLiteral("%1Ω").arg(br.resistorOhm), rStroke);
+                s += QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%1\" y2=\"%3\" class=\"wire\"/>\n").arg(bx).arg(topBusY + 102).arg(botBusY);
+                // 支路实测电流/功耗小注
+                s += QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"%3\" font-family=\"Consolas\" font-size=\"9\">%4mA · %5mW</text>\n")
+                    .arg(bx + 10).arg(topBusY + 106)
+                    .arg(br.status == QStringLiteral("OVERLOAD") ? QStringLiteral("#FF7A7A") : QStringLiteral("#9A9A9A"))
+                    .arg(br.iLedMa, 0, 'f', 1).arg(br.resistorPowerMw, 0, 'f', 0);
+            }
+        }
     }
 
     s += QStringLiteral("</svg>\n");
@@ -1605,6 +2133,10 @@ Stage2ExportResult exportStage2Package(
     if (sim.optical.valid && !sim.optical.heatmapImage.isNull()) {
         r.heatmapPngPath = QDir(outDir).filePath(safeName + QStringLiteral("_optical_heatmap.png"));
         sim.optical.heatmapImage.save(r.heatmapPngPath, "PNG");
+    }
+    if (sim.thermal.valid && !sim.thermal.thermalMapImage.isNull()) {
+        r.thermalPngPath = QDir(outDir).filePath(safeName + QStringLiteral("_pcb_thermal.png"));
+        sim.thermal.thermalMapImage.save(r.thermalPngPath, "PNG");
     }
 
     r.componentCount = design.components.size();

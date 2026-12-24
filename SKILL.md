@@ -30,8 +30,9 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | `jlc_open_3d` | **非阻塞**启动嘉立创 EDA 一键导入 `.eprj3` 并进入 3D 预览（可选 `eprj3FilePath`，省略时默认使用最近一次 `eprj3_export` 产物），立即返回 |
 | `jlc_3d_status` | **非阻塞**轮询嘉立创 EDA 一键导入与 3D 预览的实时进度（`state`: `idle`/`detecting`/`running`/`done`/`error`、`percent`: 0..100、`stage`、`elapsedMs`） |
 | `backlight_config` | 配置双板背光电路板与铜柱结构（光源类型 `0`多点贴片/`1`固定灯丝26·38·53mm、铜柱规格与高度、USB/锂电供电与充电 IC、物理开关/按键/电容触摸调光、封装、接口位置、拼版方式），设 `autoLayout:true` 可一键自动布灯并刷新 3D 双板叠装与实时电气核算 |
-| `backlight_simulate` | 实时运行背光驱动电路非线性 LED I-V 电压扫描、每路限流电阻功率余量、稳态温升、电池续航与朗伯体光学均匀度热力图仿真（支持 `pwmDutyPct`、`batteryCapacityMah`、`heatmapPath`、`includeDesign`） |
-| `backlight_export_stage2` | 一键导出背光驱动板阶段 2 全套工程资料到 `directory/projectName/`：嘉立创 SMT BOM/CPL CSV、SPICE `.cir` 网表、矢量原理图 `.svg`、嘉立创 EDA 专业版 `.esch2` 原理图、设计仿真 `.json` 与光学热力图 `.png` |
+| `backlight_open_in_eda` / `backlight_sync_from_eda` / `backlight_eda_status` | **标准 2 步嘉立创真电路流程（非阻塞）**：① `backlight_open_in_eda` 直接在嘉立创 EDA 专业版中创建工程、放置立创官方原理图符号并连线标网、无弹窗导入 PCB 真实封装并按物理坐标摆好器件/板框/铜柱孔，同时回读真实 PCB 坐标；② 若在 EDA 中拖动了器件，可调用 `backlight_sync_from_eda` 实时回读最新 PCB 坐标（两者均通过 `backlight_eda_status` 轮询进度） |
+| `backlight_simulate` | 运行背光驱动电路非线性 LED I-V 电压扫描、**2D PCB 空间温度场热仿真**（自动优先基于嘉立创 EDA 同步回读的真实 PCB 布局，含热点定位与边充边亮最坏态）、每路限流电阻功率余量、电池续航与朗伯体光学均匀度热力图仿真（支持 `pwmDutyPct`、`batteryCapacityMah`、`includeChargingHeat`、`useEdaLayout`、`thermalPath`、`heatmapPath`、`includeDesign`） |
+| `backlight_export_stage2` | 一键导出背光驱动板制造与仿真资料到 `directory/projectName/`：嘉立创 SMT BOM / 同步后 CPL CSV、SPICE `.cir` 网表、2D PCB 温度场图 `.png`、光学热力图 `.png` 与设计仿真 `.json` |
 
 预览视图名：`composite`（合成）、`3d`（3D 金属/透光实时预览）、`Top_Copper`、`Top_Mask`、`Top_Silk`、`Bottom_Copper`、`Bottom_Mask`、`Bottom_Silk`。
 
@@ -59,7 +60,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | 全局网点 | `globalMeshEnable` + `globalMeshShape/Arrangement/Polarity/Pitch/Angle/Jitter/GrayMin/GrayMax/Variation` | 形状：`0`圆孔 `1`方孔 `2`不规则圆点 `3`不规则方块；排列：`0`自适应灰度 `1`网格排列（首选） `2`交错 `3`散乱；极性：`0`越亮越实心 `1`越亮越透 |
 | 细碎小点 / 细碎描边 | `speckEnable` / `speckMinArea`、`edgeSpeckEnable` / `edgeSpeckMinArea` | `speckMinArea`（0~200 像素）清理各层孤立小块（建议从 `20` 起步）；`edgeSpeckMinArea`（0~500 像素）专门清理描边/金属勾线产生的细碎小点与短碎线，不影响丝印/底色细节 |
 | 背面布灯与自动布灯 | `lightEnable` / `btnAutoLed` / `autoLedSense` | 线性衰减光照模型，3D 下可在背面看到立体细灯柱及对正面的透光影响（无雾状光晕） |
-| 双板背光电路与铜柱 | `groupBacklightAssembly` / `backlightAssemblyEnable` / `blLightSourceMode` / `blStandoffHeightMm` / `blPowerMode` / `blControlMode` / `btnBlAutoLayout` / `btnBlSimulate` | 展开即启用双板叠装（3D 显示透光板 + 黄铜六角铜柱 + 背面驱动板与器件占位），`btnBlSimulate` 打开实时电路/光学仿真与 BOM·原理图弹窗；推荐使用 `backlight_config`、`backlight_simulate`、`backlight_export_stage2` 完成配置、仿真与资料导出 |
+| 双板背光电路与铜柱 | `groupBacklightAssembly` / `backlightAssemblyEnable` / `blLightSourceMode` / `blLedCount` / `blStandoffHeightMm` / `blPowerMode` / `blControlMode` / `btnBlAutoLayout` / `btnBlSimulate` | 展开即启用双板叠装并接管自动布灯（隐藏重复的自由灯条按钮避免冲突），`btnBlSimulate` 打开嘉立创 EDA 联动与 2D PCB 热仿真窗口（不画伪原理图，直接先在嘉立创 EDA 中生成并查看真实原理图与 PCB，再同步真实器件坐标做 2D 热仿真）；推荐使用 `backlight_config` → `backlight_open_in_eda` → `backlight_sync_from_eda` → `backlight_simulate` → `backlight_export_stage2` 全链路操作 |
 | 导出 `.eprj3` 工程 | `btnExportEprj3` / `actionExportEprj3` | 弹出导出与嘉立创 EDA CLI 联动对话框（Agent 建议优先直接调用 `eprj3_export` 工具） |
 | 抗锯齿显示 | `antialiasDisplay` | 关掉后 2D 预览最多 5 色，适合核对分色 |
 | 区域选择与工具 | `regionList` / `regionTool` / `regionOperation` | 工具：`0`选择 `1`矩形 `2`套索 `3`画笔 `4`魔棒 `5`智能套索；操作：`0`新增 `1`增选 `2`减选 |

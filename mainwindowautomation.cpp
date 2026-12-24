@@ -141,6 +141,7 @@ void MainWindow::setupAutomation() {
     if (check_blFil38) check_blFil38->setObjectName(QStringLiteral("blAllowFil38"));
     if (check_blFil53) check_blFil53->setObjectName(QStringLiteral("blAllowFil53"));
     if (combo_blFixedColor) combo_blFixedColor->setObjectName(QStringLiteral("blFixedColor"));
+    if (s_blLedCount) s_blLedCount->setObjectName(QStringLiteral("blLedCount"));
     if (m_btnBlAutoLayout) m_btnBlAutoLayout->setObjectName(QStringLiteral("btnBlAutoLayout"));
     if (m_btnBlSimulate) m_btnBlSimulate->setObjectName(QStringLiteral("btnBlSimulate"));
     if (combo_blPowerMode) combo_blPowerMode->setObjectName(QStringLiteral("blPowerMode"));
@@ -680,10 +681,18 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         if (args.contains("panelizeMode")) cfg.panelizeMode = qBound(0, args.value("panelizeMode").toInt(), 2);
 
         applyBacklightAssemblyToUI(cfg);
-        if (args.contains("ledCount") && s_autoSense) {
-            QSignalBlocker b(s_autoSense);
-            s_autoSense->setValue(qBound(s_autoSense->minimum(), args.value("ledCount").toInt(), s_autoSense->maximum()));
-            updateSliderLabelText(s_autoSense);
+        if (args.contains("ledCount")) {
+            const int cnt = args.value("ledCount").toInt();
+            if (s_autoSense) {
+                QSignalBlocker b(s_autoSense);
+                s_autoSense->setValue(qBound(s_autoSense->minimum(), cnt, s_autoSense->maximum()));
+                updateSliderLabelText(s_autoSense);
+            }
+            if (s_blLedCount) {
+                QSignalBlocker b(s_blLedCount);
+                s_blLedCount->setValue(qBound(s_blLedCount->minimum(), cnt, s_blLedCount->maximum()));
+                updateSliderLabelText(s_blLedCount);
+            }
         }
         if (args.value("autoLayout").toBool(false) && !m_origin.isNull()) {
             autoSuggestLEDs();
@@ -716,10 +725,30 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
 
         const double pwmDuty = qBound(5.0, args.value("pwmDutyPct").toDouble(100.0), 100.0);
         const int batMah = qBound(100, args.value("batteryCapacityMah").toInt(1000), 10000);
+        const bool incChg = args.value("includeChargingHeat").toBool(cfg.powerMode == BacklightAssemblyConfig::BatteryLiPo);
 
-        const BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        int edaSyncedCount = 0;
+        if (args.value("useEdaLayout").toBool(true) && !m_blEdaTask.livePcbComponents.isEmpty()) {
+            QMap<QString, QJsonObject> byRef;
+            for (const QJsonValue& v : m_blEdaTask.livePcbComponents) {
+                const QJsonObject o = v.toObject();
+                const QString ref = o.value(QStringLiteral("refDes")).toString().trimmed();
+                if (!ref.isEmpty()) byRef.insert(ref, o);
+            }
+            for (auto& c : design.components) {
+                auto it = byRef.constFind(c.refDes);
+                if (it == byRef.constEnd()) continue;
+                const QJsonObject& o = it.value();
+                if (o.contains(QStringLiteral("xMm"))) c.xMm = o.value(QStringLiteral("xMm")).toDouble(c.xMm);
+                if (o.contains(QStringLiteral("yMm"))) c.yMm = o.value(QStringLiteral("yMm")).toDouble(c.yMm);
+                if (o.contains(QStringLiteral("side"))) c.side = o.value(QStringLiteral("side")).toString(c.side);
+                if (o.contains(QStringLiteral("rotationDeg"))) c.rotationDeg = o.value(QStringLiteral("rotationDeg")).toDouble(c.rotationDeg);
+                ++edaSyncedCount;
+            }
+        }
         const BacklightCircuit::SimulationResult sim = BacklightCircuit::runSimulation(
-            design, bottomMask, copperMask, shape, m_ledStrips, pwmDuty, batMah);
+            design, bottomMask, copperMask, shape, m_ledStrips, pwmDuty, batMah, incChg);
 
         QString savedHeatmap;
         const QString heatmapPath = args.value("heatmapPath").toString().trimmed();
@@ -731,6 +760,16 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
             }
             savedHeatmap = hfi.absoluteFilePath();
         }
+        QString savedThermal;
+        const QString thermalPath = args.value("thermalPath").toString().trimmed();
+        if (!thermalPath.isEmpty() && sim.thermal.valid && !sim.thermal.thermalMapImage.isNull()) {
+            const QFileInfo tfi(thermalPath);
+            if (!tfi.dir().exists()) QDir().mkpath(tfi.dir().absolutePath());
+            if (!sim.thermal.thermalMapImage.save(thermalPath, "PNG")) {
+                return failure(QStringLiteral("Cannot save 2D PCB thermal map to %1").arg(thermalPath));
+            }
+            savedThermal = tfi.absoluteFilePath();
+        }
 
         int smtCount = 0;
         for (const auto& c : design.components) {
@@ -738,6 +777,11 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         }
         QJsonObject out;
         out.insert(QStringLiteral("ok"), true);
+        out.insert(QStringLiteral("syncedFromEda"), edaSyncedCount > 0);
+        out.insert(QStringLiteral("edaSyncedComponentCount"), edaSyncedCount);
+        if (edaSyncedCount > 0 && !m_blEdaTask.projectName.isEmpty()) {
+            out.insert(QStringLiteral("edaProjectName"), m_blEdaTask.projectName);
+        }
         out.insert(QStringLiteral("boardPhysicalMm"), QJsonObject{
             {"width", design.boardPhysicalMm.width()},
             {"height", design.boardPhysicalMm.height()}
@@ -747,6 +791,7 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         out.insert(QStringLiteral("netCount"), design.nets.size());
         out.insert(QStringLiteral("simulation"), sim.toJson());
         if (!savedHeatmap.isEmpty()) out.insert(QStringLiteral("heatmapPath"), savedHeatmap);
+        if (!savedThermal.isEmpty()) out.insert(QStringLiteral("thermalPath"), savedThermal);
         if (args.value("includeDesign").toBool(false)) out.insert(QStringLiteral("design"), design.toJson());
         return out;
     }
@@ -759,6 +804,7 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
         const int batMah = qBound(100, args.value("batteryCapacityMah").toInt(1000), 10000);
 
         const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+        const bool incChg = args.value("includeChargingHeat").toBool(cfg.powerMode == BacklightAssemblyConfig::BatteryLiPo);
         const BoardShapeConfig shape = currentBoardShape();
         const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
         const QImage bottomMask = !m_sides[0].rawBottom.isNull()
@@ -768,15 +814,227 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
             ? m_sides[0].rawCopper
             : m_layers.value(QStringLiteral("Top_Copper"));
 
-        const BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        if (!m_blEdaTask.livePcbComponents.isEmpty()) {
+            QMap<QString, QJsonObject> byRef;
+            for (const QJsonValue& v : m_blEdaTask.livePcbComponents) {
+                const QJsonObject o = v.toObject();
+                const QString ref = o.value(QStringLiteral("refDes")).toString().trimmed();
+                if (!ref.isEmpty()) byRef.insert(ref, o);
+            }
+            for (auto& c : design.components) {
+                auto it = byRef.constFind(c.refDes);
+                if (it == byRef.constEnd()) continue;
+                const QJsonObject& o = it.value();
+                if (o.contains(QStringLiteral("xMm"))) c.xMm = o.value(QStringLiteral("xMm")).toDouble(c.xMm);
+                if (o.contains(QStringLiteral("yMm"))) c.yMm = o.value(QStringLiteral("yMm")).toDouble(c.yMm);
+                if (o.contains(QStringLiteral("side"))) c.side = o.value(QStringLiteral("side")).toString(c.side);
+                if (o.contains(QStringLiteral("rotationDeg"))) c.rotationDeg = o.value(QStringLiteral("rotationDeg")).toDouble(c.rotationDeg);
+            }
+        }
         const BacklightCircuit::SimulationResult sim = BacklightCircuit::runSimulation(
-            design, bottomMask, copperMask, shape, m_ledStrips, pwmDuty, batMah);
+            design, bottomMask, copperMask, shape, m_ledStrips, pwmDuty, batMah, incChg);
         const BacklightCircuit::Stage2ExportResult res = BacklightCircuit::exportStage2Package(
             design, sim, directory, projectName);
         if (!res.ok) return failure(res.error.isEmpty() ? QStringLiteral("Stage 2 export failed") : res.error);
         QJsonObject out = res.toJson();
         out.insert(QStringLiteral("simulation"), sim.toJson());
         return out;
+    }
+    auto buildBacklightEdaStatusJson = [this]() -> QJsonObject {
+        QJsonArray missArr;
+        for (const QString& m : m_blEdaTask.missingDevices) missArr.append(m);
+        qint64 elapsed = 0;
+        if (m_blEdaTask.startedAtMs > 0) {
+            const qint64 endMs = (m_blEdaTask.finishedAtMs > 0) ? m_blEdaTask.finishedAtMs : QDateTime::currentMSecsSinceEpoch();
+            elapsed = qMax<qint64>(0, endMs - m_blEdaTask.startedAtMs);
+        }
+        return QJsonObject{
+            {"ok", true},
+            {"state", m_blEdaTask.state},
+            {"percent", m_blEdaTask.percent},
+            {"stage", m_blEdaTask.stage},
+            {"error", m_blEdaTask.error},
+            {"projectUuid", m_blEdaTask.projectUuid},
+            {"projectName", m_blEdaTask.projectName},
+            {"boardName", m_blEdaTask.boardName},
+            {"schPlacedCount", m_blEdaTask.schPlacedCount},
+            {"pcbMovedCount", m_blEdaTask.pcbMovedCount},
+            {"livePcbComponentCount", m_blEdaTask.livePcbComponents.size()},
+            {"hasOpenSession", !m_blEdaTask.sessionId.isEmpty()},
+            {"importedToPcb", m_blEdaTask.importedToPcb},
+            {"outlineCreated", m_blEdaTask.outlineCreated},
+            {"standoffHolesCreated", m_blEdaTask.standoffHolesCreated},
+            {"missingDevices", missArr},
+            {"elapsedMs", elapsed}
+        };
+    };
+    if (name == "backlight_eda_status") {
+        return buildBacklightEdaStatusJson();
+    }
+    if (name == "backlight_sync_from_eda") {
+        if (m_origin.isNull()) return failure("Load an image first");
+        if (m_blEdaTask.state == QStringLiteral("detecting") || m_blEdaTask.state == QStringLiteral("running")) {
+            QJsonObject st = buildBacklightEdaStatusJson();
+            st.insert(QStringLiteral("started"), false);
+            st.insert(QStringLiteral("alreadyRunning"), true);
+            return st;
+        }
+        const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+        const BoardShapeConfig shape = currentBoardShape();
+        const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+        const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(shape, artSz);
+        const QString prevSid = m_blEdaTask.sessionId;
+        const QString prevProj = m_blEdaTask.projectName;
+        const QString prevExe = m_blEdaTask.exePath;
+
+        m_blEdaTask.state = QStringLiteral("running");
+        m_blEdaTask.percent = 25;
+        m_blEdaTask.stage = QStringLiteral("正在从嘉立创 EDA 实时读取当前 PCB 器件坐标...");
+        m_blEdaTask.error.clear();
+        m_blEdaTask.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+        m_blEdaTask.finishedAtMs = 0;
+
+        auto launchSync = [this, prevSid, prevProj, physMm](const QString& exePath) {
+            m_blEdaTask.exePath = exePath;
+            JlcEdaCli::readLivePcbLayoutAsync(
+                exePath, prevSid, prevProj, physMm.height(), this,
+                [this](const JlcEdaCli::DriverEdaResult& res) {
+                    m_blEdaTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                    if (res.ok && !res.livePcbComponents.isEmpty()) {
+                        m_blEdaTask.sessionId = res.sessionId;
+                        if (!res.projectUuid.isEmpty()) m_blEdaTask.projectUuid = res.projectUuid;
+                        if (!res.projectName.isEmpty()) m_blEdaTask.projectName = res.projectName;
+                        m_blEdaTask.livePcbComponents = res.livePcbComponents;
+                        m_blEdaTask.pcbMovedCount = res.livePcbComponents.size();
+                        m_blEdaTask.state = QStringLiteral("done");
+                        m_blEdaTask.percent = 100;
+                        m_blEdaTask.stage = QStringLiteral("已同步嘉立创 EDA 最新 PCB 布局（共 %1 个器件），可调用 backlight_simulate 运行真实 2D 热仿真")
+                            .arg(res.livePcbComponents.size());
+                        m_blEdaTask.error.clear();
+                    } else {
+                        m_blEdaTask.state = QStringLiteral("error");
+                        m_blEdaTask.error = res.error.isEmpty()
+                            ? QStringLiteral("未能从嘉立创 EDA 读取到 PCB 器件坐标")
+                            : res.error;
+                    }
+                });
+        };
+
+        if (!prevExe.isEmpty()) {
+            launchSync(prevExe);
+        } else {
+            JlcEdaCli::detectModeAsync(this, [this, launchSync](const JlcEdaCli::ModeInfo& info) {
+                if (!info.cliFound || info.exePath.isEmpty()) {
+                    m_blEdaTask.state = QStringLiteral("error");
+                    m_blEdaTask.percent = 0;
+                    m_blEdaTask.error = QStringLiteral("未检测到嘉立创 EDA 专业版 CLI");
+                    m_blEdaTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                    return;
+                }
+                launchSync(info.exePath);
+            });
+        }
+        QJsonObject st = buildBacklightEdaStatusJson();
+        st.insert(QStringLiteral("started"), true);
+        st.insert(QStringLiteral("alreadyRunning"), false);
+        return st;
+    }
+    if (name == "backlight_open_in_eda") {
+        if (m_origin.isNull()) return failure("Load an image first");
+        if (m_blEdaTask.state == QStringLiteral("detecting") || m_blEdaTask.state == QStringLiteral("running")) {
+            QJsonObject st = buildBacklightEdaStatusJson();
+            st.insert(QStringLiteral("started"), false);
+            st.insert(QStringLiteral("alreadyRunning"), true);
+            return st;
+        }
+        if (!m_blEdaTask.sessionId.isEmpty() && !m_blEdaTask.exePath.isEmpty()) {
+            JlcEdaCli::releaseSessionAsync(m_blEdaTask.exePath, m_blEdaTask.sessionId, false);
+        }
+        const BacklightAssemblyConfig cfg = currentBacklightAssembly();
+        const BoardShapeConfig shape = currentBoardShape();
+        const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
+        const QString projName = args.value("projectName").toString(QStringLiteral("PCB_Backlight_Driver")).trimmed();
+        const bool keepOpen = args.value("keepWindowOpen").toBool(true);
+
+        const BacklightCircuit::CircuitDesign design = BacklightCircuit::generateDesign(cfg, shape, artSz, m_ledStrips);
+        QJsonObject payload = design.toJson();
+        payload.insert(QStringLiteral("projectName"), projName);
+        const int refPx = 400;
+        const double aspect = design.boardPhysicalMm.width() / qMax(1.0, design.boardPhysicalMm.height());
+        const QSize refSz(aspect >= 1.0 ? refPx : qMax(64, int(std::round(refPx * aspect))),
+                          aspect >= 1.0 ? qMax(64, int(std::round(refPx / aspect))) : refPx);
+        const QPolygonF poly = BoardShape::buildUnifiedOutlinePolygon(shape, refSz, false);
+        QJsonArray olArr;
+        for (const QPointF& pt : poly) {
+            olArr.append(QJsonArray{
+                std::round(pt.x() / double(qMax(1, refSz.width())) * design.boardPhysicalMm.width() * 100.0) / 100.0,
+                std::round(pt.y() / double(qMax(1, refSz.height())) * design.boardPhysicalMm.height() * 100.0) / 100.0
+            });
+        }
+        payload.insert(QStringLiteral("outlinePointsMm"), olArr);
+
+        m_blEdaTask = BacklightEdaTaskState{};
+        m_blEdaTask.state = QStringLiteral("detecting");
+        m_blEdaTask.percent = 3;
+        m_blEdaTask.stage = QStringLiteral("正在检测嘉立创 EDA 专业版 CLI 与运行模式...");
+        m_blEdaTask.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+
+        JlcEdaCli::detectModeAsync(this, [this, payload, keepOpen](const JlcEdaCli::ModeInfo& info) {
+            if (!info.cliFound || info.exePath.isEmpty()) {
+                m_blEdaTask.state = QStringLiteral("error");
+                m_blEdaTask.percent = 0;
+                m_blEdaTask.error = QStringLiteral("未检测到嘉立创 EDA 专业版 CLI");
+                m_blEdaTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                return;
+            }
+            if (!info.isHalfOfflineOrOffline()) {
+                m_blEdaTask.state = QStringLiteral("error");
+                m_blEdaTask.percent = 0;
+                m_blEdaTask.error = QStringLiteral("嘉立创 EDA 未处于半离线或离线模式（当前：%1）").arg(info.mode);
+                m_blEdaTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                return;
+            }
+            m_blEdaTask.exePath = info.exePath;
+            m_blEdaTask.state = QStringLiteral("running");
+            m_blEdaTask.percent = 10;
+            m_blEdaTask.stage = QStringLiteral("正在嘉立创 EDA 中创建工程、放入真实立创原理图符号与 PCB 封装...");
+
+            JlcEdaCli::buildDriverCircuitInEdaAsync(
+                info.exePath, payload, keepOpen, this,
+                [this](int pct, const QString& msg) {
+                    m_blEdaTask.percent = qBound(0, pct, 100);
+                    m_blEdaTask.stage = msg;
+                },
+                [this](const JlcEdaCli::DriverEdaResult& res) {
+                    m_blEdaTask.finishedAtMs = QDateTime::currentMSecsSinceEpoch();
+                    m_blEdaTask.sessionId = res.sessionId;
+                    m_blEdaTask.projectUuid = res.projectUuid;
+                    m_blEdaTask.projectName = res.projectName;
+                    m_blEdaTask.boardName = res.boardName;
+                    m_blEdaTask.schPlacedCount = res.schPlacedCount;
+                    m_blEdaTask.pcbMovedCount = res.pcbMovedCount;
+                    m_blEdaTask.importedToPcb = res.importedToPcb;
+                    m_blEdaTask.outlineCreated = res.outlineCreated;
+                    m_blEdaTask.standoffHolesCreated = res.standoffHolesCreated;
+                    m_blEdaTask.missingDevices = res.missingDevices;
+                    m_blEdaTask.livePcbComponents = res.livePcbComponents;
+                    if (res.ok) {
+                        m_blEdaTask.state = QStringLiteral("done");
+                        m_blEdaTask.percent = 100;
+                        m_blEdaTask.stage = QStringLiteral("已在嘉立创 EDA 中生成并定位全部真实原理图与 PCB 器件，并同步坐标就绪");
+                        m_blEdaTask.error.clear();
+                    } else {
+                        m_blEdaTask.state = QStringLiteral("error");
+                        m_blEdaTask.error = res.error;
+                    }
+                });
+        });
+
+        QJsonObject st = buildBacklightEdaStatusJson();
+        st.insert(QStringLiteral("started"), true);
+        st.insert(QStringLiteral("alreadyRunning"), false);
+        return st;
     }
     if (QApplication::activeModalWidget()) return failure("Close the active modal dialog before operating the project or preview");
     if (name == "project_open") {

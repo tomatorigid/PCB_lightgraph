@@ -98,6 +98,19 @@ struct OpticalSimResult {
     QStringList advice;
 };
 
+struct PcbThermalResult {
+    bool valid = false;
+    bool includeChargingHeat = false;
+    double ambientTempC = 25.0;
+    double maxTempC = 25.0;
+    double avgTempC = 25.0;
+    double maxDeltaTC = 0.0;
+    QString hotspotRefDes;
+    QString hotspotDetail;
+    QImage thermalMapImage;           // 2D PCB 稳态温度场热力图（含板框、铜柱孔与器件丝印轮廓）
+    QStringList advice;
+};
+
 struct SimulationResult {
     double nominalVoltageV = 5.0;
     double pwmDutyPct = 100.0;
@@ -112,6 +125,7 @@ struct SimulationResult {
     QVector<VoltageSweepPoint> sweep;
     QVector<LedBranchSimResult> branches;
     OpticalSimResult optical;
+    PcbThermalResult thermal;
     QStringList warnings;
 
     QJsonObject toJson() const;
@@ -128,6 +142,7 @@ struct Stage2ExportResult {
     QString schematicEsch2Path;
     QString netlistJsonPath;
     QString heatmapPngPath;
+    QString thermalPngPath;
     int componentCount = 0;
     int smtComponentCount = 0;
     int netCount = 0;
@@ -154,7 +169,8 @@ SimulationResult runSimulation(
     const BoardShapeConfig& boardShape,
     const QVector<LEDStrip>& leds,
     double pwmDutyPct = 100.0,
-    int batteryCapacityMah = 1000);
+    int batteryCapacityMah = 1000,
+    bool includeChargingHeat = false);
 
 /**
  * @brief 导出嘉立创 SMT 标准 BOM CSV、CPL 贴片坐标 CSV、SPICE .cir 网表、矢量原理图 SVG、

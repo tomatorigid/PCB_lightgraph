@@ -851,12 +851,25 @@ void MainWindow::setupUI() {
     connect(check_showLEDOverlay, &QCheckBox::toggled, [=](bool){ updateProcess(); });
     lightDetailLayout->addWidget(check_showLEDOverlay);
 
+    // 传统自由灯条自动布灯区（开启「背光电路板与结构」后自动隐藏，由下方硬件规格区统一接管，避免两个布灯入口冲突）
+    m_lightLegacyAutoRow = new QWidget(lightDetailWidget);
+    QVBoxLayout *legacyAutoLay = new QVBoxLayout(m_lightLegacyAutoRow);
+    legacyAutoLay->setContentsMargins(0, 0, 0, 0);
+    legacyAutoLay->setSpacing(4);
     // LED-F7：这个滑块的实际语义是「自动布多少根灯条」（值直接作为 targetCount 传给
     // autoSuggestLEDs，0 表示清空、不布灯），不是"敏感度"。原文案会让人以为在调灵敏度。
-    s_autoSense = createSlider("自动布灯数量(0不开)", 0, 10, 3, lightDetailLayout);
+    s_autoSense = createSlider("自动布灯数量(0不开)", 0, 10, 3, legacyAutoLay);
     m_btnAutoLed = new QPushButton;
     connect(m_btnAutoLed, &QPushButton::clicked, this, &MainWindow::autoSuggestLEDs);
-    lightDetailLayout->addWidget(m_btnAutoLed);
+    legacyAutoLay->addWidget(m_btnAutoLed);
+    lightDetailLayout->addWidget(m_lightLegacyAutoRow);
+
+    m_lightManagedHintLabel = new QLabel(lightDetailWidget);
+    m_lightManagedHintLabel->setWordWrap(true);
+    m_lightManagedHintLabel->setStyleSheet(QStringLiteral(
+        "QLabel { color: #A8A8A8; background-color: #232323; border: 1px solid #3D3D3D; border-radius: 6px; padding: 5px 8px; font-size: 11px; }"));
+    m_lightManagedHintLabel->hide();
+    lightDetailLayout->addWidget(m_lightManagedHintLabel);
 
     s_ledRad = createSlider("灯光散射半径", 20, 500, 150, lightDetailLayout);
     s_ledIntensity = createSlider("灯光中心不透明度", 0, 255, 200, lightDetailLayout);
@@ -951,7 +964,13 @@ void MainWindow::setupUI() {
     m_blLightSourceLabel = new QLabel(blDetailWidget);
     combo_blLightSource = new QComboBox(blDetailWidget);
     combo_blLightSource->addItems({"SMD", "Filament", "Free"});
-    connect(combo_blLightSource, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(true); });
+    connect(combo_blLightSource, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, onBlConfigChanged](int) {
+        onBlConfigChanged(true);
+        if (!m_isApplyingArgs && check_blAssemblyEnable && check_blAssemblyEnable->isChecked()
+            && !m_origin.isNull() && !m_ledStrips.isEmpty()) {
+            autoSuggestLEDs();
+        }
+    });
     blLay->addWidget(m_blLightSourceLabel);
     blLay->addWidget(combo_blLightSource);
 
@@ -959,7 +978,13 @@ void MainWindow::setupUI() {
     combo_blSmdPackage = new QComboBox(blDetailWidget);
     combo_blSmdPackage->addItems({"0603", "0805", "2835"});
     combo_blSmdPackage->setCurrentIndex(1);
-    connect(combo_blSmdPackage, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(true); });
+    connect(combo_blSmdPackage, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, onBlConfigChanged](int) {
+        onBlConfigChanged(true);
+        if (!m_isApplyingArgs && check_blAssemblyEnable && check_blAssemblyEnable->isChecked()
+            && !m_origin.isNull() && !m_ledStrips.isEmpty()) {
+            autoSuggestLEDs();
+        }
+    });
     blLay->addWidget(m_blSmdPkgLabel);
     blLay->addWidget(combo_blSmdPackage);
 
@@ -973,9 +998,16 @@ void MainWindow::setupUI() {
     check_blFil26->setChecked(true);
     check_blFil38->setChecked(true);
     check_blFil53->setChecked(true);
-    connect(check_blFil26, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
-    connect(check_blFil38, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
-    connect(check_blFil53, &QCheckBox::toggled, this, [onBlConfigChanged](bool) { onBlConfigChanged(false); });
+    auto onFilSpecChanged = [this, onBlConfigChanged](bool) {
+        onBlConfigChanged(false);
+        if (!m_isApplyingArgs && check_blAssemblyEnable && check_blAssemblyEnable->isChecked()
+            && !m_origin.isNull() && !m_ledStrips.isEmpty()) {
+            autoSuggestLEDs();
+        }
+    };
+    connect(check_blFil26, &QCheckBox::toggled, this, onFilSpecChanged);
+    connect(check_blFil38, &QCheckBox::toggled, this, onFilSpecChanged);
+    connect(check_blFil53, &QCheckBox::toggled, this, onFilSpecChanged);
     filRowLay->addWidget(check_blFil26);
     filRowLay->addWidget(check_blFil38);
     filRowLay->addWidget(check_blFil53);
@@ -984,9 +1016,32 @@ void MainWindow::setupUI() {
     m_blFixedColorLabel = new QLabel(blDetailWidget);
     combo_blFixedColor = new QComboBox(blDetailWidget);
     combo_blFixedColor->addItems({"Auto", "Warm", "Cool", "Red", "Blue", "Pink", "Green"});
-    connect(combo_blFixedColor, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onBlConfigChanged](int) { onBlConfigChanged(false); });
+    connect(combo_blFixedColor, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, onBlConfigChanged](int) {
+        onBlConfigChanged(false);
+        if (!m_isApplyingArgs && check_blAssemblyEnable && check_blAssemblyEnable->isChecked()
+            && !m_origin.isNull() && !m_ledStrips.isEmpty()) {
+            autoSuggestLEDs();
+        }
+    });
     blLay->addWidget(m_blFixedColorLabel);
     blLay->addWidget(combo_blFixedColor);
+
+    // 统一目标光源数量滑块（与 s_autoSense 双向同步，消除与「灯光/显示/布灯」中数量滑块的割裂感）
+    s_blLedCount = createSlider(QStringLiteral("目标光源数量"), 1, 24, 6, blLay);
+    connect(s_blLedCount, &QSlider::valueChanged, this, [this](int v) {
+        if (s_autoSense && s_autoSense->value() != v) {
+            QSignalBlocker b(s_autoSense);
+            s_autoSense->setValue(qBound(s_autoSense->minimum(), v, s_autoSense->maximum()));
+            updateSliderLabelText(s_autoSense);
+        }
+    });
+    connect(s_autoSense, &QSlider::valueChanged, this, [this](int v) {
+        if (s_blLedCount && v > 0 && s_blLedCount->value() != v) {
+            QSignalBlocker b(s_blLedCount);
+            s_blLedCount->setValue(qBound(s_blLedCount->minimum(), v, s_blLedCount->maximum()));
+            updateSliderLabelText(s_blLedCount);
+        }
+    });
 
     m_btnBlAutoLayout = new QPushButton(blDetailWidget);
     m_btnBlAutoLayout->setProperty("accent", true);
@@ -994,9 +1049,9 @@ void MainWindow::setupUI() {
         if (check_blAssemblyEnable && !check_blAssemblyEnable->isChecked()) {
             check_blAssemblyEnable->setChecked(true);
         }
-        if (s_autoSense && s_autoSense->value() <= 0) {
+        if (s_blLedCount && s_autoSense) {
             QSignalBlocker b(s_autoSense);
-            s_autoSense->setValue(currentBacklightAssembly().lightSourceMode == BacklightAssemblyConfig::SmdPoint ? 8 : 3);
+            s_autoSense->setValue(qBound(s_autoSense->minimum(), s_blLedCount->value(), s_autoSense->maximum()));
             updateSliderLabelText(s_autoSense);
         }
         autoSuggestLEDs();
@@ -2982,8 +3037,13 @@ void MainWindow::retranslateUi() {
         AppLang::tr("全板统一：粉光", "Uniform: Pink"),
         AppLang::tr("全板统一：绿光", "Uniform: Green")
     });
-    if (m_btnBlAutoLayout) m_btnBlAutoLayout->setText(AppLang::tr("按硬件规格自动排布光源", "Auto-Place LEDs for Driver Board"));
-    if (m_btnBlSimulate) m_btnBlSimulate->setText(AppLang::tr("电路 / 光学仿真与 BOM · 原理图导出...", "Circuit / Optical Sim & BOM · Schematic..."));
+    if (m_lightManagedHintLabel) {
+        m_lightManagedHintLabel->setText(AppLang::tr(
+            "已启用「背光电路板与结构」：光源规格、数量与自动排布已由下方分组统一管理，此处仅控制显示叠加与光效参数。",
+            "Driver PCB mode active: LED specs, count & auto-layout are managed in the Backlight Driver PCB section below."));
+    }
+    if (m_btnBlAutoLayout) m_btnBlAutoLayout->setText(AppLang::tr("自动排布背光光源", "Auto-Place Backlight LEDs"));
+    if (m_btnBlSimulate) m_btnBlSimulate->setText(AppLang::tr("嘉立创 EDA 生成电路与 2D PCB 热仿真...", "JLCEDA Circuit & 2D PCB Thermal Sim..."));
     if (m_blPowerModeLabel) m_blPowerModeLabel->setText(AppLang::tr("供电方案:", "Power Supply:"));
     setComboItems(combo_blPowerMode, {
         AppLang::tr("USB Type-C 5V 直供电（双 5.1kΩ CC）", "USB Type-C 5V Direct (Dual 5.1kΩ CC)"),
@@ -3125,6 +3185,7 @@ void MainWindow::retranslateUi() {
     setTitles(s_globalMeshGrayMax, "灰度上限 (%)", "Gray Max (%)");
     setTitles(s_globalMeshVariation, "斑点起伏 (大小不均)", "Dot Variation");
     setTitles(s_autoSense, "自动布灯数量(0不开)", "Auto LED Count (0=Off)");
+    setTitles(s_blLedCount, "目标光源数量", "Target LED Count");
     setTitles(s_ledRad, "灯光散射半径", "LED Scatter Radius");
     setTitles(s_ledIntensity, "灯光中心不透明度", "LED Center Opacity");
     setTitles(s_blStandoffHeight, "铜柱高度 (mm)", "Standoff Height (mm)");
@@ -5271,13 +5332,29 @@ void MainWindow::updateBacklightAssemblyControlState() {
     if (m_blDimmerPanel) m_blDimmerPanel->setVisible(hasDimIc);
     if (m_blCtrlPosPanel) m_blCtrlPosPanel->setVisible(hasCtrl);
 
+    if (m_lightLegacyAutoRow) m_lightLegacyAutoRow->setVisible(!cfg.enabled);
+    if (m_lightManagedHintLabel) m_lightManagedHintLabel->setVisible(cfg.enabled);
+
+    const int targetMax = (cfg.enabled && isSmd) ? 24 : 10;
     if (s_autoSense) {
-        const int targetMax = (cfg.enabled && isSmd) ? 24 : 10;
         if (s_autoSense->maximum() != targetMax) {
             QSignalBlocker b(s_autoSense);
             s_autoSense->setMaximum(targetMax);
             if (s_autoSense->value() > targetMax) s_autoSense->setValue(targetMax);
             updateSliderLabelText(s_autoSense);
+        }
+    }
+    if (s_blLedCount) {
+        if (s_blLedCount->maximum() != targetMax) {
+            QSignalBlocker b(s_blLedCount);
+            s_blLedCount->setMaximum(targetMax);
+            if (s_blLedCount->value() > targetMax) s_blLedCount->setValue(targetMax);
+            updateSliderLabelText(s_blLedCount);
+        }
+        if (s_autoSense && s_autoSense->value() > 0 && s_blLedCount->value() != s_autoSense->value()) {
+            QSignalBlocker b(s_blLedCount);
+            s_blLedCount->setValue(qBound(s_blLedCount->minimum(), s_autoSense->value(), s_blLedCount->maximum()));
+            updateSliderLabelText(s_blLedCount);
         }
     }
 }
@@ -5286,8 +5363,23 @@ void MainWindow::refreshBacklightElectricalSummary() {
     if (!m_blSummaryLabel) return;
     const BacklightAssemblyConfig cfg = currentBacklightAssembly();
     const QSize artSz = !m_sides[0].origin.isNull() ? m_sides[0].origin.size() : m_origin.size();
-    const BacklightAssembly::ElectricalSummary sum = BacklightAssembly::computeElectricalSummary(
-        cfg, currentBoardShape(), artSz, m_ledStrips);
+    const BoardShapeConfig shape = currentBoardShape();
+    BacklightAssembly::ElectricalSummary sum = BacklightAssembly::computeElectricalSummary(
+        cfg, shape, artSz, m_ledStrips);
+    if (cfg.enabled && cfg.lightSourceMode == BacklightAssemblyConfig::DiscreteFilament
+        && m_ledStrips.isEmpty() && !artSz.isEmpty()) {
+        const QSizeF phys = BacklightAssembly::resolveBoardPhysicalMm(shape, artSz);
+        int minFil = 999;
+        if (cfg.allowFil26mm) minFil = qMin(minFil, 26);
+        if (cfg.allowFil38mm) minFil = qMin(minFil, 38);
+        if (cfg.allowFil53mm) minFil = qMin(minFil, 53);
+        if (minFil < 999 && double(minFil) + 4.0 > std::hypot(phys.width(), phys.height())) {
+            sum.warnings.append(AppLang::tr(
+                "当前板框尺寸 %1×%2mm 小于已勾选的最短灯丝规格（%3mm），请改用贴片 LED 或增大板框尺寸。",
+                "Board size %1x%2mm is too small for the shortest selected filament (%3mm). Use SMD LEDs or enlarge board.")
+                .arg(phys.width(), 0, 'f', 1).arg(phys.height(), 0, 'f', 1).arg(minFil));
+        }
+    }
     QString text = AppLang::isEnglish() ? sum.summaryTextEn : sum.summaryTextZh;
     if (!sum.warnings.isEmpty()) {
         text += QStringLiteral("\n⚠ ") + sum.warnings.join(QStringLiteral("\n⚠ "));
@@ -5330,6 +5422,10 @@ void MainWindow::openBacklightSimDialog() {
     auto* dlg = new BacklightSimDialog(
         design, bottomMask, copperMask, shape, m_ledStrips,
         QStringLiteral("Backlight_Driver"), this);
+    if (!m_blEdaTask.livePcbComponents.isEmpty()) {
+        dlg->setInitialEdaSync(m_blEdaTask.exePath, m_blEdaTask.sessionId,
+                               m_blEdaTask.projectName, m_blEdaTask.livePcbComponents);
+    }
     dlg->setAttribute(Qt::WA_DeleteOnClose, true);
     m_backlightSimDialog = dlg;
     dlg->show();
