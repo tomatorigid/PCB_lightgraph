@@ -493,6 +493,10 @@ void MainWindow::setupUI() {
     m_btnReplaceBackImage = new QPushButton;
     m_btnReplaceBackImage->setVisible(false);
     connect(m_btnReplaceBackImage, &QPushButton::clicked, this, [this]() {
+        if (!m_sides[0].origin.isNull()) {
+            promptCropAndLoadBackImage(true);
+            return;
+        }
         const QString f = QFileDialog::getOpenFileName(
             this, AppLang::tr("选择背面图片", "Select Back Image"), "",
             "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
@@ -3840,14 +3844,8 @@ void MainWindow::setArtMode(ArtMode mode, bool interactivePrompt) {
         if (!m_sides[0].origin.isNull() && m_sides[1].origin.isNull()) {
             bool backReady = false;
             if (interactivePrompt) {
-                const QString backPath = QFileDialog::getOpenFileName(
-                    this,
-                    AppLang::tr("选择背面图片（双面艺术画）", "Select Back Image (Double-Sided Art)"),
-                    "",
-                    "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
-                if (!backPath.isEmpty()) {
-                    backReady = loadBackImageFromPath(backPath, false, false);
-                } else {
+                backReady = promptCropAndLoadBackImage(false);
+                if (!backReady) {
                     const auto ret = QMessageBox::question(
                         this,
                         AppLang::tr("未选择背面图片", "No Back Image Selected"),
@@ -6152,6 +6150,51 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     updateProcess();
     syncArgsToJson();
     return true;
+}
+
+bool MainWindow::promptCropAndLoadBackImage(bool triggerRender, const QString& initialBackPath) {
+    if (m_sides[0].origin.isNull()) return false;
+
+    const BoardShapeConfig shape = currentBoardShape();
+    const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(shape, m_sides[0].origin.size());
+
+    BoardImportDialog::InitialState init;
+    init.isDoubleSided = true;
+    init.isColorSilk = (m_silkMode == SilkMode::Color);
+    init.starterLocked = false;
+    init.maxImportPixels = getMaxImportPixels();
+    init.backOnlyMode = true;
+    init.lockedFrontImage = m_sides[0].origin;
+    init.lockedOutputPx = m_sides[0].origin.size();
+    init.lockedWidthMm = physMm.width();
+    init.lockedHeightMm = physMm.height();
+    init.lockedCornerRadiusPct = s_cornerRadius ? s_cornerRadius->value() : 0;
+    init.lockedOutlineNorm = m_boardCustomOutlineNorm;
+
+    BoardImportDialog dlg(init, this);
+    if (!initialBackPath.isEmpty()) {
+        dlg.setBackImagePath(initialBackPath);
+    }
+    if (dlg.exec() != QDialog::Accepted) return false;
+
+    const BoardImportDialog::Result res = dlg.resultData();
+    if (!res.accepted || res.croppedBack.isNull()) return false;
+
+    initTempWorkspace();
+    const QString cropStageDir = QDir(m_tempDirPath).filePath(QStringLiteral("import_crop"));
+    QDir().mkpath(cropStageDir);
+    const QString backFile = QDir(cropStageDir).filePath(
+        QStringLiteral("source_back_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
+    if (!res.croppedBack.save(backFile, "PNG")) {
+        QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
+                             AppLang::tr("无法写入裁剪后的背面临时图片。", "Failed to save cropped back image."));
+        QDir(cropStageDir).removeRecursively();
+        return false;
+    }
+
+    const bool ok = loadBackImageFromPath(backFile, false, triggerRender);
+    QDir(cropStageDir).removeRecursively();
+    return ok;
 }
 
 bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTemp, bool triggerRender) {

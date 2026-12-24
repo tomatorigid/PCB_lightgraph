@@ -29,6 +29,14 @@ public:
         bool isColorSilk = false;
         bool starterLocked = false;
         qint64 maxImportPixels = 16000000;
+        // 仅导入/裁剪背面图片模式（由单面切换为双面或点击「更换背面图」时使用：锁定正面与当前板框）
+        bool backOnlyMode = false;
+        QImage lockedFrontImage;
+        QSize lockedOutputPx;
+        double lockedWidthMm = 100.0;
+        double lockedHeightMm = 100.0;
+        int lockedCornerRadiusPct = 0;
+        QVector<QPointF> lockedOutlineNorm;
     };
 
     struct Result {

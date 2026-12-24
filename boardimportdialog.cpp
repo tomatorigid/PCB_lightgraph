@@ -662,7 +662,9 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     , m_init(init)
 {
     setObjectName(QStringLiteral("boardImportDialog"));
-    setWindowTitle(AppLang::tr("导入图纸与板框尺寸裁剪", "Import Artwork & Board Mask Crop"));
+    setWindowTitle(m_init.backOnlyMode
+        ? AppLang::tr("导入并裁剪背面图片（对齐当前正面板框）", "Import & Crop Back Image (Matched to Current Board)")
+        : AppLang::tr("导入图纸与板框尺寸裁剪", "Import Artwork & Board Mask Crop"));
     setModal(true);
     setAcceptDrops(true);
     resize(1040, 740);
@@ -695,13 +697,14 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
 
     m_canvas = new CropMaskCanvas(this);
     m_canvas->onImageFileDropped = [this](const QString& path) {
-        if (m_activeSide == 1 && m_radioDouble && m_radioDouble->isChecked()) {
+        if (m_init.backOnlyMode || (m_activeSide == 1 && m_radioDouble && m_radioDouble->isChecked())) {
             setBackImagePath(path);
         } else {
             setFrontImagePath(path);
         }
     };
     m_canvas->onVectorOutlineDropped = [this](const QString& vecPath) {
+        if (m_init.backOnlyMode) return;
         QString err;
         if (!loadDxfOutlinePath(vecPath, &err)) {
             QMessageBox::warning(this, AppLang::tr("板框轮廓解析失败", "Outline Parse Failed"), err);
@@ -1069,22 +1072,25 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     });
 
     m_canvas->onPanChanged = [this](const QPointF& p) {
+        if (m_init.backOnlyMode && m_activeSide == 0) return;
         m_sides[m_activeSide].panNorm = p;
         clampSideCrop(m_activeSide);
         syncCanvasState();
     };
     m_canvas->onZoomChanged = [this](double z, const QPointF& p) {
+        if (m_init.backOnlyMode && m_activeSide == 0) return;
         m_sides[m_activeSide].zoom = z;
         m_sides[m_activeSide].panNorm = p;
         clampSideCrop(m_activeSide);
         syncCanvasState();
     };
     m_canvas->onIslandClicked = [this](int idx) {
+        if (m_init.backOnlyMode) return;
         m_pickingIslandMode = false;
         selectAlphaIsland(idx);
     };
     m_canvas->onEmptyBrowseClicked = [this]() {
-        if (m_activeSide == 1 && m_radioDouble->isChecked()) {
+        if (m_init.backOnlyMode || (m_activeSide == 1 && m_radioDouble->isChecked())) {
             if (m_btnBackBrowse) m_btnBackBrowse->click();
         } else {
             if (m_btnFrontBrowse) m_btnFrontBrowse->click();
@@ -1092,6 +1098,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     };
 
     connect(m_zoomSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_init.backOnlyMode && m_activeSide == 0) return;
         m_pickingIslandMode = false;
         m_sides[m_activeSide].zoom = qMax(1.0, val / 100.0);
         clampSideCrop(m_activeSide);
@@ -1099,6 +1106,7 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
         syncCanvasState();
     });
     connect(m_btnFitCover, &QPushButton::clicked, this, [this]() {
+        if (m_init.backOnlyMode && m_activeSide == 0) return;
         m_pickingIslandMode = false;
         m_sides[m_activeSide].zoom = 1.0;
         m_sides[m_activeSide].panNorm = QPointF(0.0, 0.0);
@@ -1303,8 +1311,74 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     connect(btnBox, &QDialogButtonBox::accepted, this, &BoardImportDialog::onConfirmImport);
     connect(btnBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
+    // 仅导入并裁剪背面图模式：锁定工艺、正面板框轮廓/尺寸与输出像素，默认直接进入背面裁剪视图
+    if (m_init.backOnlyMode) {
+        {
+            QSignalBlocker b1(m_radioDouble);
+            QSignalBlocker b2(m_radioBacklit);
+            m_radioDouble->setChecked(true);
+            m_radioBacklit->setChecked(false);
+        }
+        modeGroup->setEnabled(false);
+
+        if (!m_init.lockedFrontImage.isNull()) {
+            m_sides[0].rawImage = m_init.lockedFrontImage.convertToFormat(QImage::Format_ARGB32);
+            m_sides[0].hasTransparentPixels = false;
+            m_sides[0].zoom = 1.0;
+            m_sides[0].panNorm = QPointF(0.0, 0.0);
+        }
+        m_frontEdit->setText(AppLang::tr("（已锁定当前正面图）", "(Current Front Image Locked)"));
+        m_frontEdit->setEnabled(false);
+        m_btnFrontBrowse->setEnabled(false);
+
+        const double lockW = qBound(5.0, m_init.lockedWidthMm > 1e-3 ? m_init.lockedWidthMm : 100.0, 2000.0);
+        const double lockH = qBound(5.0, m_init.lockedHeightMm > 1e-3 ? m_init.lockedHeightMm : 100.0, 2000.0);
+        m_updatingDims = true;
+        m_spinW->setValue(lockW);
+        m_spinH->setValue(lockH);
+        m_lockedAspect = lockW / qMax(1e-4, lockH);
+        m_chkLockAspect->setChecked(true);
+        if (m_init.lockedOutlineNorm.size() >= 3) {
+            m_shapeMode = ShapeDxf;
+            m_dxfOutlineNorm = m_init.lockedOutlineNorm;
+            m_dxfOrigWidthMm = lockW;
+            m_dxfOrigHeightMm = lockH;
+            QSignalBlocker bs(m_radioShapeDxf);
+            m_radioShapeDxf->setChecked(true);
+            m_dxfInfoLabel->setText(AppLang::tr("已锁定当前异形板框（%1 顶点）", "Locked current custom outline (%1 pts)")
+                                        .arg(m_dxfOutlineNorm.size()));
+        } else if (m_init.lockedCornerRadiusPct >= 50 && std::abs(lockW - lockH) < 0.25) {
+            m_shapeMode = ShapeCircle;
+            QSignalBlocker bs(m_radioShapeCircle);
+            m_radioShapeCircle->setChecked(true);
+            m_spinCornerMm->setMaximum(0.5 * qMin(lockW, lockH));
+            m_spinCornerMm->setValue(0.5 * qMin(lockW, lockH));
+        } else {
+            m_shapeMode = ShapeRect;
+            QSignalBlocker bs(m_radioShapeRect);
+            m_radioShapeRect->setChecked(true);
+            const double shortMm = qMin(lockW, lockH);
+            m_spinCornerMm->setMaximum(0.5 * shortMm);
+            m_spinCornerMm->setValue(shortMm * qBound(0, m_init.lockedCornerRadiusPct, 50) / 100.0);
+        }
+        m_updatingDims = false;
+        shapeGroup->setEnabled(false);
+
+        m_activeSide = 1;
+        m_btnTabFront->setText(AppLang::tr("正面参考（已锁定）", "Front Ref (Locked)"));
+        m_btnTabFront->setChecked(false);
+        m_btnTabBack->setChecked(true);
+        if (m_btnOk) {
+            m_btnOk->setText(AppLang::tr("确定裁剪背面并应用", "Crop & Apply Back Image"));
+        }
+    }
+
     refreshUiState();
-    if (m_btnFrontBrowse && m_sides[0].rawImage.isNull()) {
+    if (m_init.backOnlyMode) {
+        if (m_btnBackBrowse && m_sides[1].rawImage.isNull()) {
+            QTimer::singleShot(0, m_btnBackBrowse, qOverload<>(&QWidget::setFocus));
+        }
+    } else if (m_btnFrontBrowse && m_sides[0].rawImage.isNull()) {
         QTimer::singleShot(0, m_btnFrontBrowse, qOverload<>(&QWidget::setFocus));
     }
 }
@@ -1313,6 +1387,7 @@ BoardImportDialog::~BoardImportDialog() = default;
 
 void BoardImportDialog::setFrontImagePath(const QString& path)
 {
+    if (m_init.backOnlyMode) return;
     m_frontEdit->setText(path);
     loadSideImage(0, path);
 }
@@ -1320,13 +1395,19 @@ void BoardImportDialog::setFrontImagePath(const QString& path)
 void BoardImportDialog::setBackImagePath(const QString& path)
 {
     m_backEdit->setText(path);
+    if (m_radioDouble && m_radioDouble->isChecked()) {
+        m_pickingIslandMode = false;
+        m_activeSide = 1;
+        if (m_btnTabFront) m_btnTabFront->setChecked(false);
+        if (m_btnTabBack) m_btnTabBack->setChecked(true);
+    }
     loadSideImage(1, path);
 }
 
 void BoardImportDialog::dragEnterEvent(QDragEnterEvent* event)
 {
     if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()
-        || !extractValidDroppedVectorOutlinePath(event->mimeData()).isEmpty()) {
+        || (!m_init.backOnlyMode && !extractValidDroppedVectorOutlinePath(event->mimeData()).isEmpty())) {
         event->acceptProposedAction();
     } else {
         event->ignore();
@@ -1336,7 +1417,7 @@ void BoardImportDialog::dragEnterEvent(QDragEnterEvent* event)
 void BoardImportDialog::dragMoveEvent(QDragMoveEvent* event)
 {
     if (!extractValidDroppedImagePath(event->mimeData()).isEmpty()
-        || !extractValidDroppedVectorOutlinePath(event->mimeData()).isEmpty()) {
+        || (!m_init.backOnlyMode && !extractValidDroppedVectorOutlinePath(event->mimeData()).isEmpty())) {
         event->acceptProposedAction();
     } else {
         event->ignore();
@@ -1350,14 +1431,16 @@ void BoardImportDialog::dragLeaveEvent(QDragLeaveEvent* event)
 
 void BoardImportDialog::dropEvent(QDropEvent* event)
 {
-    const QString vecPath = extractValidDroppedVectorOutlinePath(event->mimeData());
-    if (!vecPath.isEmpty()) {
-        event->acceptProposedAction();
-        QString err;
-        if (!loadDxfOutlinePath(vecPath, &err)) {
-            QMessageBox::warning(this, AppLang::tr("板框轮廓解析失败", "Outline Parse Failed"), err);
+    if (!m_init.backOnlyMode) {
+        const QString vecPath = extractValidDroppedVectorOutlinePath(event->mimeData());
+        if (!vecPath.isEmpty()) {
+            event->acceptProposedAction();
+            QString err;
+            if (!loadDxfOutlinePath(vecPath, &err)) {
+                QMessageBox::warning(this, AppLang::tr("板框轮廓解析失败", "Outline Parse Failed"), err);
+            }
+            return;
         }
-        return;
     }
     const QString path = extractValidDroppedImagePath(event->mimeData());
     if (path.isEmpty()) {
@@ -1365,7 +1448,7 @@ void BoardImportDialog::dropEvent(QDropEvent* event)
         return;
     }
     event->acceptProposedAction();
-    if (m_activeSide == 1 && m_radioDouble && m_radioDouble->isChecked()) {
+    if (m_init.backOnlyMode || (m_activeSide == 1 && m_radioDouble && m_radioDouble->isChecked())) {
         setBackImagePath(path);
     } else {
         setFrontImagePath(path);
@@ -1576,6 +1659,7 @@ BoardImportDialog::CoverageCheckResult BoardImportDialog::checkSideCoverage(int 
 {
     CoverageCheckResult res;
     if (sideIdx < 0 || sideIdx > 1) return res;
+    if (m_init.backOnlyMode && sideIdx == 0) return res;
     const SideCropState& st = m_sides[sideIdx];
     if (st.rawImage.isNull()) return res;
 
@@ -1854,12 +1938,21 @@ int BoardImportDialog::computeCornerRadiusPct() const
 
 QSize BoardImportDialog::computeOutputPixelSize() const
 {
+    if (m_init.backOnlyMode && m_init.lockedOutputPx.isValid() && !m_init.lockedOutputPx.isEmpty()) {
+        return m_init.lockedOutputPx;
+    }
     const double wMm = qMax(1.0, m_spinW->value());
     const double hMm = qMax(1.0, m_spinH->value());
     const double targetAspect = wMm / hMm;
 
     int baseLong = 1600;
-    if (!m_sides[0].rawImage.isNull()) {
+    if (m_init.backOnlyMode) {
+        setButtonAccent(m_btnFrontBrowse, false);
+        m_frontInfo->setStyleSheet(QStringLiteral("QLabel { color: #a0a0a0; font-size: 11px; }"));
+        m_frontInfo->setText(AppLang::tr("正面已锁定（%1 × %2 px，背面将严格按此板框裁剪对齐）",
+                                         "Front locked (%1 × %2 px; Back will be cropped to match)")
+                                 .arg(m_sides[0].rawImage.width()).arg(m_sides[0].rawImage.height()));
+    } else if (!m_sides[0].rawImage.isNull()) {
         const QSize fs = m_sides[0].rawImage.size();
         const double imgAspect = double(fs.width()) / double(qMax(1, fs.height()));
         double coverW = double(fs.width());
@@ -1936,6 +2029,9 @@ void BoardImportDialog::syncCanvasState()
     clampSideCrop(1);
 
     const SideCropState& st = m_sides[m_activeSide];
+    const bool controlsLocked = (m_init.backOnlyMode && m_activeSide == 0);
+    if (m_zoomSlider) m_zoomSlider->setEnabled(!controlsLocked);
+    if (m_btnFitCover) m_btnFitCover->setEnabled(!controlsLocked);
     {
         QSignalBlocker b(m_zoomSlider);
         m_zoomSlider->setValue(qBound(m_zoomSlider->minimum(), qRound(st.zoom * 100.0), m_zoomSlider->maximum()));
@@ -1951,10 +2047,15 @@ void BoardImportDialog::syncCanvasState()
     QString badge;
     if (m_shapeMode == ShapeDxf && m_dxfOutlineNorm.size() >= 3) {
         activePoly = m_dxfOutlineNorm;
-        const bool isSvg = QFileInfo(m_dxfPath).suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0;
-        badge = (isSvg ? AppLang::tr("SVG 轮廓 · %1 × %2 mm", "SVG Outline · %1 × %2 mm")
-                       : AppLang::tr("DXF 轮廓 · %1 × %2 mm", "DXF Outline · %1 × %2 mm"))
-            .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
+        if (m_init.backOnlyMode) {
+            badge = AppLang::tr("当前异形板框 · %1 × %2 mm", "Current Outline · %1 × %2 mm")
+                .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
+        } else {
+            const bool isSvg = QFileInfo(m_dxfPath).suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0;
+            badge = (isSvg ? AppLang::tr("SVG 轮廓 · %1 × %2 mm", "SVG Outline · %1 × %2 mm")
+                           : AppLang::tr("DXF 轮廓 · %1 × %2 mm", "DXF Outline · %1 × %2 mm"))
+                .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
+        }
     } else if (m_shapeMode == ShapeAlpha && m_alphaResult.ok && m_alphaResult.outlineNorm.size() >= 3) {
         activePoly = m_alphaResult.outlineNorm;
         const int totalIsl = m_alphaResult.islands.size();
@@ -2100,7 +2201,13 @@ void BoardImportDialog::refreshUiState()
         }
     }
 
-    if (!m_sides[0].rawImage.isNull()) {
+    if (m_init.backOnlyMode) {
+        setButtonAccent(m_btnFrontBrowse, false);
+        m_frontInfo->setStyleSheet(QStringLiteral("QLabel { color: #a0a0a0; font-size: 11px; }"));
+        m_frontInfo->setText(AppLang::tr("正面已锁定（%1 × %2 px，背面将严格按此板框裁剪对齐）",
+                                         "Front locked (%1 × %2 px; Back will be cropped to match)")
+                                 .arg(m_sides[0].rawImage.width()).arg(m_sides[0].rawImage.height()));
+    } else if (!m_sides[0].rawImage.isNull()) {
         setButtonAccent(m_btnFrontBrowse, false);
         m_frontInfo->setStyleSheet(QStringLiteral("QLabel { color: #a0a0a0; font-size: 11px; }"));
         const bool hasAlpha = BoardShape::hasUsableAlphaTransparency(m_sides[0].rawImage);
@@ -2181,7 +2288,7 @@ void BoardImportDialog::onConfirmImport()
 
     const double w = m_spinW->value();
     const double h = m_spinH->value();
-    if (w > kFreeFabLimitMm + 0.001 || h > kFreeFabLimitMm + 0.001) {
+    if (!m_init.backOnlyMode && (w > kFreeFabLimitMm + 0.001 || h > kFreeFabLimitMm + 0.001)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
         box.setWindowTitle(AppLang::tr("超出免费打样尺寸提醒", "Exceeds Free Prototyping Size"));
@@ -2202,11 +2309,14 @@ void BoardImportDialog::onConfirmImport()
 
     const QSize outPx = computeOutputPixelSize();
     const bool isDouble = m_radioDouble->isChecked();
-    QImage frontCrop = renderCroppedImage(0, outPx);
-    if (frontCrop.isNull()) {
-        QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
-                             AppLang::tr("正面图片无效或裁剪失败。", "Front image is invalid or failed to crop."));
-        return;
+    QImage frontCrop;
+    if (!m_init.backOnlyMode) {
+        frontCrop = renderCroppedImage(0, outPx);
+        if (frontCrop.isNull()) {
+            QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
+                                 AppLang::tr("正面图片无效或裁剪失败。", "Front image is invalid or failed to crop."));
+            return;
+        }
     }
 
     QImage backCrop;

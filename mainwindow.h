@@ -275,6 +275,7 @@ private:
     void updateSlotLengthRange();
     void updateBoardShapeControlState();
     bool loadBackImageFromPath(const QString& filePath, bool alreadyInTemp = false, bool triggerRender = true);
+    bool promptCropAndLoadBackImage(bool triggerRender, const QString& initialBackPath = QString());
     bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath);
     bool exportAllLayersToDirectory(const QString& directory);
     Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
