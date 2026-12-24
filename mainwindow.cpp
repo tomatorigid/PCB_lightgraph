@@ -493,15 +493,7 @@ void MainWindow::setupUI() {
     m_btnReplaceBackImage = new QPushButton;
     m_btnReplaceBackImage->setVisible(false);
     connect(m_btnReplaceBackImage, &QPushButton::clicked, this, [this]() {
-        if (!m_sides[0].origin.isNull()) {
-            promptCropAndLoadBackImage(true);
-            return;
-        }
-        const QString f = QFileDialog::getOpenFileName(
-            this, AppLang::tr("选择背面图片", "Select Back Image"), "",
-            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
-        if (f.isEmpty()) return;
-        loadBackImageFromPath(f, false, true);
+        openBoardCropDialog(/*forceDoubleSided=*/true, /*initialActiveSide=*/1, /*preserveBackControls=*/true);
     });
     basicContentLayout->addWidget(m_artModeLabel);
     basicContentLayout->addWidget(combo_artMode);
@@ -733,6 +725,13 @@ void MainWindow::setupUI() {
         });
         return s;
     };
+
+    m_btnEditCrop = new QPushButton;
+    m_btnEditCrop->setEnabled(false);
+    connect(m_btnEditCrop, &QPushButton::clicked, this, [this]() {
+        openBoardCropDialog(/*forceDoubleSided=*/false, activeSideIndex(), /*preserveBackControls=*/true);
+    });
+    boardShapeLayout->addWidget(m_btnEditCrop);
 
     s_cornerRadius = createBoardShapeSlider(QStringLiteral("板框圆角半径 (%)"), 0, 50, 0, boardShapeLayout, false);
 
@@ -1496,6 +1495,11 @@ void MainWindow::setupUI() {
     m_fileMenu = menuBar()->addMenu(QStringLiteral("File"));
     m_importImageAction = m_fileMenu->addAction(QString());
     connect(m_importImageAction, &QAction::triggered, this, &MainWindow::loadAndProcess);
+    m_editCropAction = m_fileMenu->addAction(QString());
+    m_editCropAction->setEnabled(false);
+    connect(m_editCropAction, &QAction::triggered, this, [this]() {
+        openBoardCropDialog(/*forceDoubleSided=*/false, activeSideIndex(), /*preserveBackControls=*/true);
+    });
     action_exportLayers = m_fileMenu->addAction(QString());
     action_exportLayers->setEnabled(false);
     connect(action_exportLayers, &QAction::triggered, this, &MainWindow::exportLayers);
@@ -2849,6 +2853,7 @@ void MainWindow::retranslateUi() {
 
     if (m_fileMenu) m_fileMenu->setTitle(AppLang::tr("文件", "File"));
     if (m_importImageAction) m_importImageAction->setText(AppLang::tr("导入图片", "Import Image..."));
+    if (m_editCropAction) m_editCropAction->setText(AppLang::tr("调整裁剪 / 板框尺寸...", "Adjust Crop / Board Mask..."));
     if (action_exportLayers) action_exportLayers->setText(AppLang::tr("导出图纸", "Export Layers..."));
     if (action_exportEprj3) action_exportEprj3->setText(AppLang::tr("导出嘉立创EDA工程 (.eprj3)...", "Export JLCEDA Project (.eprj3)..."));
     if (m_saveProjectAction) m_saveProjectAction->setText(AppLang::tr("保存工程...", "Save Project..."));
@@ -2933,7 +2938,8 @@ void MainWindow::retranslateUi() {
         {AppLang::tr("透光艺术画", "Backlit Art"),
          AppLang::tr("双面艺术画", "Double-Sided Art")},
         {QStringLiteral("backlit"), QStringLiteral("double_sided")});
-    if (m_btnReplaceBackImage) m_btnReplaceBackImage->setText(AppLang::tr("更换背面图...", "Replace Back Image..."));
+    if (m_btnReplaceBackImage) m_btnReplaceBackImage->setText(AppLang::tr("调整背面裁剪 / 换图...", "Adjust / Replace Back Image..."));
+    if (m_btnEditCrop) m_btnEditCrop->setText(AppLang::tr("调整图片裁剪与板框尺寸...", "Adjust Image Crop & Board Mask..."));
     if (m_silkModeLabel) m_silkModeLabel->setText(AppLang::tr("丝印类型:", "Silkscreen Type:"));
     setComboItems(combo_silkMode,
         {AppLang::tr("普通丝印", "Normal Silkscreen"),
@@ -3842,35 +3848,36 @@ void MainWindow::setArtMode(ArtMode mode, bool interactivePrompt) {
     if (mode == ArtMode::DoubleSided) {
         saveActiveSideFromUI();
         if (!m_sides[0].origin.isNull() && m_sides[1].origin.isNull()) {
-            bool backReady = false;
             if (interactivePrompt) {
-                backReady = promptCropAndLoadBackImage(false);
-                if (!backReady) {
-                    const auto ret = QMessageBox::question(
-                        this,
-                        AppLang::tr("未选择背面图片", "No Back Image Selected"),
-                        AppLang::tr("是否将当前正面图片复制为初始背面图片？\n选择“否”将保持透光艺术画模式。",
-                                    "Use the current Front image as the initial Back image?\nChoose 'No' to stay in Backlit Art mode."),
-                        QMessageBox::Yes | QMessageBox::No,
-                        QMessageBox::Yes);
-                    if (ret != QMessageBox::Yes) {
-                        QSignalBlocker b(combo_artMode);
-                        if (combo_artMode) combo_artMode->setCurrentIndex(0);
-                        return;
-                    }
+                // 直接打开完整的导入与板框裁剪窗口（默认切到背面页签，但不锁定正面、板框或尺寸，均可自由调节）
+                if (openBoardCropDialog(/*forceDoubleSided=*/true, /*initialActiveSide=*/1, /*preserveBackControls=*/false)) {
+                    return;
+                }
+                const auto ret = QMessageBox::question(
+                    this,
+                    AppLang::tr("未选择背面图片", "No Back Image Selected"),
+                    AppLang::tr("是否将当前正面图片复制为初始背面图片？\n选择“否”将保持透光艺术画模式。",
+                                "Use the current Front image as the initial Back image?\nChoose 'No' to stay in Backlit Art mode."),
+                    QMessageBox::Yes | QMessageBox::No,
+                    QMessageBox::Yes);
+                if (ret != QMessageBox::Yes) {
+                    QSignalBlocker b(combo_artMode);
+                    if (combo_artMode) combo_artMode->setCurrentIndex(0);
+                    return;
                 }
             }
-            if (!backReady) {
-                // 复制正面图作为初始背面图并落盘到 temp/source_back.png
-                initTempWorkspace();
-                m_sides[1].origin = m_sides[0].origin.copy();
-                m_sides[1].regions.clear(m_sides[1].origin.size());
-                const QString backTemp = QDir(m_tempDirPath).filePath(QStringLiteral("source_back.png"));
-                if (m_sides[1].origin.save(backTemp, "PNG")) {
-                    m_sides[1].tempImagePath = backTemp;
-                    m_sides[1].tempImageMTimeMs = fileStampMs(QFileInfo(backTemp));
-                    m_sides[1].tempImageSize = QFileInfo(backTemp).size();
-                }
+            // 复制正面图作为初始背面图并落盘到 temp/source_back.png
+            initTempWorkspace();
+            m_sides[1].origin = m_sides[0].origin.copy();
+            m_sides[1].originalSourcePath = m_sides[0].originalSourcePath;
+            m_sides[1].cropZoom = m_sides[0].cropZoom;
+            m_sides[1].cropPanNorm = m_sides[0].cropPanNorm;
+            m_sides[1].regions.clear(m_sides[1].origin.size());
+            const QString backTemp = QDir(m_tempDirPath).filePath(QStringLiteral("source_back.png"));
+            if (m_sides[1].origin.save(backTemp, "PNG")) {
+                m_sides[1].tempImagePath = backTemp;
+                m_sides[1].tempImageMTimeMs = fileStampMs(QFileInfo(backTemp));
+                m_sides[1].tempImageSize = QFileInfo(backTemp).size();
             }
         }
         m_artMode = ArtMode::DoubleSided;
@@ -5918,25 +5925,58 @@ void MainWindow::loadAndProcess() {
 }
 
 void MainWindow::loadAndProcessWithInitialImage(const QString& initialFrontPath) {
+    openBoardCropDialog(/*forceDoubleSided=*/false, activeSideIndex(),
+                        /*preserveBackControls=*/initialFrontPath.isEmpty(), initialFrontPath);
+}
+
+bool MainWindow::openBoardCropDialog(bool forceDoubleSided, int initialActiveSide, bool preserveBackControls,
+                                     const QString& initialFrontPath) {
     BoardImportDialog::InitialState init;
-    init.isDoubleSided = (m_artMode == ArtMode::DoubleSided);
+    init.isDoubleSided = forceDoubleSided || (m_artMode == ArtMode::DoubleSided);
     init.isColorSilk = (m_silkMode == SilkMode::Color);
     init.starterLocked = isTutorialBasicModeLocked();
     init.maxImportPixels = getMaxImportPixels();
+    init.initialActiveSide = (init.isDoubleSided && initialActiveSide == 1) ? 1 : 0;
+
+    // 当已有图片且并非拖入全新正面图时，预填充当前工程的原图/裁剪/板框状态，且全程不锁定
+    if (initialFrontPath.isEmpty() && !m_sides[0].origin.isNull()) {
+        const BoardShapeConfig shape = currentBoardShape();
+        const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(shape, m_sides[0].origin.size());
+        init.hasInitialBoardState = true;
+        init.initialFrontPath = m_sides[0].originalSourcePath;
+        init.fallbackFrontImage = m_sides[0].origin;
+        init.initialFrontZoom = m_sides[0].cropZoom;
+        init.initialFrontPanNorm = m_sides[0].cropPanNorm;
+        if (!m_sides[1].origin.isNull()) {
+            init.initialBackPath = m_sides[1].originalSourcePath;
+            init.fallbackBackImage = m_sides[1].origin;
+            init.initialBackZoom = m_sides[1].cropZoom;
+            init.initialBackPanNorm = m_sides[1].cropPanNorm;
+        }
+        init.initialWidthMm = physMm.width();
+        init.initialHeightMm = physMm.height();
+        init.initialCornerRadiusPct = s_cornerRadius ? s_cornerRadius->value() : 0;
+        init.initialCustomOutlineNorm = m_boardCustomOutlineNorm;
+        init.initialDxfPath = m_boardDxfPath;
+    }
 
     BoardImportDialog dlg(init, this);
     if (!initialFrontPath.isEmpty()) {
         dlg.setFrontImagePath(initialFrontPath);
     }
-    if (dlg.exec() != QDialog::Accepted) return;
+    if (dlg.exec() != QDialog::Accepted) return false;
 
     const BoardImportDialog::Result res = dlg.resultData();
-    if (!res.accepted || res.croppedFront.isNull()) return;
+    if (!res.accepted || res.croppedFront.isNull()) return false;
 
     const ArtMode chosenArt = res.isDoubleSided ? ArtMode::DoubleSided : ArtMode::Backlit;
     const SilkMode chosenSilk = res.isColorSilk ? SilkMode::Color : SilkMode::Normal;
+    const bool hadBackBefore = !m_sides[1].origin.isNull();
+    if (!m_sides[0].origin.isNull()) {
+        saveActiveSideFromUI();
+    }
 
-    // 先应用丝印工艺模式、板框真实尺寸、圆角与可选 DXF 自定义轮廓（避免多余的中间重算）
+    // 先应用丝印工艺模式、板框真实尺寸、圆角与可选自定义轮廓
     m_isApplyingArgs = true;
     if (chosenSilk == SilkMode::Color && m_silkMode != SilkMode::Color && combo_surfaceFinish) {
         m_savedNormalFinishIndex = combo_surfaceFinish->currentIndex();
@@ -5952,6 +5992,7 @@ void MainWindow::loadAndProcessWithInitialImage(const QString& initialFrontPath)
     m_boardPhysicalWidthMm = res.widthMm;
     m_boardPhysicalHeightMm = res.heightMm;
     m_boardCustomOutlineNorm = res.customOutlineNorm;
+    m_boardDxfPath = res.dxfPath;
     if (s_cornerRadius) {
         QSignalBlocker b(s_cornerRadius);
         s_cornerRadius->setValue(qBound(s_cornerRadius->minimum(), res.cornerRadiusPct, s_cornerRadius->maximum()));
@@ -5960,33 +6001,47 @@ void MainWindow::loadAndProcessWithInitialImage(const QString& initialFrontPath)
     m_isApplyingArgs = false;
     updateModeUIState();
 
-    // 将可视化蒙版裁剪后的高保真图像暂存到独立子目录（避免被 loadImageFromPath 的 cleanupTempImages 误删背面暂存图），再走标准载入管线
+    // 记录未裁剪原图路径与本次缩放/平移，方便后续随时再次进入裁剪窗口无损微调
+    if (!res.frontSourcePath.isEmpty()) m_sides[0].originalSourcePath = res.frontSourcePath;
+    else if (!initialFrontPath.isEmpty()) m_sides[0].originalSourcePath = initialFrontPath;
+    m_sides[0].cropZoom = res.frontZoom;
+    m_sides[0].cropPanNorm = res.frontPanNorm;
+    if (chosenArt == ArtMode::DoubleSided) {
+        if (!res.backSourcePath.isEmpty()) m_sides[1].originalSourcePath = res.backSourcePath;
+        m_sides[1].cropZoom = res.backZoom;
+        m_sides[1].cropPanNorm = res.backPanNorm;
+    }
+
     initTempWorkspace();
     const QString cropStageDir = QDir(m_tempDirPath).filePath(QStringLiteral("import_crop"));
     QDir().mkpath(cropStageDir);
-    const QString frontBase = Eprj3Exporter::sanitizeProjectName(QFileInfo(res.frontSourcePath).completeBaseName());
+    const QString frontBase = Eprj3Exporter::sanitizeProjectName(QFileInfo(m_sides[0].originalSourcePath).completeBaseName());
     const QString frontFile = QDir(cropStageDir).filePath(
         (frontBase.isEmpty() ? QStringLiteral("source_front") : frontBase)
         + QStringLiteral("_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
     if (!res.croppedFront.save(frontFile, "PNG")) {
         QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
                              AppLang::tr("无法写入裁剪后的正面临时图片。", "Failed to save cropped front image."));
-        return;
+        QDir(cropStageDir).removeRecursively();
+        return false;
     }
 
+    bool ok = false;
     if (chosenArt == ArtMode::DoubleSided && !res.croppedBack.isNull()) {
         const QString backFile = QDir(cropStageDir).filePath(
             QStringLiteral("source_back_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
         if (!res.croppedBack.save(backFile, "PNG")) {
             QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
                                  AppLang::tr("无法写入裁剪后的背面临时图片。", "Failed to save cropped back image."));
-            return;
+            QDir(cropStageDir).removeRecursively();
+            return false;
         }
-        loadDoubleSidedImages(frontFile, backFile);
+        ok = loadDoubleSidedImages(frontFile, backFile, preserveBackControls && hadBackBefore);
     } else {
-        loadImageFromPath(frontFile, false);
+        ok = loadImageFromPath(frontFile, false);
     }
     QDir(cropStageDir).removeRecursively();
+    return ok;
 }
 
 void MainWindow::saveProject() {
@@ -6126,8 +6181,17 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     m_isPanningPreview = false;
     btn_export->setEnabled(true);
     if (btn_exportEprj3) btn_exportEprj3->setEnabled(true);
+    if (m_btnEditCrop) m_btnEditCrop->setEnabled(true);
+    if (m_editCropAction) m_editCropAction->setEnabled(true);
     if (action_exportLayers) action_exportLayers->setEnabled(true);
     if (action_exportEprj3) action_exportEprj3->setEnabled(true);
+    // 若直接通过外部路径加载（如 MCP project_open），记录原图路径以便后续进入裁剪窗无损调整
+    if (!alreadyInTemp && !filePath.contains(QStringLiteral("import_crop"))) {
+        const int curIdx = activeSideIndex();
+        m_sides[curIdx].originalSourcePath = filePath;
+        m_sides[curIdx].cropZoom = 1.0;
+        m_sides[curIdx].cropPanNorm = QPointF(0.0, 0.0);
+    }
     m_tempImageMTimeMs = fileStampMs(QFileInfo(m_tempImagePath));
     m_tempImageSize = QFileInfo(m_tempImagePath).size();
     m_ledStrips.clear();
@@ -6150,51 +6214,6 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     updateProcess();
     syncArgsToJson();
     return true;
-}
-
-bool MainWindow::promptCropAndLoadBackImage(bool triggerRender, const QString& initialBackPath) {
-    if (m_sides[0].origin.isNull()) return false;
-
-    const BoardShapeConfig shape = currentBoardShape();
-    const QSizeF physMm = BacklightAssembly::resolveBoardPhysicalMm(shape, m_sides[0].origin.size());
-
-    BoardImportDialog::InitialState init;
-    init.isDoubleSided = true;
-    init.isColorSilk = (m_silkMode == SilkMode::Color);
-    init.starterLocked = false;
-    init.maxImportPixels = getMaxImportPixels();
-    init.backOnlyMode = true;
-    init.lockedFrontImage = m_sides[0].origin;
-    init.lockedOutputPx = m_sides[0].origin.size();
-    init.lockedWidthMm = physMm.width();
-    init.lockedHeightMm = physMm.height();
-    init.lockedCornerRadiusPct = s_cornerRadius ? s_cornerRadius->value() : 0;
-    init.lockedOutlineNorm = m_boardCustomOutlineNorm;
-
-    BoardImportDialog dlg(init, this);
-    if (!initialBackPath.isEmpty()) {
-        dlg.setBackImagePath(initialBackPath);
-    }
-    if (dlg.exec() != QDialog::Accepted) return false;
-
-    const BoardImportDialog::Result res = dlg.resultData();
-    if (!res.accepted || res.croppedBack.isNull()) return false;
-
-    initTempWorkspace();
-    const QString cropStageDir = QDir(m_tempDirPath).filePath(QStringLiteral("import_crop"));
-    QDir().mkpath(cropStageDir);
-    const QString backFile = QDir(cropStageDir).filePath(
-        QStringLiteral("source_back_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
-    if (!res.croppedBack.save(backFile, "PNG")) {
-        QMessageBox::warning(this, AppLang::tr("导入失败", "Import Failed"),
-                             AppLang::tr("无法写入裁剪后的背面临时图片。", "Failed to save cropped back image."));
-        QDir(cropStageDir).removeRecursively();
-        return false;
-    }
-
-    const bool ok = loadBackImageFromPath(backFile, false, triggerRender);
-    QDir(cropStageDir).removeRecursively();
-    return ok;
 }
 
 bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTemp, bool triggerRender) {
@@ -6273,6 +6292,11 @@ bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTe
     }
     backDoc.origin = loaded;
     backDoc.tempImagePath = sourcePath;
+    if (!alreadyInTemp && !filePath.contains(QStringLiteral("import_crop"))) {
+        backDoc.originalSourcePath = filePath;
+        backDoc.cropZoom = 1.0;
+        backDoc.cropPanNorm = QPointF(0.0, 0.0);
+    }
     backDoc.tempImageMTimeMs = fileStampMs(QFileInfo(sourcePath));
     backDoc.tempImageSize = QFileInfo(sourcePath).size();
     backDoc.rawCopper = QImage();
@@ -6312,10 +6336,12 @@ bool MainWindow::loadBackImageFromPath(const QString& filePath, bool alreadyInTe
     return true;
 }
 
-bool MainWindow::loadDoubleSidedImages(const QString& frontPath, const QString& backPath) {
+bool MainWindow::loadDoubleSidedImages(const QString& frontPath, const QString& backPath, bool preserveBackControls) {
     if (frontPath.isEmpty() || backPath.isEmpty()) return false;
-    // 先复位背面独立控制参数到默认（避免串入上次工程参数）
-    m_sides[1].controls = SideControlState();
+    if (!preserveBackControls) {
+        // 新建双面工程时复位背面独立控制参数到默认（避免串入上次工程参数）；平时调整裁剪则保留已调好的背面参数
+        m_sides[1].controls = SideControlState();
+    }
     m_sides[1].regions = Regions::Model();
     m_sides[1].rawCopper = QImage();
     m_sides[1].previewComposite = QImage();
@@ -6932,6 +6958,7 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
 
     m_sides[0] = SideDocument();
     m_sides[1] = SideDocument();
+    m_boardDxfPath.clear();
     m_origin = loaded; m_cachedRenderOrigin = QImage(); m_cachedRenderOriginSourceKey = 0;
     updatePreviewEmptyState();
     m_tempImagePath = target; m_previewZoom = 1; m_previewPan = QPointF(); m_isPlacing = false; m_isPanningPreview = false;
@@ -6947,6 +6974,8 @@ bool MainWindow::importProjectFromBlg(const QString& blgPath) {
     }
     btn_export->setEnabled(true);
     if (btn_exportEprj3) btn_exportEprj3->setEnabled(true);
+    if (m_btnEditCrop) m_btnEditCrop->setEnabled(true);
+    if (m_editCropAction) m_editCropAction->setEnabled(true);
     if (action_exportLayers) action_exportLayers->setEnabled(true);
     if (action_exportEprj3) action_exportEprj3->setEnabled(true);
     applyProjectArgs(applied, regions);

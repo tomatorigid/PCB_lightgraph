@@ -29,14 +29,22 @@ public:
         bool isColorSilk = false;
         bool starterLocked = false;
         qint64 maxImportPixels = 16000000;
-        // 仅导入/裁剪背面图片模式（由单面切换为双面或点击「更换背面图」时使用：锁定正面与当前板框）
-        bool backOnlyMode = false;
-        QImage lockedFrontImage;
-        QSize lockedOutputPx;
-        double lockedWidthMm = 100.0;
-        double lockedHeightMm = 100.0;
-        int lockedCornerRadiusPct = 0;
-        QVector<QPointF> lockedOutlineNorm;
+        // 可选：预填充当前工程的原图/裁剪/板框状态（全程不锁定，正面、背面、板框尺寸与模式均可随时自由调整）
+        int initialActiveSide = 0; // 0=正面, 1=背面
+        QString initialFrontPath;
+        QImage fallbackFrontImage;
+        double initialFrontZoom = 1.0;
+        QPointF initialFrontPanNorm{0.0, 0.0};
+        QString initialBackPath;
+        QImage fallbackBackImage;
+        double initialBackZoom = 1.0;
+        QPointF initialBackPanNorm{0.0, 0.0};
+        bool hasInitialBoardState = false;
+        double initialWidthMm = 100.0;
+        double initialHeightMm = 100.0;
+        int initialCornerRadiusPct = 0;
+        QVector<QPointF> initialCustomOutlineNorm;
+        QString initialDxfPath;
     };
 
     struct Result {
@@ -47,6 +55,10 @@ public:
         QString backSourcePath;
         QImage croppedFront;
         QImage croppedBack;
+        double frontZoom = 1.0;
+        QPointF frontPanNorm{0.0, 0.0};
+        double backZoom = 1.0;
+        QPointF backPanNorm{0.0, 0.0};
         double widthMm = 100.0;
         double heightMm = 100.0;
         int cornerRadiusPct = 0;
