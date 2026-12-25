@@ -1303,8 +1303,98 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     connect(btnBox, &QDialogButtonBox::accepted, this, &BoardImportDialog::onConfirmImport);
     connect(btnBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
+    // 预填充当前工程的原图/裁剪/板框状态（全程不锁定，正面、背面、尺寸与外形均可随时自由调整）
+    auto loadInitialSide = [&](int sideIdx, const QString& path, const QImage& fallbackImg, double zoom, const QPointF& pan) {
+        SideCropState& st = m_sides[sideIdx];
+        QLineEdit* edit = (sideIdx == 0) ? m_frontEdit : m_backEdit;
+        bool loadedFromPath = false;
+        if (!path.isEmpty() && QFileInfo(path).isFile()) {
+            QImageReader reader(path);
+            reader.setAutoTransform(true);
+            QImage img = readImageWithPixelLimit(reader, m_init.maxImportPixels);
+            if (!img.isNull()) {
+                st.path = path;
+                st.rawImage = img.convertToFormat(QImage::Format_ARGB32);
+                st.hasTransparentPixels = imageHasAnyTransparentPixel(st.rawImage);
+                if (edit) edit->setText(path);
+                loadedFromPath = true;
+            }
+        }
+        if (!loadedFromPath && !fallbackImg.isNull()) {
+            st.path.clear();
+            st.rawImage = fallbackImg.convertToFormat(QImage::Format_ARGB32);
+            st.hasTransparentPixels = imageHasAnyTransparentPixel(st.rawImage);
+            if (edit) {
+                edit->setPlaceholderText(sideIdx == 0
+                    ? AppLang::tr("已载入当前正面图（可点右侧浏览更换或直接裁剪）", "Current Front loaded (browse to replace or pan/zoom)")
+                    : AppLang::tr("已载入当前背面图（可点右侧浏览更换或直接裁剪）", "Current Back loaded (browse to replace or pan/zoom)"));
+            }
+        }
+        if (!st.rawImage.isNull()) {
+            st.zoom = qBound(1.0, zoom, 6.0);
+            st.panNorm = pan;
+        }
+    };
+
+    if (m_init.hasInitialBoardState) {
+        loadInitialSide(0, m_init.initialFrontPath, m_init.fallbackFrontImage,
+                        m_init.initialFrontZoom, m_init.initialFrontPanNorm);
+        loadInitialSide(1, m_init.initialBackPath, m_init.fallbackBackImage,
+                        m_init.initialBackZoom, m_init.initialBackPanNorm);
+
+        const double initW = qBound(5.0, m_init.initialWidthMm > 1e-3 ? m_init.initialWidthMm : 100.0, 2000.0);
+        const double initH = qBound(5.0, m_init.initialHeightMm > 1e-3 ? m_init.initialHeightMm : 100.0, 2000.0);
+        m_preset = PresetCustom;
+        m_updatingDims = true;
+        m_spinW->setValue(initW);
+        m_spinH->setValue(initH);
+        m_lockedAspect = initW / qMax(1e-4, initH);
+        m_chkLockAspect->setChecked(true);
+        if (m_init.initialCustomOutlineNorm.size() >= 3) {
+            m_shapeMode = ShapeDxf;
+            m_dxfOutlineNorm = m_init.initialCustomOutlineNorm;
+            m_dxfOrigWidthMm = initW;
+            m_dxfOrigHeightMm = initH;
+            m_dxfPath = m_init.initialDxfPath;
+            QSignalBlocker bs(m_radioShapeDxf);
+            m_radioShapeDxf->setChecked(true);
+            m_dxfInfoLabel->setText(!m_dxfPath.isEmpty()
+                ? AppLang::tr("%1（%2×%3 mm，%4 顶点）", "%1 (%2×%3 mm, %4 pts)")
+                      .arg(QFileInfo(m_dxfPath).fileName())
+                      .arg(initW, 0, 'f', 1).arg(initH, 0, 'f', 1).arg(m_dxfOutlineNorm.size())
+                : AppLang::tr("当前异形板框（%1 顶点，可随时重选外形或尺寸）", "Current custom outline (%1 pts, freely editable)")
+                      .arg(m_dxfOutlineNorm.size()));
+        } else if (m_init.initialCornerRadiusPct >= 50 && std::abs(initW - initH) < 0.25) {
+            m_shapeMode = ShapeCircle;
+            QSignalBlocker bs(m_radioShapeCircle);
+            m_radioShapeCircle->setChecked(true);
+            m_spinCornerMm->setMaximum(0.5 * qMin(initW, initH));
+            m_spinCornerMm->setValue(0.5 * qMin(initW, initH));
+        } else {
+            m_shapeMode = ShapeRect;
+            QSignalBlocker bs(m_radioShapeRect);
+            m_radioShapeRect->setChecked(true);
+            const double shortMm = qMin(initW, initH);
+            m_spinCornerMm->setMaximum(0.5 * shortMm);
+            m_spinCornerMm->setValue(shortMm * qBound(0, m_init.initialCornerRadiusPct, 50) / 100.0);
+        }
+        m_updatingDims = false;
+    }
+
+    if (m_init.initialActiveSide == 1 && m_radioDouble && m_radioDouble->isChecked()) {
+        m_activeSide = 1;
+        m_btnTabFront->setChecked(false);
+        m_btnTabBack->setChecked(true);
+    } else {
+        m_activeSide = 0;
+        m_btnTabFront->setChecked(true);
+        m_btnTabBack->setChecked(false);
+    }
+
     refreshUiState();
-    if (m_btnFrontBrowse && m_sides[0].rawImage.isNull()) {
+    if (m_activeSide == 1 && m_btnBackBrowse && m_sides[1].rawImage.isNull()) {
+        QTimer::singleShot(0, m_btnBackBrowse, qOverload<>(&QWidget::setFocus));
+    } else if (m_btnFrontBrowse && m_sides[0].rawImage.isNull()) {
         QTimer::singleShot(0, m_btnFrontBrowse, qOverload<>(&QWidget::setFocus));
     }
 }
@@ -1320,6 +1410,12 @@ void BoardImportDialog::setFrontImagePath(const QString& path)
 void BoardImportDialog::setBackImagePath(const QString& path)
 {
     m_backEdit->setText(path);
+    if (m_radioDouble && m_radioDouble->isChecked()) {
+        m_pickingIslandMode = false;
+        m_activeSide = 1;
+        if (m_btnTabFront) m_btnTabFront->setChecked(false);
+        if (m_btnTabBack) m_btnTabBack->setChecked(true);
+    }
     loadSideImage(1, path);
 }
 
@@ -1951,10 +2047,15 @@ void BoardImportDialog::syncCanvasState()
     QString badge;
     if (m_shapeMode == ShapeDxf && m_dxfOutlineNorm.size() >= 3) {
         activePoly = m_dxfOutlineNorm;
-        const bool isSvg = QFileInfo(m_dxfPath).suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0;
-        badge = (isSvg ? AppLang::tr("SVG 轮廓 · %1 × %2 mm", "SVG Outline · %1 × %2 mm")
-                       : AppLang::tr("DXF 轮廓 · %1 × %2 mm", "DXF Outline · %1 × %2 mm"))
-            .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
+        if (m_dxfPath.isEmpty()) {
+            badge = AppLang::tr("异形轮廓 · %1 × %2 mm", "Custom Outline · %1 × %2 mm")
+                .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
+        } else {
+            const bool isSvg = QFileInfo(m_dxfPath).suffix().compare(QStringLiteral("svg"), Qt::CaseInsensitive) == 0;
+            badge = (isSvg ? AppLang::tr("SVG 轮廓 · %1 × %2 mm", "SVG Outline · %1 × %2 mm")
+                           : AppLang::tr("DXF 轮廓 · %1 × %2 mm", "DXF Outline · %1 × %2 mm"))
+                .arg(m_spinW->value(), 0, 'f', 1).arg(m_spinH->value(), 0, 'f', 1);
+        }
     } else if (m_shapeMode == ShapeAlpha && m_alphaResult.ok && m_alphaResult.outlineNorm.size() >= 3) {
         activePoly = m_alphaResult.outlineNorm;
         const int totalIsl = m_alphaResult.islands.size();
@@ -2227,6 +2328,10 @@ void BoardImportDialog::onConfirmImport()
     m_result.backSourcePath = isDouble ? m_sides[1].path : QString();
     m_result.croppedFront = frontCrop;
     m_result.croppedBack = backCrop;
+    m_result.frontZoom = m_sides[0].zoom;
+    m_result.frontPanNorm = m_sides[0].panNorm;
+    m_result.backZoom = isDouble ? m_sides[1].zoom : 1.0;
+    m_result.backPanNorm = isDouble ? m_sides[1].panNorm : QPointF(0.0, 0.0);
     m_result.widthMm = w;
     m_result.heightMm = h;
     m_result.cornerRadiusPct = computeCornerRadiusPct();

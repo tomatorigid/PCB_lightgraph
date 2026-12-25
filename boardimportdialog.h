@@ -29,6 +29,22 @@ public:
         bool isColorSilk = false;
         bool starterLocked = false;
         qint64 maxImportPixels = 16000000;
+        // 可选：预填充当前工程的原图/裁剪/板框状态（全程不锁定，正面、背面、板框尺寸与模式均可随时自由调整）
+        int initialActiveSide = 0; // 0=正面, 1=背面
+        QString initialFrontPath;
+        QImage fallbackFrontImage;
+        double initialFrontZoom = 1.0;
+        QPointF initialFrontPanNorm{0.0, 0.0};
+        QString initialBackPath;
+        QImage fallbackBackImage;
+        double initialBackZoom = 1.0;
+        QPointF initialBackPanNorm{0.0, 0.0};
+        bool hasInitialBoardState = false;
+        double initialWidthMm = 100.0;
+        double initialHeightMm = 100.0;
+        int initialCornerRadiusPct = 0;
+        QVector<QPointF> initialCustomOutlineNorm;
+        QString initialDxfPath;
     };
 
     struct Result {
@@ -39,6 +55,10 @@ public:
         QString backSourcePath;
         QImage croppedFront;
         QImage croppedBack;
+        double frontZoom = 1.0;
+        QPointF frontPanNorm{0.0, 0.0};
+        double backZoom = 1.0;
+        QPointF backPanNorm{0.0, 0.0};
         double widthMm = 100.0;
         double heightMm = 100.0;
         int cornerRadiusPct = 0;

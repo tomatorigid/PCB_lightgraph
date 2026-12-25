@@ -105,6 +105,9 @@ private:
     struct SideDocument {
         QImage origin;
         QString tempImagePath;
+        QString originalSourcePath;
+        double cropZoom = 1.0;
+        QPointF cropPanNorm = QPointF(0.0, 0.0);
         qint64 tempImageMTimeMs = -1;
         qint64 tempImageSize = -1;
         SideControlState controls;
@@ -273,7 +276,9 @@ private:
     void updateSlotLengthRange();
     void updateBoardShapeControlState();
     bool loadBackImageFromPath(const QString& filePath, bool alreadyInTemp = false, bool triggerRender = true);
-    bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath);
+    bool openBoardCropDialog(bool forceDoubleSided, int initialActiveSide, bool preserveBackControls,
+                             const QString& initialFrontPath = QString());
+    bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath, bool preserveBackControls = false);
     bool exportAllLayersToDirectory(const QString& directory);
     Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
     void showEprj3ExportResultDialog(const Eprj3ExportResult& res,
@@ -529,6 +534,7 @@ private:
     QLabel *m_layerTitleLabels[4] = {nullptr, nullptr, nullptr, nullptr};
     QGroupBox *m_groupBasic = nullptr;
     QGroupBox *m_groupBoardShape = nullptr;
+    QPushButton *m_btnEditCrop = nullptr;
     QWidget *m_holeDetailWidget = nullptr;
     QSlider *s_cornerRadius = nullptr;
     QCheckBox *check_holeEnable = nullptr;
@@ -570,6 +576,7 @@ private:
     QMenu *m_perfMenu = nullptr;
     QMenu *m_backendMenu = nullptr;
     QAction *m_importImageAction = nullptr;
+    QAction *m_editCropAction = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_importProjectAction = nullptr;
     QAction *m_paintLiveAction = nullptr;
@@ -621,6 +628,7 @@ private:
     double m_boardPhysicalWidthMm = 0.0;
     double m_boardPhysicalHeightMm = 0.0;
     QVector<QPointF> m_boardCustomOutlineNorm;
+    QString m_boardDxfPath;
 
     // 子模块实例
     ImageProcessor m_imageProcessor;

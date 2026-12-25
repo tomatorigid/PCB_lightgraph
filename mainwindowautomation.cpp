@@ -55,6 +55,7 @@ void MainWindow::setupAutomation() {
     if (combo_silkMode) combo_silkMode->setObjectName(QStringLiteral("silkMode"));
     if (m_btnReplaceBackImage) m_btnReplaceBackImage->setObjectName(QStringLiteral("replaceBackImage"));
     if (m_groupBoardShape) m_groupBoardShape->setObjectName(QStringLiteral("groupBoardShape"));
+    if (m_btnEditCrop) m_btnEditCrop->setObjectName(QStringLiteral("btnEditCrop"));
     if (s_cornerRadius) s_cornerRadius->setObjectName(QStringLiteral("cornerRadius"));
     if (check_holeEnable) check_holeEnable->setObjectName(QStringLiteral("holeEnable"));
     if (combo_holeShape) combo_holeShape->setObjectName(QStringLiteral("holeShape"));
