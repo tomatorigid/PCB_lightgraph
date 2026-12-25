@@ -1,10 +1,10 @@
 ---
 name: pcb-lightgraph-mcp
-version: 1.8.2-preRelease
-description: "用内置 MCP 服务操作 PCB_lightgraph 桌面应用：把 2D 插画调成可制造的 PCB 分层图纸（铜/阻焊/丝印/透光，支持透光/双面艺术画与普通/彩色丝印），支持 3D 金属质感与灯光材质预览、圆角/钥匙链圆孔与长条圆角开槽/外置挂耳、DXF/SVG 矢量板框、拖拽导入与提高兼容性开关、截图核对，以及导出图层、.eprj3 工程与非阻塞触发嘉立创 EDA 专业版 3D 预览。当用户要求把图片做成 PCB 艺术画/灯光画，或提到 PCB_lightgraph 时使用。"
+version: 1.9.0-dev
+description: "用内置 MCP 服务操作 PCB_lightgraph 桌面应用：把 2D 插画调成可制造的 PCB 分层图纸（铜/阻焊/丝印/透光，支持透光/双面艺术画与普通/彩色丝印），支持 3D 金属质感与灯光材质预览、圆角/钥匙链圆孔与长条圆角开槽/外置挂耳、DXF/SVG 矢量板框、全程无锁裁剪调节、拖拽导入与提高兼容性开关、双板背光驱动电路与嘉立创 EDA 真原理图/PCB 及 2D 热仿真、截图核对，以及导出图层、.eprj3 工程与非阻塞触发嘉立创 EDA 专业版 3D 预览。当用户要求把图片做成 PCB 艺术画/灯光画，或提到 PCB_lightgraph 时使用。"
 ---
 
-# PCB_lightgraph MCP 操作说明 (v1.8.2-preRelease)
+# PCB_lightgraph MCP 操作说明 (v1.9.0-dev)
 
 PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程接口。你（agent）通过它导入图片、切换 2D/3D 与正背面视角、拖滑杆、开关分组、截图核对效果，并导出分层图纸或嘉立创 EDA 专业版 `.eprj3` 工程。
 
@@ -44,7 +44,7 @@ PCB_lightgraph 启动后自带一个 MCP 服务，把整个界面变成可编程
 | --- | --- | --- |
 | 3D / 2D 预览与视角 | `previewMode2D` / `previewMode3D` / `previewSideFront` / `previewSideBack` / `preview3DReset` / `btn3DLighting` | `click` 切换 2D/3D、正面/背面、重置 3D 视角或打开「3D 灯光/材质设置」 |
 | 艺术画与丝印模式 | `artMode` / `silkMode` / `replaceBackImage` | `artMode`: 0透光 1双面；`silkMode`: 0普通丝印 1彩色丝印（自动锁定沉金并禁用普通丝印操作）；`replaceBackImage` 替换背面图 |
-| 板框外形与开孔 | `groupBoardShape` / `cornerRadius` / `holeEnable` / `holeShape` / `holePreset` / `holeExternalTab` / `holePosX` / `holePosY` / `holeDiameter` / `holeSlotLength` / `holeMetalRing` / `holeRingWidth` | 圆角半径、挂孔开关、`holeShape`（0圆孔 1居中长条圆角开槽）、位置预设、`holeExternalTab`（外置凸出挂耳，不占画面且自动贴合圆角外缘）、坐标/孔径、`holeSlotLength`（动态上限，拉满即当前条件下最宽安全开槽）及金属包边环（PTH/NPTH） |
+| 板框外形与开孔 | `groupBoardShape` / `btnEditCrop` / `cornerRadius` / `holeEnable` / `holeShape` / `holePreset` / `holeExternalTab` / `holePosX` / `holePosY` / `holeDiameter` / `holeSlotLength` / `holeMetalRing` / `holeRingWidth` | `btnEditCrop` 随时打开无锁裁剪与板框尺寸调节窗（预填当前图与板框）；圆角半径、挂孔开关、`holeShape`（0圆孔 1居中长条圆角开槽）、位置预设、`holeExternalTab`（外置凸出挂耳，不占画面且自动贴合圆角外缘）、坐标/孔径、`holeSlotLength`（动态上限，拉满即当前条件下最宽安全开槽）及金属包边环（PTH/NPTH） |
 | 阻焊颜色 | `maskColor` | 索引：0蓝 1黑 2红 3绿 4白 5黄 6紫（彩色丝印建议配白色阻焊） |
 | 表面工艺 | `surfaceFinish` | 0沉金 1喷锡 2OSP玫瑰金（彩色丝印模式下锁定为 0沉金） |
 | 金/银判断 | `goldThreshold` | `-1~360`（`-1` 全部开窗铺铜，`360` 无金属） |
