@@ -11,12 +11,13 @@
 // ============================================================================
 #define PCBLG_APP_NAME          "PCB_lightgraph"
 #define PCBLG_VERSION_MAJOR     1
-#define PCBLG_VERSION_MINOR     8
-#define PCBLG_VERSION_PATCH     2
+#define PCBLG_VERSION_MINOR     9
+#define PCBLG_VERSION_PATCH     0
+#define PCBLG_VERSION_SUFFIX    "-dev"
 
 #define PCBLG_STR_IMPL(x)       #x
 #define PCBLG_STR(x)            PCBLG_STR_IMPL(x)
-#define PCBLG_VERSION_STR       PCBLG_STR(PCBLG_VERSION_MAJOR) "." PCBLG_STR(PCBLG_VERSION_MINOR) "." PCBLG_STR(PCBLG_VERSION_PATCH)
+#define PCBLG_VERSION_STR       PCBLG_STR(PCBLG_VERSION_MAJOR) "." PCBLG_STR(PCBLG_VERSION_MINOR) "." PCBLG_STR(PCBLG_VERSION_PATCH) PCBLG_VERSION_SUFFIX
 #define PCBLG_VERSION_TAG       "v" PCBLG_VERSION_STR
 
 #define PCBLG_GITHUB_URL        "https://github.com/tomatorigid/PCB_lightgraph"
