@@ -34,7 +34,7 @@ struct Parameters {
 struct Mesh {
     bool enabled = false;
     int shape = 0;        // 0=圆形孔洞，1=方形孔洞，2=不规则圆点，3=不规则方块
-    int arrangement = 0;  // 0=自适应灰度，1=网格排列，2=交错排列，3=散乱排列
+    int arrangement = 1;  // 0=自适应灰度，1=网格排列（默认），2=交错排列，3=散乱排列
     int pitch = 8;        // 网孔间距（像素）
     int angle = 0;        // 排列旋转角度（度）
     int jitter = 0;       // 抖动灰度：带正负的曝光补偿（-100..100，正=更实）

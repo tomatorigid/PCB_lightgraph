@@ -399,6 +399,7 @@ void MainWindow::setupRegionUI(QVBoxLayout* layout) {
     m_meshArrangementLabel = new QLabel(AppLang::tr("排列方式:", "Arrangement:"));
     meshLayout->addWidget(m_meshArrangementLabel);
     m_meshArrangement = new QComboBox; m_meshArrangement->addItems({AppLang::tr("自适应灰度", "Adaptive Grayscale"), AppLang::tr("网格排列", "Grid"), AppLang::tr("交错排列", "Staggered"), AppLang::tr("散乱排列", "Scattered")});
+    m_meshArrangement->setCurrentIndex(1);
     meshLayout->addWidget(m_meshArrangement);
     m_meshPolarityLabel = new QLabel(AppLang::tr("网点极性:", "Polarity:"));
     meshLayout->addWidget(m_meshPolarityLabel);

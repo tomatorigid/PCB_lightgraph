@@ -1,0 +1,13 @@
+# Local exported samples, promo packs & unused draft images
+outputs/
+promo/
+assets/characters/zhuang_fangyi_full.png
+assets/characters/gemini_*.jpg
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log

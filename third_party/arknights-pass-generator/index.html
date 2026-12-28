@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>明日方舟通行证生成器 | HKR Studio</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='14,0 64,0 64,50 50,64 0,64 0,14' fill='%23111317'/%3E%3Cpolygon points='16,6 58,6 58,48 48,58 6,58 6,16' fill='%23FFE600'/%3E%3Ctext x='32' y='43' font-size='32' font-weight='900' text-anchor='middle' fill='%23111317' font-family='sans-serif'%3E%E5%85%89%3C/text%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="css/style.css?v=16" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-hazard" aria-hidden="true"></div>
+      <div class="brand-mark">光</div>
+      <div>
+        <div class="brand-title">明日方舟通行证生成器</div>
+        <div class="brand-sub">HIKARI STUDIO</div>
+      </div>
+    </div>
+
+    <div class="mode-tabs" role="tablist">
+      <button class="mode-tab active" id="tabPass" data-mode="pass" type="button">干员通行证</button>
+      <button class="mode-tab" id="tabBadge" data-mode="badge" type="button">人员工牌</button>
+    </div>
+
+    <div class="topbar-actions">
+      <span class="oss-origin-note">另一款独立开源项目 · 感谢原作者 C1ement314</span>
+      <a
+        class="github-link"
+        href="https://github.com/C1ement314/arknights-pass-generator"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="前往另一款独立开源项目 C1ement314/arknights-pass-generator 的 GitHub 仓库（感谢原作者开源）"
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+        </svg>
+        <span>原项目 GitHub</span>
+      </a>
+      <div class="oss-badge">MIT</div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 左侧终末地工业控制区 -->
+    <section class="card control-dock">
+      <!-- 01 立绘与构图 -->
+      <div class="panel-group">
+        <div class="section-title">
+          <span class="sec-head"><span class="sec-idx">01</span> 立绘与构图</span>
+          <button class="btn btn-xs" id="resetPortraitBtn" type="button">重置构图</button>
+        </div>
+
+        <div class="portrait-source-row">
+          <div class="char-grid" id="charGrid"></div>
+          <div class="upload-box">
+            <input type="file" id="imageUpload" accept="image/*" class="hidden" />
+            <button class="btn btn-primary btn-sm" id="uploadBtn" type="button">上传图片 / 立绘</button>
+            <span class="muted-hint">支持 PNG / JPG</span>
+          </div>
+        </div>
+
+        <div class="sliders-grid">
+          <div class="field">
+            <label for="scaleSlider">缩放 (<span id="scaleVal">1.00</span>x)</label>
+            <input id="scaleSlider" type="range" min="0.6" max="2.2" step="0.02" value="1.0" />
+          </div>
+          <div class="field">
+            <label for="offsetXSlider">水平 (<span id="offsetXVal">0</span>%)</label>
+            <input id="offsetXSlider" type="range" min="-50" max="50" step="1" value="0" />
+          </div>
+          <div class="field">
+            <label for="offsetYSlider">垂直 (<span id="offsetYVal">0</span>%)</label>
+            <input id="offsetYSlider" type="range" min="-50" max="50" step="1" value="0" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 02 证件信息 -->
+      <div class="panel-group">
+        <!-- 模式 1：干员通行证 -->
+        <div id="passPanel">
+          <div class="section-title">
+            <span class="sec-head"><span class="sec-idx">02</span> 通行证信息</span>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="passCharName">角色名称</label>
+              <input id="passCharName" type="text" value="庄方宜" />
+            </div>
+            <div class="field">
+              <label for="passSerial">证件编号</label>
+              <input id="passSerial" type="text" value="EF-WL-0601" />
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="passCodename">英文代号</label>
+              <input id="passCodename" type="text" value="ZHUANG FANGYI" />
+            </div>
+            <div class="field">
+              <label for="passDivision">所属阵营 / 部门</label>
+              <input id="passDivision" type="text" value="HONGSHAN // WULING" />
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="passBrandVertical">左侧竖排大字</label>
+              <input id="passBrandVertical" type="text" value="ENDFIELD  IND." />
+            </div>
+            <div class="field">
+              <label for="passQuote">档案备注</label>
+              <input id="passQuote" type="text" value="能咬牙坚持下来，就不算输。" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="passQrText">二维码内容（网址 / 文本）</label>
+            <input id="passQrText" type="text" value="https://endfield.hypergryph.com/" placeholder="输入任意网址或纯文本" />
+          </div>
+
+          <div class="toggle-row" style="margin-top: 6px;">
+            <label>
+              <input id="showPassQrChk" type="checkbox" />
+              显示可扫描二维码
+            </label>
+          </div>
+        </div>
+
+        <!-- 模式 2：人员工牌 -->
+        <div id="badgePanel" class="hidden">
+          <div class="section-title">
+            <span class="sec-head"><span class="sec-idx">02</span> 工牌信息</span>
+            <button class="btn btn-xs" id="randomFunnyBtn" type="button">填充示例文案</button>
+          </div>
+
+          <div class="orient-row">
+            <button class="btn orient-btn active" id="orientVerticalBtn" type="button">竖版工牌</button>
+            <button class="btn orient-btn" id="orientHorizontalBtn" type="button">横版工牌</button>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="badgeName">姓名 / 称呼</label>
+              <input id="badgeName" type="text" value="庄方宜" />
+            </div>
+            <div class="field">
+              <label for="badgeStaffId">员工编号</label>
+              <input id="badgeStaffId" type="text" value="EF-WL-0601" />
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="badgeCompany">所属机构 / 公司</label>
+              <input id="badgeCompany" type="text" value="宏山科学院 · 武陵科学发展区" />
+            </div>
+            <div class="field">
+              <label for="badgeDepartment">所属部门</label>
+              <input id="badgeDepartment" type="text" value="武陵科考站 · 息壤项目组" />
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="badgeJobTitle">岗位 / 职务</label>
+              <input id="badgeJobTitle" type="text" value="武陵管代 / 息壤负责天师" />
+            </div>
+            <div class="field">
+              <label for="badgeJobEn">英文职务 / 代号</label>
+              <input id="badgeJobEn" type="text" value="WULING ACTING ADMINISTRATOR" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="badgeMotto">个人签名 / 备注</label>
+            <input id="badgeMotto" type="text" value="人还在，那就什么都在。" />
+          </div>
+
+          <div class="field">
+            <label for="badgeQrText">二维码内容（网址 / 文本）</label>
+            <input id="badgeQrText" type="text" value="https://endfield.hypergryph.com/" placeholder="输入任意网址或纯文本" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 03 主题与徽标 -->
+      <div class="panel-group">
+        <div class="section-title">
+          <span class="sec-head"><span class="sec-idx">03</span> 主题与徽标</span>
+        </div>
+
+        <!-- 通行证配色 -->
+        <div id="passVisualGroup">
+          <div class="field">
+            <label>主题配色</label>
+            <div class="swatch-row" id="passSwatches"></div>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label>自定义色区</label>
+              <button class="btn btn-xs" id="resetPassColorsBtn" type="button">恢复默认</button>
+            </div>
+            <div class="color-control-grid">
+              <label class="color-pill">
+                <span>主底板色</span>
+                <input id="passCustomAccent" type="color" value="#0D8A86" />
+              </label>
+              <label class="color-pill">
+                <span>渐变光泽</span>
+                <input id="passCustomSheen" type="color" value="#99F6E4" />
+              </label>
+              <label class="color-pill">
+                <span>侧轨深色</span>
+                <input id="passCustomDark" type="color" value="#0E1014" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 工牌配色 -->
+        <div id="badgeVisualGroup" class="hidden">
+          <div class="field">
+            <label>主题配色</label>
+            <div class="swatch-row" id="badgeSwatches"></div>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label>自定义色区</label>
+              <button class="btn btn-xs" id="resetBadgeColorsBtn" type="button">恢复默认</button>
+            </div>
+            <div class="color-control-grid">
+              <label class="color-pill">
+                <span>强调高亮</span>
+                <input id="badgeCustomAccent" type="color" value="#FFE600" />
+              </label>
+              <label class="color-pill">
+                <span>深色结构</span>
+                <input id="badgeCustomDark" type="color" value="#121316" />
+              </label>
+              <label class="color-pill">
+                <span>卡片底板</span>
+                <input id="badgeCustomBg" type="color" value="#ECEEEF" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="label-row">
+            <label>职业徽标</label>
+            <div class="seg-tabs" id="emblemGroupTabs">
+              <button class="seg-tab active" data-group="endfield" type="button">终末地</button>
+              <button class="seg-tab" data-group="arknights" type="button">明日方舟</button>
+            </div>
+          </div>
+          <div class="emblem-grid cols-3" id="emblemRow"></div>
+          <div class="custom-emblem-bar">
+            <input type="file" id="emblemUpload" accept="image/*" class="hidden" />
+            <button class="btn btn-xs" id="uploadEmblemBtn" type="button">上传自定义</button>
+            <label class="inline-chk">
+              <input id="emblemTintChk" type="checkbox" checked />
+              <span>随主题着色</span>
+            </label>
+            <button class="btn btn-xs hidden" id="clearEmblemBtn" type="button">恢复默认</button>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <label>
+            <input id="showHoleChk" type="checkbox" checked />
+            显示挂绳孔
+          </label>
+          <label>
+            <input id="showContourChk" type="checkbox" checked />
+            卡片叠加等高线
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧终末地钛灰预览台 -->
+    <section class="card preview-panel">
+      <div class="section-title">
+        <span class="sec-head"><span class="sec-idx">04</span> 实时预览</span>
+        <div class="preview-meta">
+          <span id="dimBadge" class="dim-badge">1500 x 3000 px</span>
+          <button class="btn btn-xs" id="resetAllBtn" type="button">重置</button>
+        </div>
+      </div>
+
+      <div class="stage">
+        <span class="stage-corner tl" aria-hidden="true"></span>
+        <span class="stage-corner tr" aria-hidden="true"></span>
+        <span class="stage-corner bl" aria-hidden="true"></span>
+        <span class="stage-corner br" aria-hidden="true"></span>
+        <span class="stage-hud-tag">LIVE // PREVIEW</span>
+        <canvas id="previewCanvas" width="750" height="1500"></canvas>
+      </div>
+      <div class="stage-hint">按住画布可拖拽微调立绘位置</div>
+
+      <div class="export-bar">
+        <div class="export-controls-left">
+          <label class="inline-chk" style="color: var(--muted); font-weight: 700;">
+            <input id="showPrintGuidesChk" type="checkbox" />
+            <span>附带 2mm 裁切线</span>
+          </label>
+
+          <div class="scale-picker">
+            <span>导出清晰度</span>
+            <div class="seg-tabs" id="exportScaleTabs">
+              <button class="seg-tab" data-scale="1" type="button">1x (300DPI)</button>
+              <button class="seg-tab active" data-scale="2" type="button">2x (600DPI)</button>
+              <button class="seg-tab" data-scale="3" type="button">3x (900DPI)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="export-actions">
+          <button class="btn btn-primary" id="exportDigitalBtn" type="button">导出电子版 PNG</button>
+          <button class="btn btn-dark" id="exportPrintBtn" type="button">导出 600DPI 印刷版 PNG</button>
+        </div>
+      </div>
+
+      <!-- PCB_lightgraph 深度联动导入栏 -->
+      <div class="pcblg-bridge hidden" id="pcblgBridgeBar">
+        <div class="pcblg-bridge-head">
+          <span class="pcblg-tag">PCB_LIGHTGRAPH // BRIDGE</span>
+          <span class="pcblg-spec" id="pcblgSpecHint">50 × 100 mm · 通行证异形刀版</span>
+        </div>
+        <div class="pcblg-bridge-row">
+          <div class="seg-tabs" id="pcblgSideTabs">
+            <button class="seg-tab active" data-side="2" type="button">双面导入</button>
+            <button class="seg-tab" data-side="0" type="button">仅正面</button>
+            <button class="seg-tab" data-side="1" type="button">仅背面</button>
+          </div>
+          <div class="seg-tabs" id="pcblgSilkTabs">
+            <button class="seg-tab" data-silk="normal" type="button">普通丝印</button>
+            <button class="seg-tab active" data-silk="color" type="button">彩色丝印（彩印）</button>
+          </div>
+          <label class="inline-chk pcblg-sync-chk">
+            <input id="pcblgSyncShapeChk" type="checkbox" checked />
+            <span>同步物理尺寸、异形板框、挂绳孔与图层区域</span>
+          </label>
+          <label class="inline-chk pcblg-sync-chk">
+            <input id="pcblgEmbossChk" type="checkbox" checked />
+            <span>文字与花纹 35μm 铜厚突起</span>
+          </label>
+          <button class="btn btn-primary pcblg-import-btn" id="pcblgImportBtn" type="button">一键导入到 PCB_lightgraph</button>
+        </div>
+      </div>
+
+      <div class="store-banner">
+        本地离线生成，不上传图片 ｜ 实体定制闲鱼搜 <strong>HKR_Studio</strong>
+        <div class="store-disclaimer">声明：<strong>HKR_Studio</strong> 为原开源项目作者独立经营，与 <strong>PCB_lightgraph</strong> 无任何商业关联，PCB_lightgraph 不参与任何交易亦不承担任何责任。</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-row">
+        <span><strong>明日方舟通行证生成器 (HKR Studio)</strong>（本页面集成自另一款独立开源项目，特别感谢原作者 <strong>C1ement314</strong> 开源贡献）· <a href="LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a> · <a href="https://github.com/C1ement314/arknights-pass-generator" target="_blank" rel="noopener noreferrer">前往原项目 GitHub</a></span>
+      </div>
+      <div class="footer-disclaimer">
+        非官方同人工具，《明日方舟》《明日方舟：终末地》相关角色与图标版权归鹰角网络所有，请勿用于商业盈利。HKR_Studio 由原作者独立经营，PCB_lightgraph 不承担任何相关责任。
+      </div>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="js/codes.js?v=16"></script>
+  <script src="js/presets.js?v=16"></script>
+  <script src="js/renderer.js?v=16"></script>
+  <script src="js/app.js?v=16"></script>
+</body>
+</html>

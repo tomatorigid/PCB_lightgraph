@@ -67,3 +67,5 @@ compile_commands.json
 
 # 本地测试运行结果
 *-results.txt
+
+!third_party/webview2/x64/WebView2Loader.dll

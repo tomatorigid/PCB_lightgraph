@@ -36,7 +36,13 @@ win32-msvc {
     QMAKE_CXXFLAGS += /utf-8
 }
 win32 {
-    LIBS += -luser32
+    LIBS += -luser32 -lole32
+    CONFIG(debug, debug|release) {
+        WV2_OUT_DIR = $$OUT_PWD/debug
+    } else {
+        WV2_OUT_DIR = $$OUT_PWD/release
+    }
+    QMAKE_POST_LINK += $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/third_party/webview2/x64/WebView2Loader.dll)) $$shell_quote($$shell_path($$WV2_OUT_DIR/WebView2Loader.dll))
 }
 
 # The following define makes your compiler emit warnings if you use
@@ -61,9 +67,6 @@ SOURCES += \
         gaussian_blur.cpp \
         dp_simplify.cpp \
         ledlayoutengine.cpp \
-        backlightassembly.cpp \
-        backlightcircuit.cpp \
-        backlightsimdialog.cpp \
         layergenerator.cpp \
         progressiverendercontroller.cpp \
         progressiverenderutils.cpp \
@@ -81,7 +84,9 @@ SOURCES += \
         eprj3exporter.cpp \
         jlcedacli.cpp \
         tutorialguide.cpp \
-        mainwindowtutorial.cpp
+        mainwindowtutorial.cpp \
+        arknightspassdialog.cpp \
+        aipreprocessdialog.cpp
 
 HEADERS += \
         appinfo.h \
@@ -96,9 +101,6 @@ HEADERS += \
         dp_simplify.h \
         ledlayoutengine.h \
         ledstrip.h \
-        backlightassembly.h \
-        backlightcircuit.h \
-        backlightsimdialog.h \
         progressiverendercontroller.h \
         progressiverenderutils.h \
         regionmodel.h \
@@ -111,13 +113,16 @@ HEADERS += \
         boardimportdialog.h \
         eprj3exporter.h \
         jlcedacli.h \
-        tutorialguide.h
+        tutorialguide.h \
+        arknightspassdialog.h \
+        aipreprocessdialog.h
 
 FORMS += \
         mainwindow.ui
 
 RESOURCES += \
-        icons.qrc
+        icons.qrc \
+        arknights_pass.qrc
 
 RC_FILE += \
         app.rc

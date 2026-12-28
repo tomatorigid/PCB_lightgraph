@@ -27,7 +27,6 @@ class Pcb3DPreviewWidget;
 #include "imageprocessor.h"
 #include "edgesharpener.h"
 #include "ledlayoutengine.h"
-#include "backlightassembly.h"
 #include "layergenerator.h"
 #include "progressiverendercontroller.h"
 #include "regionmodel.h"
@@ -37,7 +36,6 @@ class Pcb3DPreviewWidget;
 #include "eprj3exporter.h"
 #include "tutorialguide.h"
 #include <QPointer>
-#include <QJsonArray>
 #include <memory>
 class QListWidget;
 class RegionSlider;
@@ -49,6 +47,10 @@ class AutomationUi;
 class QVariantAnimation;
 class QShowEvent;
 class TutorialGuideController;
+class ArknightsPassDialog;
+struct ArknightsPassImportPayload;
+class AiPreprocessDialog;
+class BoardImportDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -81,7 +83,7 @@ private:
         int edgeSmoothRadius = 8;
         bool globalMeshEnable = false;
         int globalMeshShape = 0;
-        int globalMeshArrangement = 0;
+        int globalMeshArrangement = 1;
         int globalMeshPitch = 8;
         int globalMeshAngle = 0;
         int globalMeshJitter = 0;
@@ -281,6 +283,10 @@ private:
     bool openBoardCropDialog(bool forceDoubleSided, int initialActiveSide, bool preserveBackControls,
                              const QString& initialFrontPath = QString());
     bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath, bool preserveBackControls = false);
+    void openArknightsPassGenerator();
+    bool importFromArknightsPass(const ArknightsPassImportPayload& payload, QString* outError = nullptr);
+    void openAiPreprocessDialog();
+    void launchAiPreprocessWithImage(const QImage& sourceImage, BoardImportDialog* activeImportDlg = nullptr, int importSide = 0);
     bool exportAllLayersToDirectory(const QString& directory);
     Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
     void showEprj3ExportResultDialog(const Eprj3ExportResult& res,
@@ -470,29 +476,6 @@ private:
         qint64 finishedAtMs = 0;
     };
     Jlc3DTaskState m_jlc3dTask;
-
-    // MCP 非阻塞嘉立创 EDA 背光驱动板真实原理图+PCB 构建任务状态
-    struct BacklightEdaTaskState {
-        QString state = QStringLiteral("idle"); // "idle" | "detecting" | "running" | "done" | "error"
-        int percent = 0;
-        QString stage;
-        QString error;
-        QString exePath;
-        QString sessionId;
-        QString projectUuid;
-        QString projectName;
-        QString boardName;
-        int schPlacedCount = 0;
-        int pcbMovedCount = 0;
-        bool importedToPcb = false;
-        bool outlineCreated = false;
-        int standoffHolesCreated = 0;
-        QStringList missingDevices;
-        QJsonArray livePcbComponents;
-        qint64 startedAtMs = 0;
-        qint64 finishedAtMs = 0;
-    };
-    BacklightEdaTaskState m_blEdaTask;
     QString m_lastExportedEprj3Path;
     QSlider *s_ledIntensity; // 灯光中心不透明度控制 (0-255)
     QCheckBox *check_showLEDOverlay; // 在主预览上叠加显示灯光与范围
@@ -578,65 +561,6 @@ private:
     QGroupBox *m_groupEdgeSpeck = nullptr;
     QGroupBox *m_groupGlobalMesh = nullptr;
     QGroupBox *m_groupLight = nullptr;
-    QGroupBox *m_groupBacklightAssembly = nullptr;
-    QCheckBox *check_blAssemblyEnable = nullptr;
-    QCheckBox *check_blShow3DDriver = nullptr;
-    QCheckBox *check_blLinkRadius = nullptr;
-    QLabel *m_blStandoffSpecLabel = nullptr;
-    QComboBox *combo_blStandoffSpec = nullptr;
-    QLabel *m_blStandoffCountLabel = nullptr;
-    QComboBox *combo_blStandoffCount = nullptr;
-    QSlider *s_blStandoffHeight = nullptr;
-    QLabel *m_blDriverMaskLabel = nullptr;
-    QComboBox *combo_blDriverMaskColor = nullptr;
-    QLabel *m_blLightSourceLabel = nullptr;
-    QComboBox *combo_blLightSource = nullptr;
-    QLabel *m_blSmdPkgLabel = nullptr;
-    QComboBox *combo_blSmdPackage = nullptr;
-    QWidget *m_blFilamentRow = nullptr;
-    QCheckBox *check_blFil26 = nullptr;
-    QCheckBox *check_blFil38 = nullptr;
-    QCheckBox *check_blFil53 = nullptr;
-    QLabel *m_blFixedColorLabel = nullptr;
-    QComboBox *combo_blFixedColor = nullptr;
-    QWidget *m_lightLegacyAutoRow = nullptr;
-    QLabel *m_lightManagedHintLabel = nullptr;
-    QSlider *s_blLedCount = nullptr;
-    QPushButton *m_btnBlAutoLayout = nullptr;
-    QPushButton *m_btnBlSimulate = nullptr;
-    QPointer<QDialog> m_backlightSimDialog;
-    QLabel *m_blPowerModeLabel = nullptr;
-    QComboBox *combo_blPowerMode = nullptr;
-    QWidget *m_blBatteryPanel = nullptr;
-    QLabel *m_blChargerIcLabel = nullptr;
-    QComboBox *combo_blChargerIc = nullptr;
-    QLabel *m_blBatteryConnLabel = nullptr;
-    QComboBox *combo_blBatteryConn = nullptr;
-    QCheckBox *check_blBatProt = nullptr;
-    QLabel *m_blControlModeLabel = nullptr;
-    QComboBox *combo_blControlMode = nullptr;
-    QWidget *m_blDimmerPanel = nullptr;
-    QLabel *m_blDimmerIcLabel = nullptr;
-    QComboBox *combo_blDimmerIc = nullptr;
-    QLabel *m_blPassivePkgLabel = nullptr;
-    QComboBox *combo_blPassivePkg = nullptr;
-    QLabel *m_blUsbEdgeLabel = nullptr;
-    QComboBox *combo_blUsbEdge = nullptr;
-    QSlider *s_blUsbPos = nullptr;
-    QWidget *m_blCtrlPosPanel = nullptr;
-    QLabel *m_blCtrlEdgeLabel = nullptr;
-    QComboBox *combo_blCtrlEdge = nullptr;
-    QSlider *s_blCtrlPos = nullptr;
-    QLabel *m_blPanelizeLabel = nullptr;
-    QComboBox *combo_blPanelize = nullptr;
-    QLabel *m_blSummaryLabel = nullptr;
-
-    BacklightAssemblyConfig currentBacklightAssembly() const;
-    void applyBacklightAssemblyToUI(const BacklightAssemblyConfig& cfg);
-    void updateBacklightAssemblyControlState();
-    void refreshBacklightElectricalSummary();
-    void openBacklightSimDialog();
-    QJsonObject buildBacklightAssemblyStateJson() const;
     QGroupBox *m_groupBareSubstrate = nullptr;
     QGroupBox *m_groupEdgeSmooth = nullptr;
     QGroupBox *m_groupActions = nullptr;
@@ -659,11 +583,18 @@ private:
     QMenu *m_experimentalMenu = nullptr;
     QMenu *m_perfMenu = nullptr;
     QMenu *m_backendMenu = nullptr;
+    QMenu *m_toolsMenu = nullptr;
     QAction *m_importImageAction = nullptr;
     QAction *m_editCropAction = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_importProjectAction = nullptr;
     QAction *m_paintLiveAction = nullptr;
+    QAction *m_arknightsPassAction = nullptr;
+    QPointer<ArknightsPassDialog> m_arknightsPassDialog;
+    QAction *m_aiPreprocessAction = nullptr;
+    QPointer<AiPreprocessDialog> m_aiPreprocessDialog;
+    QPointer<BoardImportDialog> m_activeBoardImportDialog;
+    int m_activeBoardImportSide = 0;
     QAction *m_strokeAdvancedAction = nullptr;
     QAction *m_filterPreprocessAction = nullptr;
     QAction *m_dpAction = nullptr;
