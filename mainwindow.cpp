@@ -4,6 +4,8 @@
 #include "tutorialguide.h"
 #include "jlcedacli.h"
 #include "boardimportdialog.h"
+#include "arknightspassdialog.h"
+#include "aipreprocessdialog.h"
 #include "regionslider.h"
 #include "progressiverenderutils.h"
 #include "speckfilter.h"
@@ -302,6 +304,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
+    if (m_arknightsPassDialog) {
+        delete m_arknightsPassDialog;
+        m_arknightsPassDialog = nullptr;
+    }
+    if (m_aiPreprocessDialog) {
+        delete m_aiPreprocessDialog;
+        m_aiPreprocessDialog = nullptr;
+    }
     // 记住预览区/参数区的分隔位置，下次启动沿用。
     if (m_mainSplitter) QSettings().setValue(QStringLiteral("ui/mainSplitter"), m_mainSplitter->saveState());
     cancelRegionGesture();
@@ -616,6 +626,7 @@ void MainWindow::setupUI() {
     combo_globalMeshShape->addItems({QStringLiteral("圆形孔洞"), QStringLiteral("方形孔洞"), QStringLiteral("不规则圆点"), QStringLiteral("不规则方块")});
     combo_globalMeshArrangement = new QComboBox;
     combo_globalMeshArrangement->addItems({QStringLiteral("自适应灰度"), QStringLiteral("网格排列"), QStringLiteral("交错排列"), QStringLiteral("散乱排列")});
+    combo_globalMeshArrangement->setCurrentIndex(1);
     combo_globalMeshPolarity = new QComboBox;
     combo_globalMeshPolarity->addItems({QStringLiteral("越亮越实心"), QStringLiteral("反转：越亮越透")});
     m_globalMeshShapeLabel = new QLabel;
@@ -1258,6 +1269,15 @@ void MainWindow::setupUI() {
     m_gpuInfoAction->setEnabled(false);
     m_threadInfoAction = m_perfMenu->addAction(QString());
     m_threadInfoAction->setEnabled(false);
+
+    // 顶部「工具」菜单：明日方舟通行证生成器 + AI 自动预处理（均可随时重复触发）
+    m_toolsMenu = menuBar()->addMenu(QStringLiteral("Tools"));
+    m_arknightsPassAction = m_toolsMenu->addAction(QString());
+    connect(m_arknightsPassAction, &QAction::triggered, this, &MainWindow::openArknightsPassGenerator);
+    m_aiPreprocessAction = m_toolsMenu->addAction(QString());
+    connect(m_aiPreprocessAction, &QAction::triggered, this, &MainWindow::openAiPreprocessDialog);
+    // 本版本暂隐藏 AI 预处理入口（保留完整实现代码，后续改为 true 即可一键恢复）
+    m_aiPreprocessAction->setVisible(false);
 
     // MCP 服务设置：端口、开关与连接状态集中在这里，状态栏不再常驻地址。
     action_mcpSettings = m_optionMenu->addAction(QString());
@@ -2570,6 +2590,11 @@ void MainWindow::retranslateUi() {
     if (m_saveProjectAction) m_saveProjectAction->setText(AppLang::tr("保存工程...", "Save Project..."));
     if (m_importProjectAction) m_importProjectAction->setText(AppLang::tr("导入工程...", "Open Project..."));
     if (m_paintLiveAction) m_paintLiveAction->setText(AppLang::tr("画图实时编辑", "Live Edit in Paint"));
+    if (m_toolsMenu) m_toolsMenu->setTitle(AppLang::tr("工具", "Tools"));
+    if (m_arknightsPassAction) m_arknightsPassAction->setText(AppLang::tr("明日方舟通行证生成器...", "Arknights Pass Generator..."));
+    if (m_aiPreprocessAction) m_aiPreprocessAction->setText(AppLang::tr("AI 自动预处理...", "AI Auto-Preprocess..."));
+    if (m_arknightsPassDialog) m_arknightsPassDialog->retranslateUi();
+    if (m_aiPreprocessDialog) m_aiPreprocessDialog->retranslateUi();
 
     if (m_optionMenu) m_optionMenu->setTitle(AppLang::tr("选项", "Option"));
     if (m_edgeMenu) m_edgeMenu->setTitle(AppLang::tr("边缘处理", "Edge Processing"));
@@ -4103,7 +4128,7 @@ Regions::Mesh MainWindow::globalMesh() const
     Regions::Mesh mesh;
     mesh.enabled = check_globalMesh && check_globalMesh->isChecked();
     mesh.shape = combo_globalMeshShape ? combo_globalMeshShape->currentIndex() : 0;
-    mesh.arrangement = combo_globalMeshArrangement ? combo_globalMeshArrangement->currentIndex() : 0;
+    mesh.arrangement = combo_globalMeshArrangement ? combo_globalMeshArrangement->currentIndex() : 1;
     mesh.pitch = s_globalMeshPitch ? s_globalMeshPitch->value() : 8;
     mesh.angle = s_globalMeshAngle ? s_globalMeshAngle->value() : 0;
     mesh.jitter = s_globalMeshJitter ? s_globalMeshJitter->value() : 0;
@@ -5294,6 +5319,9 @@ bool MainWindow::openBoardCropDialog(bool forceDoubleSided, int initialActiveSid
     }
 
     BoardImportDialog dlg(init, this);
+    connect(&dlg, &BoardImportDialog::aiPreprocessRequested, this, [this, &dlg](const QImage& curImg, int side) {
+        launchAiPreprocessWithImage(curImg, &dlg, side);
+    });
     if (!initialFrontPath.isEmpty()) {
         dlg.setFrontImagePath(initialFrontPath);
     }
@@ -5375,6 +5403,473 @@ bool MainWindow::openBoardCropDialog(bool forceDoubleSided, int initialActiveSid
     }
     QDir(cropStageDir).removeRecursively();
     return ok;
+}
+
+void MainWindow::openArknightsPassGenerator() {
+    if (!m_arknightsPassDialog) {
+        // 使用 nullptr 父窗口成为真正的独立顶层窗口：支持独立任务栏图标、自由最小化，且不会与主窗口抢占置顶层级
+        m_arknightsPassDialog = new ArknightsPassDialog(nullptr);
+        m_arknightsPassDialog->setWindowIcon(windowIcon());
+        connect(m_arknightsPassDialog, &ArknightsPassDialog::importRequested,
+                this, [this](const ArknightsPassImportPayload& payload, QString* outError) {
+            importFromArknightsPass(payload, outError);
+        });
+    }
+    m_arknightsPassDialog->retranslateUi();
+    if (m_arknightsPassDialog->isMinimized()) {
+        m_arknightsPassDialog->showNormal();
+    } else {
+        m_arknightsPassDialog->show();
+    }
+    m_arknightsPassDialog->raise();
+    m_arknightsPassDialog->activateWindow();
+}
+
+bool MainWindow::importFromArknightsPass(const ArknightsPassImportPayload& payload, QString* outError) {
+    if (payload.image.isNull()) {
+        if (outError) *outError = AppLang::tr("导入的图片为空。", "Imported image is empty.");
+        return false;
+    }
+
+    initTempWorkspace();
+    const QString stageDir = QDir(m_tempDirPath).filePath(QStringLiteral("arknights_pass"));
+    QDir().mkpath(stageDir);
+    const QString safeTitle = Eprj3Exporter::sanitizeProjectName(payload.title);
+    const QString stem = safeTitle.isEmpty() ? QStringLiteral("arknights_pass") : safeTitle;
+    const QString sideTag = (payload.targetSide == 2) ? QStringLiteral("double")
+                          : (payload.targetSide == 1 ? QStringLiteral("back") : QStringLiteral("front"));
+    const QString pngPath = QDir(stageDir).filePath(
+        QStringLiteral("%1_%2_%3.png").arg(stem, sideTag, QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
+
+    if (!payload.image.save(pngPath, "PNG")) {
+        if (outError) *outError = AppLang::tr("无法写入临时 PNG 文件。", "Failed to save temporary PNG file.");
+        return false;
+    }
+
+    auto applyBoardConfig = [&]() {
+        if (!payload.syncBoardShape) return;
+        BoardShapeConfig cfg = currentBoardShape();
+        cfg.physicalWidthMm = payload.widthMm;
+        cfg.physicalHeightMm = payload.heightMm;
+        cfg.cornerRadiusPct = payload.cornerRadiusPct;
+        cfg.customOutlineNorm = payload.customOutlineNorm;
+        cfg.holeEnabled = payload.holeEnabled;
+        cfg.holeShape = payload.holeShape;
+        cfg.holePreset = payload.holePreset;
+        cfg.holePosXPct = payload.holePosXPct;
+        cfg.holePosYPct = payload.holePosYPct;
+        cfg.holeDiameterPct = payload.holeDiameterPct;
+        cfg.holeSlotLengthPct = payload.holeSlotLengthPct;
+        cfg.holeExternalTab = false;
+        m_boardDxfPath.clear();
+        applyBoardShapeToUI(cfg);
+    };
+
+    // 将通行证/工牌文字花纹突起遮罩 + 各图层归一化多边形栅格化为互不重叠的 Regions::Region 列表
+    auto buildMappedRegions = [&](const QSize& imgSize) -> QVector<Regions::Region> {
+        QVector<Regions::Region> result;
+        if (!imgSize.isValid() || imgSize.isEmpty()) {
+            return result;
+        }
+        const int w = imgSize.width();
+        const int h = imgSize.height();
+        QImage claimed(w, h, QImage::Format_Grayscale8);
+        claimed.fill(0);
+
+        quint32 nextId = 1;
+
+        // 1. 最高优先级区域：「文字与花纹（突起）」— 强制铺铜形成 35μm 实体铜厚微起伏
+        if (payload.embossTextAndPattern && !payload.reliefMask.isNull()) {
+            QImage rMask = payload.reliefMask;
+            if (rMask.size() != imgSize) {
+                rMask = rMask.scaled(imgSize, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+            }
+            if (rMask.format() != QImage::Format_Grayscale8) {
+                rMask = rMask.convertToFormat(QImage::Format_Grayscale8);
+            }
+            QVector<Regions::Span> reliefSpans;
+            for (int y = 0; y < h; ++y) {
+                const uchar* rRow = rMask.constScanLine(y);
+                uchar* cRow = claimed.scanLine(y);
+                int x = 0;
+                while (x < w) {
+                    while (x < w && rRow[x] < 96) ++x;
+                    if (x >= w) break;
+                    const int begin = x;
+                    while (x < w && rRow[x] >= 96) {
+                        cRow[x] = 255;
+                        ++x;
+                    }
+                    reliefSpans.append(Regions::Span(y, begin, x));
+                }
+            }
+            if (!reliefSpans.isEmpty()) {
+                Regions::Region reliefReg;
+                reliefReg.id = nextId++;
+                reliefReg.name = AppLang::tr("文字与花纹（突起）", "Text & Pattern (35um Relief)");
+                reliefReg.spans = std::move(reliefSpans);
+                reliefReg.offsets[Regions::Copper] = Regions::ForceAllOffset; // 强制铺铜实现 35μm 实体突起
+                reliefReg.autoCreated = true;
+                result.append(std::move(reliefReg));
+            }
+        }
+
+        if (!payload.syncBoardShape || payload.regions.isEmpty()) {
+            return result;
+        }
+
+        for (const ArknightsPassRegionSpec& spec : payload.regions) {
+            QImage mask(w, h, QImage::Format_Grayscale8);
+            mask.fill(0);
+            {
+                QPainter p(&mask);
+                p.setRenderHint(QPainter::Antialiasing, false);
+                p.setPen(Qt::NoPen);
+                p.setBrush(Qt::white);
+                for (const QVector<QPointF>& polyNorm : spec.polygonsNorm) {
+                    QPolygonF poly;
+                    poly.reserve(polyNorm.size());
+                    for (const QPointF& pt : polyNorm) {
+                        poly.append(QPointF(qBound(0.0, pt.x(), 1.0) * w, qBound(0.0, pt.y(), 1.0) * h));
+                    }
+                    p.drawPolygon(poly);
+                }
+            }
+
+            QVector<Regions::Span> spans;
+            for (int y = 0; y < h; ++y) {
+                const uchar* mRow = mask.constScanLine(y);
+                uchar* cRow = claimed.scanLine(y);
+                int x = 0;
+                while (x < w) {
+                    while (x < w && (mRow[x] == 0 || cRow[x] != 0)) ++x;
+                    if (x >= w) break;
+                    const int begin = x;
+                    while (x < w && mRow[x] != 0 && cRow[x] == 0) {
+                        cRow[x] = 255;
+                        ++x;
+                    }
+                    spans.append(Regions::Span(y, begin, x));
+                }
+            }
+            if (spans.isEmpty()) continue;
+
+            Regions::Region reg;
+            reg.id = nextId++;
+            reg.name = spec.name;
+            reg.spans = std::move(spans);
+            reg.autoCreated = true;
+            result.append(std::move(reg));
+        }
+        return result;
+    };
+
+    // 应用丝印工艺模式（普通丝印 / 彩色丝印彩印）
+    const SilkMode chosenSilk = payload.isColorSilk ? SilkMode::Color : SilkMode::Normal;
+    m_isApplyingArgs = true;
+    if (chosenSilk == SilkMode::Color && m_silkMode != SilkMode::Color && combo_surfaceFinish) {
+        m_savedNormalFinishIndex = combo_surfaceFinish->currentIndex();
+    }
+    m_silkMode = chosenSilk;
+    if (m_silkMode == SilkMode::Normal && combo_surfaceFinish
+        && m_savedNormalFinishIndex >= 0 && m_savedNormalFinishIndex < combo_surfaceFinish->count()) {
+        QSignalBlocker b(combo_surfaceFinish);
+        combo_surfaceFinish->setCurrentIndex(m_savedNormalFinishIndex);
+    }
+    m_isApplyingArgs = false;
+    updateModeUIState();
+
+    applyBoardConfig();
+
+    bool ok = false;
+    if (payload.targetSide == 2) {
+        // 默认双面导入：同时加载为双面 PCB 正面与背面，严格保持物理尺寸与异形板框
+        m_sides[0].originalSourcePath = pngPath;
+        m_sides[0].cropZoom = 1.0;
+        m_sides[0].cropPanNorm = QPointF(0.0, 0.0);
+        m_sides[1].originalSourcePath = pngPath;
+        m_sides[1].cropZoom = 1.0;
+        m_sides[1].cropPanNorm = QPointF(0.0, 0.0);
+        ok = loadDoubleSidedImages(pngPath, pngPath, false);
+    } else if (payload.targetSide == 1) {
+        // 仅导入背面：若正面尚无图片则先落到正面，否则自动切换为双面模式并加载到背面
+        if (m_sides[0].origin.isNull()) {
+            m_sides[0].originalSourcePath = pngPath;
+            m_sides[0].cropZoom = 1.0;
+            m_sides[0].cropPanNorm = QPointF(0.0, 0.0);
+            ok = loadImageFromPath(pngPath, false);
+        } else {
+            saveActiveSideFromUI();
+            if (m_artMode != ArtMode::DoubleSided) {
+                m_artMode = ArtMode::DoubleSided;
+                updateModeUIState();
+            }
+            m_sides[1].originalSourcePath = pngPath;
+            m_sides[1].cropZoom = 1.0;
+            m_sides[1].cropPanNorm = QPointF(0.0, 0.0);
+            ok = loadBackImageFromPath(pngPath, false, true);
+            if (ok) {
+                setPreviewSide(BoardSide::Back);
+            }
+        }
+    } else {
+        // 仅导入正面（若当前已在双面模式且已有背面图，保留背面并刷新两面共享板框）
+        const bool hadBack = (m_artMode == ArtMode::DoubleSided) && !m_sides[1].origin.isNull();
+        if (!m_sides[0].origin.isNull()) {
+            saveActiveSideFromUI();
+        }
+        m_previewSide = BoardSide::Front;
+        updateModeUIState();
+        m_sides[0].originalSourcePath = pngPath;
+        m_sides[0].cropZoom = 1.0;
+        m_sides[0].cropPanNorm = QPointF(0.0, 0.0);
+        ok = loadImageFromPath(pngPath, false);
+        if (ok && hadBack) {
+            renderBothSidesIfSharedChanged();
+        }
+    }
+
+    if (!ok) {
+        if (outError) *outError = AppLang::tr("主程序加载图片失败。", "MainWindow failed to load image.");
+        return false;
+    }
+
+    // 图像加载后再兜底同步一次物理板框尺寸，确保不会被加载过程重置
+    applyBoardConfig();
+
+    // 自动映射文字花纹突起区域 + 通行证/工牌各独立图层到「区域选择/编辑」列表
+    const bool hasRelief = payload.embossTextAndPattern && !payload.reliefMask.isNull();
+    if (hasRelief || (payload.syncBoardShape && !payload.regions.isEmpty())) {
+        // 启用文字与花纹突起时，将全局敷铜阈值设为「全部不触发（256）」，让底板保持平整、仅文字与花纹区域以 35μm 铜厚立体突起
+        if (hasRelief && s_copperDepth) {
+            QSignalBlocker b(s_copperDepth);
+            s_copperDepth->setValue(Regions::CopperDisableThreshold);
+            updateSliderLabelText(s_copperDepth);
+            if (payload.targetSide == 2) {
+                m_sides[0].controls.copperDepth = Regions::CopperDisableThreshold;
+                m_sides[1].controls.copperDepth = Regions::CopperDisableThreshold;
+            } else if (payload.targetSide == 1 && !m_sides[1].origin.isNull()) {
+                m_sides[1].controls.copperDepth = Regions::CopperDisableThreshold;
+            } else {
+                m_sides[0].controls.copperDepth = Regions::CopperDisableThreshold;
+            }
+        }
+
+        auto assignRegionsToSide = [&](int sideIdx) {
+            const QSize sz = m_sides[sideIdx].origin.size();
+            if (!sz.isValid() || sz.isEmpty()) return;
+            QVector<Regions::Region> mapped = buildMappedRegions(sz);
+            if (mapped.isEmpty()) return;
+            m_sides[sideIdx].regions.clear(sz);
+            m_sides[sideIdx].regions.items = std::move(mapped);
+            m_sides[sideIdx].regions.selected = 0;
+            m_sides[sideIdx].regions.invalidateMasks();
+            ++m_sides[sideIdx].regions.revision;
+        };
+
+        if (payload.targetSide == 2) {
+            assignRegionsToSide(0);
+            assignRegionsToSide(1);
+        } else if (payload.targetSide == 1 && !m_sides[1].origin.isNull()) {
+            assignRegionsToSide(1);
+        } else {
+            assignRegionsToSide(0);
+        }
+
+        m_regions = m_sides[activeSideIndex()].regions;
+        m_regions.invalidateMasks();
+        refreshRegionUI();
+    }
+
+    if (payload.syncBoardShape || hasRelief) {
+        renderBothSidesIfSharedChanged();
+    }
+    m_3dDirty = true;
+    if (m_previewMode == PreviewMode::Mode3D) sync3DPreview(true);
+    syncArgsToJson();
+
+    raise();
+    activateWindow();
+
+    // 首次从明日方舟通行证生成器导入时展示新手指引（仅首次自动弹出）
+    QSettings settings(QStringLiteral("PCB_lightgraph"), QStringLiteral("PCB_lightgraph"));
+    if (!settings.value(QStringLiteral("arknightsPass/firstImportGuideShown"), false).toBool()) {
+        settings.setValue(QStringLiteral("arknightsPass/firstImportGuideShown"), true);
+        QTimer::singleShot(150, this, [this, payload]() {
+            QMessageBox::information(
+                this,
+                AppLang::tr("明日方舟通行证导入 — 新手指引", "Arknights Pass Import — Quick Guide"),
+                AppLang::tr(
+                    "已成功将作品导入 PCB_lightgraph！以下是快速上手要点：\n\n"
+                    "1. 默认双面彩印 + 真实物理尺寸：\n"
+                    "   已按 %1 × %2 mm 真实尺寸、异形板框与顶部挂绳槽导入（默认双面彩色丝印，可在生成器底部切换普通丝印/单面）。\n\n"
+                    "2. 图层已自动映射到右侧「区域选择/编辑」：\n"
+                    "   立绘主图、侧轨、文字编号、条形码、二维码等已拆分为独立区域，可分别点选调参（例如仅给立绘开网点，保持文字/条码清晰）。\n\n"
+                    "3. 3D 预览与一键导出：\n"
+                    "   点击顶部「3D 预览」可旋转检查正反面实体效果，满意后从「文件 -> 导出嘉立创EDA工程 (.eprj3)」或「导出图纸」即可打板。\n\n"
+                    "致谢：本生成器集成自独立开源项目 C1ement314/arknights-pass-generator（MIT 协议）。\n"
+                    "免责声明：页面内提及的 HKR_Studio 由原开源项目作者独立经营，PCB_lightgraph 不承担任何责任。",
+                    "Successfully imported into PCB_lightgraph! Quick start tips:\n\n"
+                    "1. Double-Sided Color Silkscreen + True Physical Size:\n"
+                    "   Imported at %1 × %2 mm with die-cut outline and top lanyard slot.\n\n"
+                    "2. Auto-Mapped Layer Regions:\n"
+                    "   Portrait, side rail, text, barcode, and QR layers are automatically mapped into 'Region Selection/Editing' on the right for per-layer tuning.\n\n"
+                    "3. 3D Preview & Export:\n"
+                    "   Check '3D Preview' to inspect both sides, then export via File -> Export JLCEDA Project (.eprj3) or Export Layers.\n\n"
+                    "Credit: Integrated from open-source project C1ement314/arknights-pass-generator (MIT). HKR_Studio is operated independently by its original author; PCB_lightgraph assumes no liability.")
+                    .arg(payload.widthMm, 0, 'f', 1)
+                    .arg(payload.heightMm, 0, 'f', 1));
+        });
+    }
+    return true;
+}
+
+void MainWindow::openAiPreprocessDialog() {
+    // 从顶部菜单重新触发 AI 预处理：先走导入图纸流程（用户可在导入弹窗内直接点 AI 预处理，或在确认导入后自动进入 AI 预处理）
+    bool launchedInsideImport = false;
+    BoardImportDialog::InitialState init;
+    init.isDoubleSided = (m_artMode == ArtMode::DoubleSided);
+    init.isColorSilk = (m_silkMode == SilkMode::Color);
+    init.starterLocked = isTutorialBasicModeLocked();
+    init.maxImportPixels = getMaxImportPixels();
+    init.initialActiveSide = activeSideIndex();
+
+    if (!m_sides[0].origin.isNull()) {
+        const QSize frontSz = m_sides[0].origin.size();
+        const double aspect = (frontSz.height() > 0) ? (double(frontSz.width()) / double(frontSz.height())) : 1.0;
+        double wMm = m_boardPhysicalWidthMm;
+        double hMm = m_boardPhysicalHeightMm;
+        if (wMm <= 0.1 || hMm <= 0.1) {
+            if (aspect >= 1.0) { wMm = 100.0; hMm = 100.0 / qMax(0.1, aspect); }
+            else               { hMm = 100.0; wMm = 100.0 * qMax(0.1, aspect); }
+        }
+        init.hasInitialBoardState = true;
+        init.initialFrontPath = m_sides[0].originalSourcePath;
+        init.fallbackFrontImage = m_sides[0].origin;
+        init.initialFrontZoom = m_sides[0].cropZoom;
+        init.initialFrontPanNorm = m_sides[0].cropPanNorm;
+        if (!m_sides[1].origin.isNull()) {
+            init.initialBackPath = m_sides[1].originalSourcePath;
+            init.fallbackBackImage = m_sides[1].origin;
+            init.initialBackZoom = m_sides[1].cropZoom;
+            init.initialBackPanNorm = m_sides[1].cropPanNorm;
+        }
+        init.initialWidthMm = wMm;
+        init.initialHeightMm = hMm;
+        init.initialCornerRadiusPct = s_cornerRadius ? s_cornerRadius->value() : 0;
+        init.initialCustomOutlineNorm = m_boardCustomOutlineNorm;
+        init.initialDxfPath = m_boardDxfPath;
+    }
+
+    BoardImportDialog dlg(init, this);
+    connect(&dlg, &BoardImportDialog::aiPreprocessRequested, this, [this, &dlg, &launchedInsideImport](const QImage& curImg, int side) {
+        launchedInsideImport = true;
+        launchAiPreprocessWithImage(curImg, &dlg, side);
+    });
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const BoardImportDialog::Result res = dlg.resultData();
+    if (!res.accepted || res.croppedFront.isNull()) return;
+
+    // 应用裁剪与导入结果（与 openBoardCropDialog 一致）
+    initTempWorkspace();
+    const QString cropStageDir = QDir(m_tempDirPath).filePath(QStringLiteral("import_crop_ai"));
+    QDir().mkpath(cropStageDir);
+    const QString frontFile = QDir(cropStageDir).filePath(
+        QStringLiteral("ai_front_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
+    if (res.croppedFront.save(frontFile, "PNG")) {
+        m_artMode = res.isDoubleSided ? ArtMode::DoubleSided : ArtMode::Backlit;
+        m_silkMode = res.isColorSilk ? SilkMode::Color : SilkMode::Normal;
+        m_boardPhysicalWidthMm = res.widthMm;
+        m_boardPhysicalHeightMm = res.heightMm;
+        m_boardCustomOutlineNorm = res.customOutlineNorm;
+        m_boardDxfPath = res.dxfPath;
+        updateModeUIState();
+        if (res.isDoubleSided && !res.croppedBack.isNull()) {
+            const QString backFile = QDir(cropStageDir).filePath(
+                QStringLiteral("ai_back_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
+            if (res.croppedBack.save(backFile, "PNG")) {
+                loadDoubleSidedImages(frontFile, backFile, true);
+            }
+        } else {
+            loadImageFromPath(frontFile, false);
+        }
+    }
+    QDir(cropStageDir).removeRecursively();
+
+    if (!launchedInsideImport) {
+        const int sideIdx = activeSideIndex();
+        const QImage activeSrc = !m_sides[sideIdx].origin.isNull() ? m_sides[sideIdx].origin : m_origin;
+        launchAiPreprocessWithImage(activeSrc, nullptr, sideIdx);
+    }
+}
+
+void MainWindow::launchAiPreprocessWithImage(const QImage& sourceImage, BoardImportDialog* activeImportDlg, int importSide) {
+    m_activeBoardImportDialog = activeImportDlg;
+    m_activeBoardImportSide = (importSide == 1) ? 1 : 0;
+
+    const QString maskName = currentMaskColorKey();
+    const QString finishName = currentSurfaceFinishKey();
+    const bool isWhiteMask = (maskName == QStringLiteral("白色"));
+
+    QRgb lut[32] = {};
+    ImageProcessor::buildCompositeLut(lut, maskName, finishName, isWhiteMask);
+
+    AiPreprocessBoardPalette pal;
+    pal.maskColorName = maskName;
+    pal.finishTypeName = finishName;
+    pal.isWhiteMask = isWhiteMask;
+    pal.darkMask = QColor::fromRgb(lut[0]);
+    pal.lightMask = QColor::fromRgb(lut[2]);
+    pal.metalColor = QColor::fromRgb(lut[16]);
+    pal.silkColor = QColor::fromRgb(lut[1]);
+
+    if (!m_aiPreprocessDialog) {
+        // 使用 nullptr 父窗口成为独立顶层窗口：非模态时支持自由最小化与切换层级；从导入弹窗内触发时自动以模态层级置顶
+        m_aiPreprocessDialog = new AiPreprocessDialog(nullptr);
+        m_aiPreprocessDialog->setWindowIcon(windowIcon());
+        connect(m_aiPreprocessDialog, &AiPreprocessDialog::paletteConfirmed,
+                this, [this](const QString& maskName, const QString& finishName) {
+            applyWorkbenchPaletteKeys(maskName, finishName);
+            if (!m_origin.isNull()) {
+                renderBothSidesIfSharedChanged();
+            }
+        });
+        connect(m_aiPreprocessDialog, &AiPreprocessDialog::importDownloadedImageRequested,
+                this, [this](const QString& filePath) {
+            if (m_activeBoardImportDialog) {
+                if (m_activeBoardImportSide == 1) m_activeBoardImportDialog->setBackImagePath(filePath);
+                else m_activeBoardImportDialog->setFrontImagePath(filePath);
+                m_activeBoardImportDialog->raise();
+                m_activeBoardImportDialog->activateWindow();
+            } else if (loadImageFromPath(filePath, false)) {
+                raise();
+                activateWindow();
+            }
+        });
+    }
+    m_aiPreprocessDialog->retranslateUi();
+    m_aiPreprocessDialog->openWithBoardPalette(pal, sourceImage, activeImportDlg);
+}
+
+void MainWindow::applyWorkbenchPaletteKeys(const QString& maskColorName, const QString& finishTypeName) {
+    if (combo_maskColor && !maskColorName.isEmpty()) {
+        const int maskIdx = combo_maskColor->findData(maskColorName);
+        if (maskIdx >= 0 && combo_maskColor->currentIndex() != maskIdx) {
+            QSignalBlocker b(combo_maskColor);
+            combo_maskColor->setCurrentIndex(maskIdx);
+        }
+    }
+    if (combo_surfaceFinish && !finishTypeName.isEmpty()) {
+        const int finishIdx = combo_surfaceFinish->findData(finishTypeName);
+        if (finishIdx >= 0) {
+            m_savedNormalFinishIndex = finishIdx;
+            if (!isColorSilkMode() && combo_surfaceFinish->currentIndex() != finishIdx) {
+                QSignalBlocker b(combo_surfaceFinish);
+                combo_surfaceFinish->setCurrentIndex(finishIdx);
+            }
+        }
+    }
 }
 
 void MainWindow::saveProject() {
@@ -5538,6 +6033,13 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     m_sides[idx].regions = m_regions;
     m_sides[idx].previewZoom = 1.0;
     m_sides[idx].previewPan = QPointF(0, 0);
+
+    // 首次/新图导入时自动识别原图主题色，并立即作用到工作台全局阻焊色与表面工艺（不干扰画图重载或 .pcblg 工程还原）
+    if (!alreadyInTemp && !m_isApplyingArgs) {
+        const AiPreprocessBoardPalette fallback = AiPreprocessDialog::paletteFromKeys(currentMaskColorKey(), currentSurfaceFinishKey());
+        const AiPreprocessBoardPalette detected = AiPreprocessDialog::detectPaletteFromImage(m_origin, fallback);
+        applyWorkbenchPaletteKeys(detected.maskColorName, detected.finishTypeName);
+    }
 
     updateModeUIState();
     updateSlotLengthRange();

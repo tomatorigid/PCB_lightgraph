@@ -833,6 +833,26 @@ BoardImportDialog::BoardImportDialog(const InitialState& init, QWidget* parent)
     m_backInfo->setStyleSheet(QStringLiteral("QLabel { color: #a0a0a0; font-size: 11px; }"));
     backCol->addWidget(m_backInfo);
     fileLay->addWidget(m_backRowWidget);
+
+    // 可选 AI 预处理引导入口（在导入图片环节引导用户选择是否使用 AI 预处理）
+    auto* aiRow = new QHBoxLayout;
+    aiRow->setContentsMargins(0, 4, 0, 0);
+    aiRow->setSpacing(6);
+    m_btnAiPreprocess = new QPushButton(AppLang::tr("AI 自动预处理（可选：4色海报 / 网点渐变）...",
+                                                    "AI Auto-Preprocess (Optional: 4-Color / Halftone)..."), fileGroup);
+    m_btnAiPreprocess->setObjectName(QStringLiteral("btnAiPreprocess"));
+    m_btnAiPreprocess->setCursor(Qt::PointingHandCursor);
+    m_btnAiPreprocess->setToolTip(AppLang::tr(
+        "打开豆包 / Gemini / GPT 预处理助手，按当前板子配色生成提示词，处理完成后可直接导回此处",
+        "Open AI Preprocess Assistant (Doubao / Gemini / GPT) with prompts tailored to your current PCB palette"));
+    connect(m_btnAiPreprocess, &QPushButton::clicked, this, [this]() {
+        const QImage& curImg = m_sides[m_activeSide].rawImage;
+        emit aiPreprocessRequested(curImg, m_activeSide);
+    });
+    // 本版本暂隐藏 AI 预处理按钮入口（保留完整实现代码，后续改为 true 即可一键恢复）
+    m_btnAiPreprocess->setVisible(false);
+    aiRow->addWidget(m_btnAiPreprocess, 1);
+    fileLay->addLayout(aiRow);
     rightLay->addWidget(fileGroup);
 
     // 3. 板框外形（矩形/圆形/透明PNG抠边/DXF·SVG矢量板框）与预设尺寸

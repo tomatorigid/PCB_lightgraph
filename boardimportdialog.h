@@ -74,11 +74,15 @@ public:
     // 便于自动化测试或快捷初始化时直接注入路径
     void setFrontImagePath(const QString& path);
     void setBackImagePath(const QString& path);
+    int activeSideIndex() const { return m_activeSide; }
     bool loadDxfOutlinePath(const QString& dxfPath, QString* outError = nullptr);
     bool loadAlphaMaskImagePath(const QString& pngPath, QString* outError = nullptr);
     void selectAlphaIsland(int index);
     int alphaIslandCount() const { return m_alphaResult.islands.size(); }
     int selectedAlphaIsland() const { return m_selectedIslandIndex; }
+
+signals:
+    void aiPreprocessRequested(const QImage& currentImage, int activeSide);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -173,6 +177,7 @@ private:
     QLineEdit* m_backEdit = nullptr;
     QPushButton* m_btnBackBrowse = nullptr;
     QLabel* m_backInfo = nullptr;
+    QPushButton* m_btnAiPreprocess = nullptr;
 
     QRadioButton* m_radioShapeRect = nullptr;
     QRadioButton* m_radioShapeCircle = nullptr;

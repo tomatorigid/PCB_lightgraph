@@ -454,7 +454,7 @@ QJsonObject MainWindow::automationCall(const QString& name, const QJsonObject& a
             {"globalMesh", QJsonObject{{"enabled", check_globalMesh && check_globalMesh->isChecked()},
                 {"pitch", s_globalMeshPitch ? s_globalMeshPitch->value() : 8},
                 {"shape", combo_globalMeshShape ? combo_globalMeshShape->currentIndex() : 0},
-                {"arrangement", combo_globalMeshArrangement ? combo_globalMeshArrangement->currentIndex() : 0},
+                {"arrangement", combo_globalMeshArrangement ? combo_globalMeshArrangement->currentIndex() : 1},
                 {"grayMin", s_globalMeshGrayMin ? s_globalMeshGrayMin->value() : 0},
                 {"grayMax", s_globalMeshGrayMax ? s_globalMeshGrayMax->value() : 100},
                 {"jitter", s_globalMeshJitter ? s_globalMeshJitter->value() : 0},

@@ -1,0 +1,26 @@
+<RCC>
+    <qresource prefix="/arknights-pass-generator">
+        <file alias="index.html">third_party/arknights-pass-generator/index.html</file>
+        <file alias="LICENSE">third_party/arknights-pass-generator/LICENSE</file>
+        <file alias="css/style.css">third_party/arknights-pass-generator/css/style.css</file>
+        <file alias="js/app.js">third_party/arknights-pass-generator/js/app.js</file>
+        <file alias="js/codes.js">third_party/arknights-pass-generator/js/codes.js</file>
+        <file alias="js/presets.js">third_party/arknights-pass-generator/js/presets.js</file>
+        <file alias="js/renderer.js">third_party/arknights-pass-generator/js/renderer.js</file>
+        <file alias="assets/characters/zhuang_fangyi.png">third_party/arknights-pass-generator/assets/characters/zhuang_fangyi.png</file>
+        <file alias="assets/professions/class_caster.png">third_party/arknights-pass-generator/assets/professions/class_caster.png</file>
+        <file alias="assets/professions/class_defender.png">third_party/arknights-pass-generator/assets/professions/class_defender.png</file>
+        <file alias="assets/professions/class_guard.png">third_party/arknights-pass-generator/assets/professions/class_guard.png</file>
+        <file alias="assets/professions/class_medic.png">third_party/arknights-pass-generator/assets/professions/class_medic.png</file>
+        <file alias="assets/professions/class_sniper.png">third_party/arknights-pass-generator/assets/professions/class_sniper.png</file>
+        <file alias="assets/professions/class_specialist.png">third_party/arknights-pass-generator/assets/professions/class_specialist.png</file>
+        <file alias="assets/professions/class_supporter.png">third_party/arknights-pass-generator/assets/professions/class_supporter.png</file>
+        <file alias="assets/professions/class_vanguard.png">third_party/arknights-pass-generator/assets/professions/class_vanguard.png</file>
+        <file alias="assets/professions/endfield_caster.png">third_party/arknights-pass-generator/assets/professions/endfield_caster.png</file>
+        <file alias="assets/professions/endfield_defender.png">third_party/arknights-pass-generator/assets/professions/endfield_defender.png</file>
+        <file alias="assets/professions/endfield_guard.png">third_party/arknights-pass-generator/assets/professions/endfield_guard.png</file>
+        <file alias="assets/professions/endfield_striker.png">third_party/arknights-pass-generator/assets/professions/endfield_striker.png</file>
+        <file alias="assets/professions/endfield_supporter.png">third_party/arknights-pass-generator/assets/professions/endfield_supporter.png</file>
+        <file alias="assets/professions/endfield_vanguard.png">third_party/arknights-pass-generator/assets/professions/endfield_vanguard.png</file>
+    </qresource>
+</RCC>

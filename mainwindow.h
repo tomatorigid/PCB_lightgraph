@@ -47,6 +47,10 @@ class AutomationUi;
 class QVariantAnimation;
 class QShowEvent;
 class TutorialGuideController;
+class ArknightsPassDialog;
+struct ArknightsPassImportPayload;
+class AiPreprocessDialog;
+class BoardImportDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -79,7 +83,7 @@ private:
         int edgeSmoothRadius = 8;
         bool globalMeshEnable = false;
         int globalMeshShape = 0;
-        int globalMeshArrangement = 0;
+        int globalMeshArrangement = 1;
         int globalMeshPitch = 8;
         int globalMeshAngle = 0;
         int globalMeshJitter = 0;
@@ -279,6 +283,11 @@ private:
     bool openBoardCropDialog(bool forceDoubleSided, int initialActiveSide, bool preserveBackControls,
                              const QString& initialFrontPath = QString());
     bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath, bool preserveBackControls = false);
+    void openArknightsPassGenerator();
+    bool importFromArknightsPass(const ArknightsPassImportPayload& payload, QString* outError = nullptr);
+    void openAiPreprocessDialog();
+    void launchAiPreprocessWithImage(const QImage& sourceImage, BoardImportDialog* activeImportDlg = nullptr, int importSide = 0);
+    void applyWorkbenchPaletteKeys(const QString& maskColorName, const QString& finishTypeName);
     bool exportAllLayersToDirectory(const QString& directory);
     Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
     void showEprj3ExportResultDialog(const Eprj3ExportResult& res,
@@ -575,11 +584,18 @@ private:
     QMenu *m_experimentalMenu = nullptr;
     QMenu *m_perfMenu = nullptr;
     QMenu *m_backendMenu = nullptr;
+    QMenu *m_toolsMenu = nullptr;
     QAction *m_importImageAction = nullptr;
     QAction *m_editCropAction = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_importProjectAction = nullptr;
     QAction *m_paintLiveAction = nullptr;
+    QAction *m_arknightsPassAction = nullptr;
+    QPointer<ArknightsPassDialog> m_arknightsPassDialog;
+    QAction *m_aiPreprocessAction = nullptr;
+    QPointer<AiPreprocessDialog> m_aiPreprocessDialog;
+    QPointer<BoardImportDialog> m_activeBoardImportDialog;
+    int m_activeBoardImportSide = 0;
     QAction *m_strokeAdvancedAction = nullptr;
     QAction *m_filterPreprocessAction = nullptr;
     QAction *m_dpAction = nullptr;
