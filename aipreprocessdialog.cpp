@@ -714,7 +714,7 @@ private:
 // 3. AiPreprocessDialog：精简剪贴板/导回助手小窗（配合系统默认浏览器使用）
 // ============================================================================
 AiPreprocessDialog::AiPreprocessDialog(QWidget* parent)
-    : QDialog(parent, Qt::Window | Qt::WindowCloseButtonHint) {
+    : QDialog(parent, Qt::Window | Qt::WindowMinimizeButtonHint | Qt::WindowCloseButtonHint) {
     resize(660, 420);
     setMinimumSize(540, 340);
 
@@ -802,9 +802,16 @@ bool AiPreprocessDialog::openWithBoardPalette(const AiPreprocessBoardPalette& pa
 
     // 直接使用系统默认浏览器打开，同时复制提示词并展示精简助手小窗
     openCurrentPlatformInSystemBrowser();
-    show();
-    raise();
-    activateWindow();
+    if (modalParent) {
+        // 当从模态窗口（如「导入图纸与板框尺寸裁剪」）内触发时，以模态层级置顶运行，避免被导入窗口遮挡或拦截点击
+        setWindowModality(Qt::ApplicationModal);
+        exec();
+    } else {
+        setWindowModality(Qt::NonModal);
+        show();
+        raise();
+        activateWindow();
+    }
     return true;
 }
 
@@ -856,8 +863,8 @@ void AiPreprocessDialog::pickAndImportDownloadedImage() {
         dlDir,
         QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*.*)"));
     if (path.isEmpty()) return;
-    hide();
     emit importDownloadedImageRequested(path);
+    accept();
 }
 
 void AiPreprocessDialog::retranslateUi() {
@@ -880,6 +887,11 @@ void AiPreprocessDialog::retranslateUi() {
 }
 
 void AiPreprocessDialog::closeEvent(QCloseEvent* event) {
+    if (windowModality() != Qt::NonModal) {
+        reject();
+        event->accept();
+        return;
+    }
     hide();
     event->ignore();
 }

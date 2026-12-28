@@ -308,6 +308,10 @@ MainWindow::~MainWindow() {
         delete m_arknightsPassDialog;
         m_arknightsPassDialog = nullptr;
     }
+    if (m_aiPreprocessDialog) {
+        delete m_aiPreprocessDialog;
+        m_aiPreprocessDialog = nullptr;
+    }
     // 记住预览区/参数区的分隔位置，下次启动沿用。
     if (m_mainSplitter) QSettings().setValue(QStringLiteral("ui/mainSplitter"), m_mainSplitter->saveState());
     cancelRegionGesture();
@@ -5819,7 +5823,9 @@ void MainWindow::launchAiPreprocessWithImage(const QImage& sourceImage, BoardImp
     pal.silkColor = QColor::fromRgb(lut[1]);
 
     if (!m_aiPreprocessDialog) {
-        m_aiPreprocessDialog = new AiPreprocessDialog(this);
+        // 使用 nullptr 父窗口成为独立顶层窗口：非模态时支持自由最小化与切换层级；从导入弹窗内触发时自动以模态层级置顶
+        m_aiPreprocessDialog = new AiPreprocessDialog(nullptr);
+        m_aiPreprocessDialog->setWindowIcon(windowIcon());
         connect(m_aiPreprocessDialog, &AiPreprocessDialog::importDownloadedImageRequested,
                 this, [this](const QString& filePath) {
             if (m_activeBoardImportDialog) {
