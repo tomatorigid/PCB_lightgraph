@@ -5,7 +5,6 @@
 #include "jlcedacli.h"
 #include "boardimportdialog.h"
 #include "arknightspassdialog.h"
-#include "aipreprocessdialog.h"
 #include "regionslider.h"
 #include "progressiverenderutils.h"
 #include "speckfilter.h"
@@ -307,10 +306,6 @@ MainWindow::~MainWindow() {
     if (m_arknightsPassDialog) {
         delete m_arknightsPassDialog;
         m_arknightsPassDialog = nullptr;
-    }
-    if (m_aiPreprocessDialog) {
-        delete m_aiPreprocessDialog;
-        m_aiPreprocessDialog = nullptr;
     }
     // 记住预览区/参数区的分隔位置，下次启动沿用。
     if (m_mainSplitter) QSettings().setValue(QStringLiteral("ui/mainSplitter"), m_mainSplitter->saveState());
@@ -1270,12 +1265,10 @@ void MainWindow::setupUI() {
     m_threadInfoAction = m_perfMenu->addAction(QString());
     m_threadInfoAction->setEnabled(false);
 
-    // 顶部「工具」菜单：明日方舟通行证生成器 + AI 自动预处理（均可随时重复触发）
+    // 顶部「工具」菜单：明日方舟通行证生成器（可随时重复触发）
     m_toolsMenu = menuBar()->addMenu(QStringLiteral("Tools"));
     m_arknightsPassAction = m_toolsMenu->addAction(QString());
     connect(m_arknightsPassAction, &QAction::triggered, this, &MainWindow::openArknightsPassGenerator);
-    m_aiPreprocessAction = m_toolsMenu->addAction(QString());
-    connect(m_aiPreprocessAction, &QAction::triggered, this, &MainWindow::openAiPreprocessDialog);
 
     // MCP 服务设置：端口、开关与连接状态集中在这里，状态栏不再常驻地址。
     action_mcpSettings = m_optionMenu->addAction(QString());
@@ -2590,9 +2583,7 @@ void MainWindow::retranslateUi() {
     if (m_paintLiveAction) m_paintLiveAction->setText(AppLang::tr("画图实时编辑", "Live Edit in Paint"));
     if (m_toolsMenu) m_toolsMenu->setTitle(AppLang::tr("工具", "Tools"));
     if (m_arknightsPassAction) m_arknightsPassAction->setText(AppLang::tr("明日方舟通行证生成器...", "Arknights Pass Generator..."));
-    if (m_aiPreprocessAction) m_aiPreprocessAction->setText(AppLang::tr("AI 自动预处理...", "AI Auto-Preprocess..."));
     if (m_arknightsPassDialog) m_arknightsPassDialog->retranslateUi();
-    if (m_aiPreprocessDialog) m_aiPreprocessDialog->retranslateUi();
 
     if (m_optionMenu) m_optionMenu->setTitle(AppLang::tr("选项", "Option"));
     if (m_edgeMenu) m_edgeMenu->setTitle(AppLang::tr("边缘处理", "Edge Processing"));
@@ -5317,9 +5308,6 @@ bool MainWindow::openBoardCropDialog(bool forceDoubleSided, int initialActiveSid
     }
 
     BoardImportDialog dlg(init, this);
-    connect(&dlg, &BoardImportDialog::aiPreprocessRequested, this, [this, &dlg](const QImage& curImg, int side) {
-        launchAiPreprocessWithImage(curImg, &dlg, side);
-    });
     if (!initialFrontPath.isEmpty()) {
         dlg.setFrontImagePath(initialFrontPath);
     }
@@ -5722,133 +5710,90 @@ bool MainWindow::importFromArknightsPass(const ArknightsPassImportPayload& paylo
     return true;
 }
 
-void MainWindow::openAiPreprocessDialog() {
-    // 从顶部菜单重新触发 AI 预处理：先走导入图纸流程（用户可在导入弹窗内直接点 AI 预处理，或在确认导入后自动进入 AI 预处理）
-    bool launchedInsideImport = false;
-    BoardImportDialog::InitialState init;
-    init.isDoubleSided = (m_artMode == ArtMode::DoubleSided);
-    init.isColorSilk = (m_silkMode == SilkMode::Color);
-    init.starterLocked = isTutorialBasicModeLocked();
-    init.maxImportPixels = getMaxImportPixels();
-    init.initialActiveSide = activeSideIndex();
+namespace {
+void detectBoardThemeFromImage(const QImage& image,
+                               const QString& fallbackMask,
+                               QString& outMask,
+                               QString& outFinish) {
+    outMask = fallbackMask.isEmpty() ? QStringLiteral("蓝色") : fallbackMask;
+    outFinish = QStringLiteral("沉金 (金黄色)");
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0) return;
 
-    if (!m_sides[0].origin.isNull()) {
-        const QSize frontSz = m_sides[0].origin.size();
-        const double aspect = (frontSz.height() > 0) ? (double(frontSz.width()) / double(frontSz.height())) : 1.0;
-        double wMm = m_boardPhysicalWidthMm;
-        double hMm = m_boardPhysicalHeightMm;
-        if (wMm <= 0.1 || hMm <= 0.1) {
-            if (aspect >= 1.0) { wMm = 100.0; hMm = 100.0 / qMax(0.1, aspect); }
-            else               { hMm = 100.0; wMm = 100.0 * qMax(0.1, aspect); }
-        }
-        init.hasInitialBoardState = true;
-        init.initialFrontPath = m_sides[0].originalSourcePath;
-        init.fallbackFrontImage = m_sides[0].origin;
-        init.initialFrontZoom = m_sides[0].cropZoom;
-        init.initialFrontPanNorm = m_sides[0].cropPanNorm;
-        if (!m_sides[1].origin.isNull()) {
-            init.initialBackPath = m_sides[1].originalSourcePath;
-            init.fallbackBackImage = m_sides[1].origin;
-            init.initialBackZoom = m_sides[1].cropZoom;
-            init.initialBackPanNorm = m_sides[1].cropPanNorm;
-        }
-        init.initialWidthMm = wMm;
-        init.initialHeightMm = hMm;
-        init.initialCornerRadiusPct = s_cornerRadius ? s_cornerRadius->value() : 0;
-        init.initialCustomOutlineNorm = m_boardCustomOutlineNorm;
-        init.initialDxfPath = m_boardDxfPath;
-    }
+    const QImage thumbImg = image.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                 .convertToFormat(QImage::Format_RGBA8888);
 
-    BoardImportDialog dlg(init, this);
-    connect(&dlg, &BoardImportDialog::aiPreprocessRequested, this, [this, &dlg, &launchedInsideImport](const QImage& curImg, int side) {
-        launchedInsideImport = true;
-        launchAiPreprocessWithImage(curImg, &dlg, side);
-    });
-    if (dlg.exec() != QDialog::Accepted) return;
+    double scoreRed = 0.0, scoreBlue = 0.0, scoreGreen = 0.0;
+    double scoreYellow = 0.0, scorePurple = 0.0, scoreBlack = 0.0, scoreWhite = 0.0;
+    double warmGoldScore = 0.0, roseOspScore = 0.0, coolSilverScore = 0.0;
 
-    const BoardImportDialog::Result res = dlg.resultData();
-    if (!res.accepted || res.croppedFront.isNull()) return;
+    for (int y = 0; y < thumbImg.height(); ++y) {
+        const uchar* row = thumbImg.constScanLine(y);
+        for (int x = 0; x < thumbImg.width(); ++x) {
+            const int r = row[x * 4 + 0];
+            const int g = row[x * 4 + 1];
+            const int b = row[x * 4 + 2];
+            const int a = row[x * 4 + 3];
+            if (a < 32) continue;
 
-    // 应用裁剪与导入结果（与 openBoardCropDialog 一致）
-    initTempWorkspace();
-    const QString cropStageDir = QDir(m_tempDirPath).filePath(QStringLiteral("import_crop_ai"));
-    QDir().mkpath(cropStageDir);
-    const QString frontFile = QDir(cropStageDir).filePath(
-        QStringLiteral("ai_front_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
-    if (res.croppedFront.save(frontFile, "PNG")) {
-        m_artMode = res.isDoubleSided ? ArtMode::DoubleSided : ArtMode::Backlit;
-        m_silkMode = res.isColorSilk ? SilkMode::Color : SilkMode::Normal;
-        m_boardPhysicalWidthMm = res.widthMm;
-        m_boardPhysicalHeightMm = res.heightMm;
-        m_boardCustomOutlineNorm = res.customOutlineNorm;
-        m_boardDxfPath = res.dxfPath;
-        updateModeUIState();
-        if (res.isDoubleSided && !res.croppedBack.isNull()) {
-            const QString backFile = QDir(cropStageDir).filePath(
-                QStringLiteral("ai_back_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + QStringLiteral(".png"));
-            if (res.croppedBack.save(backFile, "PNG")) {
-                loadDoubleSidedImages(frontFile, backFile, true);
+            int h = 0, s = 0, v = 0;
+            QColor(r, g, b).getHsv(&h, &s, &v);
+
+            if (v >= 115 && s >= 45 && h >= 22 && h <= 56) {
+                warmGoldScore += (s / 255.0) * (v / 255.0);
+            } else if (v >= 145 && s >= 28 && s <= 150 && (h <= 22 || h >= 335)) {
+                roseOspScore += (v / 255.0) * 0.75;
+            } else if (v >= 140 && s < 45) {
+                coolSilverScore += (v / 255.0) * 0.35;
+            } else if (v >= 120 && s >= 45 && h >= 180 && h <= 255) {
+                coolSilverScore += (s / 255.0) * 0.45;
             }
-        } else {
-            loadImageFromPath(frontFile, false);
+
+            if (s < 38) {
+                if (v < 68) scoreBlack += 0.9;
+                else if (v > 205) scoreWhite += 0.65;
+                else scoreBlack += 0.2;
+                continue;
+            }
+
+            const double w = (0.35 + 0.65 * (s / 255.0)) * (0.3 + 0.7 * (v / 255.0));
+            if (h <= 22 || h >= 332) {
+                scoreRed += w * 1.15;
+            } else if (h <= 36) {
+                scoreRed += w * 0.65;
+                scoreYellow += w * 0.55;
+            } else if (h <= 68) {
+                scoreYellow += w;
+            } else if (h <= 165) {
+                scoreGreen += w * 1.05;
+            } else if (h <= 258) {
+                scoreBlue += w * 1.05;
+            } else {
+                scorePurple += w * 1.05;
+            }
         }
     }
-    QDir(cropStageDir).removeRecursively();
 
-    if (!launchedInsideImport) {
-        const int sideIdx = activeSideIndex();
-        const QImage activeSrc = !m_sides[sideIdx].origin.isNull() ? m_sides[sideIdx].origin : m_origin;
-        launchAiPreprocessWithImage(activeSrc, nullptr, sideIdx);
+    struct MaskCand { const char* key; double score; };
+    const MaskCand cands[] = {
+        {"红色", scoreRed}, {"蓝色", scoreBlue}, {"黑色", scoreBlack},
+        {"绿色", scoreGreen}, {"白色", scoreWhite}, {"黄色", scoreYellow}, {"紫色", scorePurple}
+    };
+    double bestScore = -1.0;
+    for (const auto& c : cands) {
+        if (c.score > bestScore) {
+            bestScore = c.score;
+            outMask = QString::fromUtf8(c.key);
+        }
+    }
+
+    if (coolSilverScore > warmGoldScore * 1.45 && coolSilverScore > roseOspScore * 1.25
+        && (outMask == QStringLiteral("蓝色") || outMask == QStringLiteral("黑色") || outMask == QStringLiteral("紫色"))) {
+        outFinish = QStringLiteral("喷锡 (银色)");
+    } else if (roseOspScore > warmGoldScore * 1.35 && roseOspScore > coolSilverScore) {
+        outFinish = QStringLiteral("OSP (玫瑰金)");
     }
 }
-
-void MainWindow::launchAiPreprocessWithImage(const QImage& sourceImage, BoardImportDialog* activeImportDlg, int importSide) {
-    m_activeBoardImportDialog = activeImportDlg;
-    m_activeBoardImportSide = (importSide == 1) ? 1 : 0;
-
-    const QString maskName = currentMaskColorKey();
-    const QString finishName = currentSurfaceFinishKey();
-    const bool isWhiteMask = (maskName == QStringLiteral("白色"));
-
-    QRgb lut[32] = {};
-    ImageProcessor::buildCompositeLut(lut, maskName, finishName, isWhiteMask);
-
-    AiPreprocessBoardPalette pal;
-    pal.maskColorName = maskName;
-    pal.finishTypeName = finishName;
-    pal.isWhiteMask = isWhiteMask;
-    pal.darkMask = QColor::fromRgb(lut[0]);
-    pal.lightMask = QColor::fromRgb(lut[2]);
-    pal.metalColor = QColor::fromRgb(lut[16]);
-    pal.silkColor = QColor::fromRgb(lut[1]);
-
-    if (!m_aiPreprocessDialog) {
-        // 使用 nullptr 父窗口成为独立顶层窗口：非模态时支持自由最小化与切换层级；从导入弹窗内触发时自动以模态层级置顶
-        m_aiPreprocessDialog = new AiPreprocessDialog(nullptr);
-        m_aiPreprocessDialog->setWindowIcon(windowIcon());
-        connect(m_aiPreprocessDialog, &AiPreprocessDialog::paletteConfirmed,
-                this, [this](const QString& maskName, const QString& finishName) {
-            applyWorkbenchPaletteKeys(maskName, finishName);
-            if (!m_origin.isNull()) {
-                renderBothSidesIfSharedChanged();
-            }
-        });
-        connect(m_aiPreprocessDialog, &AiPreprocessDialog::importDownloadedImageRequested,
-                this, [this](const QString& filePath) {
-            if (m_activeBoardImportDialog) {
-                if (m_activeBoardImportSide == 1) m_activeBoardImportDialog->setBackImagePath(filePath);
-                else m_activeBoardImportDialog->setFrontImagePath(filePath);
-                m_activeBoardImportDialog->raise();
-                m_activeBoardImportDialog->activateWindow();
-            } else if (loadImageFromPath(filePath, false)) {
-                raise();
-                activateWindow();
-            }
-        });
-    }
-    m_aiPreprocessDialog->retranslateUi();
-    m_aiPreprocessDialog->openWithBoardPalette(pal, sourceImage, activeImportDlg);
-}
+} // namespace
 
 void MainWindow::applyWorkbenchPaletteKeys(const QString& maskColorName, const QString& finishTypeName) {
     if (combo_maskColor && !maskColorName.isEmpty()) {
@@ -6034,9 +5979,9 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
 
     // 首次/新图导入时自动识别原图主题色，并立即作用到工作台全局阻焊色与表面工艺（不干扰画图重载或 .pcblg 工程还原）
     if (!alreadyInTemp && !m_isApplyingArgs) {
-        const AiPreprocessBoardPalette fallback = AiPreprocessDialog::paletteFromKeys(currentMaskColorKey(), currentSurfaceFinishKey());
-        const AiPreprocessBoardPalette detected = AiPreprocessDialog::detectPaletteFromImage(m_origin, fallback);
-        applyWorkbenchPaletteKeys(detected.maskColorName, detected.finishTypeName);
+        QString detectedMask, detectedFinish;
+        detectBoardThemeFromImage(m_origin, currentMaskColorKey(), detectedMask, detectedFinish);
+        applyWorkbenchPaletteKeys(detectedMask, detectedFinish);
     }
 
     updateModeUIState();

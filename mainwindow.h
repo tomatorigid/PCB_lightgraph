@@ -49,8 +49,6 @@ class QShowEvent;
 class TutorialGuideController;
 class ArknightsPassDialog;
 struct ArknightsPassImportPayload;
-class AiPreprocessDialog;
-class BoardImportDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -285,8 +283,6 @@ private:
     bool loadDoubleSidedImages(const QString& frontPath, const QString& backPath, bool preserveBackControls = false);
     void openArknightsPassGenerator();
     bool importFromArknightsPass(const ArknightsPassImportPayload& payload, QString* outError = nullptr);
-    void openAiPreprocessDialog();
-    void launchAiPreprocessWithImage(const QImage& sourceImage, BoardImportDialog* activeImportDlg = nullptr, int importSide = 0);
     void applyWorkbenchPaletteKeys(const QString& maskColorName, const QString& finishTypeName);
     bool exportAllLayersToDirectory(const QString& directory);
     Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
@@ -592,10 +588,6 @@ private:
     QAction *m_paintLiveAction = nullptr;
     QAction *m_arknightsPassAction = nullptr;
     QPointer<ArknightsPassDialog> m_arknightsPassDialog;
-    QAction *m_aiPreprocessAction = nullptr;
-    QPointer<AiPreprocessDialog> m_aiPreprocessDialog;
-    QPointer<BoardImportDialog> m_activeBoardImportDialog;
-    int m_activeBoardImportSide = 0;
     QAction *m_strokeAdvancedAction = nullptr;
     QAction *m_filterPreprocessAction = nullptr;
     QAction *m_dpAction = nullptr;
