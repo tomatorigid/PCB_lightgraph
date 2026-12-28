@@ -80,6 +80,15 @@ QString silkEnglishName(bool isWhiteMask) {
                        : QStringLiteral("pure opaque white");
 }
 
+QString bareColorEnglishName(const QColor& c) {
+    int h = 0, s = 0, v = 0;
+    c.getHsv(&h, &s, &v);
+    if (s < 30) return QStringLiteral("flat solid warm light-gray");
+    if (h >= 68 && h <= 165) return QStringLiteral("flat solid pale sage-green");
+    if (h >= 35 && h < 68) return QStringLiteral("flat solid warm olive-ochre");
+    return QStringLiteral("flat solid warm sand-ochre");
+}
+
 } // namespace
 
 AiPreprocessBoardPalette AiPreprocessDialog::paletteFromKeys(const QString& maskColorName, const QString& finishTypeName) {
@@ -201,18 +210,19 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
                                         AiPaletteMode paletteMode, bool includeBareSubstrate) {
     const QColor bareCol = p.bareSubstrateColor.isValid() ? p.bareSubstrateColor : ImageProcessor::getBareSubstrateColor();
     const QString hexBare = colorHex(bareCol);
+    const QString bareName = bareColorEnglishName(bareCol);
 
     // 注意：提示词中刻意避免出现 "PCB" / "circuit" / "solder mask" / "FR4" 等电子硬件词汇，
     // 防止生图模型在画面背景中自行脑补电路走线花纹，全程使用纯粹的平面插画/丝网海报视觉术语。
     if (paletteMode == AiPaletteMode::LetAiChoose) {
         const QString bareClause = includeBareSubstrate
             ? QStringLiteral(
-                "- Optional 5th Spot Color — Flat solid warm sand-ochre (~%1): "
-                "You may use this 5th color for warm mid-tone skin, wood, or sunlit organic accents.\n\n").arg(hexBare)
+                "- Optional 5th Spot Color — %1 (~%2): "
+                "You may use this 5th flat color for secondary mid-tone garments, shadows, or organic accents.\n\n").arg(bareName, hexBare)
             : QStringLiteral("\n");
         const QString colorCountStr = includeBareSubstrate ? QStringLiteral("5") : QStringLiteral("4");
         const QString flatColorList = includeBareSubstrate
-            ? QStringLiteral("deep dark base, vivid mid-tone, chosen accent color, highlight color, and warm sand-ochre (%1)").arg(hexBare)
+            ? QStringLiteral("deep dark base, vivid mid-tone, chosen accent color, highlight color, and %1 (%2)").arg(bareName, hexBare)
             : QStringLiteral("deep dark base, vivid mid-tone, chosen accent color, and highlight color");
 
         const QString catalog = QStringLiteral(
@@ -249,26 +259,26 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
 
         const QString bareZoneC = includeBareSubstrate
             ? QStringLiteral(
-                "Zone C — Optional Flat Warm Sand-Ochre (%1):\n"
-                "- You may additionally use flat solid %1 with clean hard edges for warm secondary accents (kept strictly separate from Zone B).\n\n").arg(hexBare)
+                "Zone C — Optional %1 (%2):\n"
+                "- You may additionally use %1 (%2) with clean hard edges for secondary accents (kept strictly separate from Zone B).\n\n").arg(bareName, hexBare)
             : QString();
 
         return QStringLiteral(
-            "A full-bleed, edge-to-edge 2D graphic art illustration transforming the uploaded source image into a crisp cel-shaded and monochrome-tonal poster style. "
+            "A full-bleed, edge-to-edge 2D graphic art illustration transforming the uploaded source image into a monochrome-tonal shaded illustration with isolated flat accent highlights. "
             "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
             "%1"
             "Dual-Zone Color Architecture (CRITICAL — Follow Strictly using your chosen palette):\n"
-            "Zone A — Continuous Monochromatic Tonal Shading Region:\n"
-            "- Use ONLY a clean, smooth tonal ramp transitioning between your chosen deep dark base, vivid mid-tone, and highlight color.\n"
-            "- Preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, sky, and background.\n"
-            "- Maintain razor-sharp, crisp, clean dark contour line art and clear graphic shapes throughout.\n\n"
+            "Zone A — Soft Continuous Monochromatic Tonal Gradient Region:\n"
+            "- Use ONLY a rich, smooth, soft-blended monochromatic tonal ramp transitioning continuously between your chosen deep dark base, vivid mid-tone, and highlight color.\n"
+            "- IMPORTANT: Do NOT flatten Zone A into hard cel blocks — preserve rich, smooth airbrushed/painterly light-to-dark shading gradients across skin, hair, clothing, and background.\n"
+            "- Keep crisp, clean dark contour line art around the character and major shapes.\n\n"
             "Zone B — Strictly Isolated Flat Accent Color Region (Your chosen warm gold / cool silver-gray / rose-gold):\n"
-            "- Reserve the chosen accent color EXCLUSIVELY for key focal accents (e.g., hair highlights, ornaments, trims, blades, or featured details).\n"
+            "- Reserve the chosen accent color EXCLUSIVELY for key focal accents (e.g., hair ornaments, trims, blades, accessories, or featured details).\n"
             "- CRITICAL ISOLATION RULE: Every area in Zone B MUST be rendered as 100% pure flat solid spot color with razor-sharp hard edges — "
             "STRICTLY ZERO gradients, ZERO soft blending, ZERO glow/halo, and ZERO mixing with Zone A colors.\n\n"
             "%2"
             "Subject & Fidelity:\n"
-            "- Purely organic natural elements and clean anime cel-style graphic shapes only.\n"
+            "- Purely organic natural elements and clean anime illustration shapes only.\n"
             "- Faithfully preserve the exact subject, pose, composition, and original scenery of the uploaded image without adding any extra mechanical, sci-fi, or geometric background lines."
         ).arg(catalog, bareZoneC);
     }
@@ -286,7 +296,7 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
     if (style == AiPromptStyle::FlatFourColor) {
         const QString colorCountStr = includeBareSubstrate ? QStringLiteral("5") : QStringLiteral("4");
         const QString bareLine = includeBareSubstrate
-            ? QStringLiteral("\n5. Flat solid warm sand-ochre (%1): For warm mid-tone accents, secondary organic highlights, and balanced tonal contrast.").arg(hexBare)
+            ? QStringLiteral("\n5. %1 (%2): For secondary mid-tone garments, organic highlights, and balanced tonal contrast.").arg(bareName, hexBare)
             : QString();
 
         return QStringLiteral(
@@ -309,29 +319,29 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
     // 实验版：轮廓清晰 + 阻焊-丝印之间保留平滑单色渐变（兼容网点灰度调节）+ 金属区独立纯平专色标注（全程无 PCB/电路词）
     const QString bareZoneC = includeBareSubstrate
         ? QStringLiteral(
-            "Zone C — Optional Flat Warm Sand-Ochre (%1):\n"
-            "- You may additionally use flat solid %1 with clean hard edges for warm secondary organic accents (kept strictly separate from Zone B).\n\n").arg(hexBare)
+            "Zone C — Optional %1 (%2):\n"
+            "- You may additionally use %1 (%2) with clean hard edges for secondary organic accents (kept strictly separate from Zone B).\n\n").arg(bareName, hexBare)
         : QString();
 
     return QStringLiteral(
-        "A full-bleed, edge-to-edge 2D graphic art illustration transforming the uploaded source image into a crisp cel-shaded and monochrome-tonal poster style. "
+        "A full-bleed, edge-to-edge 2D graphic art illustration transforming the uploaded source image into a monochrome-tonal shaded illustration with isolated flat accent highlights. "
         "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
         "Dual-Zone Color Architecture (CRITICAL — Follow Strictly):\n"
-        "Zone A — Continuous Monochromatic Tonal Shading Region:\n"
-        "- Use ONLY a clean, smooth tonal ramp transitioning between:\n"
+        "Zone A — Soft Continuous Monochromatic Tonal Gradient Region:\n"
+        "- Use ONLY a rich, smooth, soft-blended monochromatic tonal ramp transitioning continuously between:\n"
         "  * Deep shadow tone: %1 (%2)\n"
         "  * Mid-tone base: %3 (%4)\n"
         "  * Bright highlight tone: %5 (%6)\n"
-        "- Within Zone A, preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, sky, and background.\n"
-        "- Maintain razor-sharp, crisp, clean contour line art and clear graphic region boundaries throughout.\n\n"
+        "- IMPORTANT: Do NOT flatten Zone A into hard cel blocks — preserve rich, smooth airbrushed/painterly light-to-dark shading gradients across skin, hair, clothing, and background.\n"
+        "- Keep crisp, clean dark contour line art around the character and major shapes.\n\n"
         "Zone B — Strictly Isolated Flat Accent Color Region (%7: %8):\n"
-        "- Reserve %7 (%8) EXCLUSIVELY for designated focal accent elements (e.g., hair, ornaments, trims, blades, or key focal details).\n"
+        "- Reserve %7 (%8) EXCLUSIVELY for designated focal accent elements (e.g., hair ornaments, trims, blades, accessories, or key focal details).\n"
         "- CRITICAL ISOLATION RULE: Every area in Zone B MUST be rendered as 100% pure flat solid %8 with razor-sharp hard edges — "
         "STRICTLY ZERO gradients, ZERO soft anti-aliased blending, ZERO glow/halo, and ZERO mixing between %8 and Zone A colors.\n"
         "- Treat Zone B as an independent flat spot-color layer cleanly separated from the shaded Zone A regions.\n\n"
         "%9"
         "Subject & Fidelity:\n"
-        "- Purely organic natural elements and clean anime cel-style graphic shapes only.\n"
+        "- Purely organic natural elements and clean anime illustration shapes only.\n"
         "- Faithfully preserve the exact subject, pose, composition, and original scenery of the uploaded image without adding any extra mechanical, sci-fi, or geometric background lines."
     ).arg(darkName, hexDark, lightName, hexLight, silkName, hexSilk, metalName, hexMetal, bareZoneC);
 }
