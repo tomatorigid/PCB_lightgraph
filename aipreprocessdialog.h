@@ -61,6 +61,7 @@ public:
 
 signals:
     void importDownloadedImageRequested(const QString& filePath);
+    void paletteConfirmed(const QString& maskColorName, const QString& finishTypeName);
 
 protected:
     void closeEvent(QCloseEvent* event) override;

@@ -810,6 +810,11 @@ bool AiPreprocessDialog::openWithBoardPalette(const AiPreprocessBoardPalette& pa
     m_currentPrompt = cfg.promptText();
     m_sourceImage = cfg.sourceImage();
 
+    // 若用户采用指定配色（自动检测或手动微调），立即同步到主工作台全局阻焊色与表面工艺
+    if (m_paletteMode == AiPaletteMode::Specified) {
+        emit paletteConfirmed(m_palette.maskColorName, m_palette.finishTypeName);
+    }
+
     if (m_comboPlatform) {
         QSignalBlocker b(m_comboPlatform);
         m_comboPlatform->setCurrentIndex(int(m_platform));

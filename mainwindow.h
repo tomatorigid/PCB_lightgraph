@@ -287,6 +287,7 @@ private:
     bool importFromArknightsPass(const ArknightsPassImportPayload& payload, QString* outError = nullptr);
     void openAiPreprocessDialog();
     void launchAiPreprocessWithImage(const QImage& sourceImage, BoardImportDialog* activeImportDlg = nullptr, int importSide = 0);
+    void applyWorkbenchPaletteKeys(const QString& maskColorName, const QString& finishTypeName);
     bool exportAllLayersToDirectory(const QString& directory);
     Eprj3ExportResult exportEprj3ToDirectory(const Eprj3ExportOptions& options);
     void showEprj3ExportResultDialog(const Eprj3ExportResult& res,

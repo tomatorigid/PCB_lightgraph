@@ -5826,6 +5826,13 @@ void MainWindow::launchAiPreprocessWithImage(const QImage& sourceImage, BoardImp
         // 使用 nullptr 父窗口成为独立顶层窗口：非模态时支持自由最小化与切换层级；从导入弹窗内触发时自动以模态层级置顶
         m_aiPreprocessDialog = new AiPreprocessDialog(nullptr);
         m_aiPreprocessDialog->setWindowIcon(windowIcon());
+        connect(m_aiPreprocessDialog, &AiPreprocessDialog::paletteConfirmed,
+                this, [this](const QString& maskName, const QString& finishName) {
+            applyWorkbenchPaletteKeys(maskName, finishName);
+            if (!m_origin.isNull()) {
+                renderBothSidesIfSharedChanged();
+            }
+        });
         connect(m_aiPreprocessDialog, &AiPreprocessDialog::importDownloadedImageRequested,
                 this, [this](const QString& filePath) {
             if (m_activeBoardImportDialog) {
@@ -5841,6 +5848,26 @@ void MainWindow::launchAiPreprocessWithImage(const QImage& sourceImage, BoardImp
     }
     m_aiPreprocessDialog->retranslateUi();
     m_aiPreprocessDialog->openWithBoardPalette(pal, sourceImage, activeImportDlg);
+}
+
+void MainWindow::applyWorkbenchPaletteKeys(const QString& maskColorName, const QString& finishTypeName) {
+    if (combo_maskColor && !maskColorName.isEmpty()) {
+        const int maskIdx = combo_maskColor->findData(maskColorName);
+        if (maskIdx >= 0 && combo_maskColor->currentIndex() != maskIdx) {
+            QSignalBlocker b(combo_maskColor);
+            combo_maskColor->setCurrentIndex(maskIdx);
+        }
+    }
+    if (combo_surfaceFinish && !finishTypeName.isEmpty()) {
+        const int finishIdx = combo_surfaceFinish->findData(finishTypeName);
+        if (finishIdx >= 0) {
+            m_savedNormalFinishIndex = finishIdx;
+            if (!isColorSilkMode() && combo_surfaceFinish->currentIndex() != finishIdx) {
+                QSignalBlocker b(combo_surfaceFinish);
+                combo_surfaceFinish->setCurrentIndex(finishIdx);
+            }
+        }
+    }
 }
 
 void MainWindow::saveProject() {
@@ -6004,6 +6031,13 @@ bool MainWindow::loadImageFromPath(const QString& filePath, bool alreadyInTemp) 
     m_sides[idx].regions = m_regions;
     m_sides[idx].previewZoom = 1.0;
     m_sides[idx].previewPan = QPointF(0, 0);
+
+    // 首次/新图导入时自动识别原图主题色，并立即作用到工作台全局阻焊色与表面工艺（不干扰画图重载或 .pcblg 工程还原）
+    if (!alreadyInTemp && !m_isApplyingArgs) {
+        const AiPreprocessBoardPalette fallback = AiPreprocessDialog::paletteFromKeys(currentMaskColorKey(), currentSurfaceFinishKey());
+        const AiPreprocessBoardPalette detected = AiPreprocessDialog::detectPaletteFromImage(m_origin, fallback);
+        applyWorkbenchPaletteKeys(detected.maskColorName, detected.finishTypeName);
+    }
 
     updateModeUIState();
     updateSlotLengthRange();
