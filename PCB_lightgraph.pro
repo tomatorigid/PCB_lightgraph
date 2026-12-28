@@ -85,7 +85,8 @@ SOURCES += \
         jlcedacli.cpp \
         tutorialguide.cpp \
         mainwindowtutorial.cpp \
-        arknightspassdialog.cpp
+        arknightspassdialog.cpp \
+        aipreprocessdialog.cpp
 
 HEADERS += \
         appinfo.h \
@@ -113,7 +114,8 @@ HEADERS += \
         eprj3exporter.h \
         jlcedacli.h \
         tutorialguide.h \
-        arknightspassdialog.h
+        arknightspassdialog.h \
+        aipreprocessdialog.h
 
 FORMS += \
         mainwindow.ui
