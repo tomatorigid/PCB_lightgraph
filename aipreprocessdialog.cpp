@@ -1,7 +1,9 @@
 #include "aipreprocessdialog.h"
 #include "applang.h"
+#include "imageprocessor.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -73,7 +75,195 @@ QString silkEnglishName(bool isWhiteMask) {
 
 } // namespace
 
-QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPromptStyle style) {
+AiPreprocessBoardPalette AiPreprocessDialog::paletteFromKeys(const QString& maskColorName, const QString& finishTypeName) {
+    const QString maskName = maskColorName.isEmpty() ? QStringLiteral("蓝色") : maskColorName;
+    const QString finishName = finishTypeName.isEmpty() ? QStringLiteral("沉金 (金黄色)") : finishTypeName;
+    const bool isWhiteMask = (maskName == QStringLiteral("白色"));
+
+    QRgb lut[32] = {};
+    ImageProcessor::buildCompositeLut(lut, maskName, finishName, isWhiteMask);
+
+    AiPreprocessBoardPalette p;
+    p.maskColorName = maskName;
+    p.finishTypeName = finishName;
+    p.isWhiteMask = isWhiteMask;
+    p.darkMask = QColor::fromRgb(lut[0]);
+    p.lightMask = QColor::fromRgb(lut[2]);
+    p.metalColor = QColor::fromRgb(lut[16]);
+    p.silkColor = QColor::fromRgb(lut[1]);
+    p.bareSubstrateColor = ImageProcessor::getBareSubstrateColor();
+    return p;
+}
+
+AiPreprocessBoardPalette AiPreprocessDialog::detectPaletteFromImage(const QImage& image,
+                                                                    const AiPreprocessBoardPalette& fallback) {
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0) {
+        return fallback;
+    }
+
+    // 缩放到 <=128px 快速统计主色相与明暗分布，毫秒级完成
+    const QImage small = image.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                              .convertToFormat(QImage::Format_RGBA8888);
+
+    double scoreRed = 0.0, scoreBlue = 0.0, scoreGreen = 0.0;
+    double scoreYellow = 0.0, scorePurple = 0.0, scoreBlack = 0.0, scoreWhite = 0.0;
+    double warmGoldScore = 0.0, roseOspScore = 0.0, coolSilverScore = 0.0;
+
+    for (int y = 0; y < small.height(); ++y) {
+        const uchar* row = small.constScanLine(y);
+        for (int x = 0; x < small.width(); ++x) {
+            const int r = row[x * 4 + 0];
+            const int g = row[x * 4 + 1];
+            const int b = row[x * 4 + 2];
+            const int a = row[x * 4 + 3];
+            if (a < 32) continue;
+
+            int h = 0, s = 0, v = 0;
+            QColor(r, g, b).getHsv(&h, &s, &v);
+
+            // 金属工艺特征统计（亮/中高饱和暖金 vs 玫瑰粉铜 vs 冷银灰）
+            if (v >= 115 && s >= 45 && h >= 22 && h <= 56) {
+                warmGoldScore += (s / 255.0) * (v / 255.0);
+            } else if (v >= 145 && s >= 28 && s <= 150 && (h <= 22 || h >= 335)) {
+                roseOspScore += (v / 255.0) * 0.75;
+            } else if (v >= 140 && s < 45) {
+                coolSilverScore += (v / 255.0) * 0.35;
+            } else if (v >= 120 && s >= 45 && h >= 180 && h <= 255) {
+                coolSilverScore += (s / 255.0) * 0.45;
+            }
+
+            // 阻焊主色投票
+            if (s < 38) {
+                if (v < 68) scoreBlack += 0.9;
+                else if (v > 205) scoreWhite += 0.65;
+                else scoreBlack += 0.2;
+                continue;
+            }
+
+            const double w = (0.35 + 0.65 * (s / 255.0)) * (0.3 + 0.7 * (v / 255.0));
+            if (h <= 22 || h >= 332) {
+                scoreRed += w * 1.15;
+            } else if (h <= 36) {
+                // 橙红/琥珀同时偏向红与黄
+                scoreRed += w * 0.65;
+                scoreYellow += w * 0.55;
+            } else if (h <= 68) {
+                scoreYellow += w;
+            } else if (h <= 165) {
+                scoreGreen += w * 1.05;
+            } else if (h <= 258) {
+                scoreBlue += w * 1.05;
+            } else {
+                scorePurple += w * 1.05;
+            }
+        }
+    }
+
+    struct MaskCandidate { const char* key; double score; };
+    const MaskCandidate cands[] = {
+        {"红色", scoreRed},
+        {"蓝色", scoreBlue},
+        {"黑色", scoreBlack},
+        {"绿色", scoreGreen},
+        {"白色", scoreWhite},
+        {"黄色", scoreYellow},
+        {"紫色", scorePurple}
+    };
+    QString bestMask = fallback.maskColorName.isEmpty() ? QStringLiteral("蓝色") : fallback.maskColorName;
+    double bestScore = -1.0;
+    for (const auto& c : cands) {
+        if (c.score > bestScore) {
+            bestScore = c.score;
+            bestMask = QString::fromUtf8(c.key);
+        }
+    }
+
+    // 表面工艺推荐：暖金明显选沉金，玫瑰/浅粉暖调且非强金选 OSP，冷色主导且缺暖金选喷锡
+    QString bestFinish = QStringLiteral("沉金 (金黄色)");
+    if (coolSilverScore > warmGoldScore * 1.45 && coolSilverScore > roseOspScore * 1.25
+        && (bestMask == QStringLiteral("蓝色") || bestMask == QStringLiteral("黑色") || bestMask == QStringLiteral("紫色"))) {
+        bestFinish = QStringLiteral("喷锡 (银色)");
+    } else if (roseOspScore > warmGoldScore * 1.35 && roseOspScore > coolSilverScore) {
+        bestFinish = QStringLiteral("OSP (玫瑰金)");
+    }
+
+    return paletteFromKeys(bestMask, bestFinish);
+}
+
+QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPromptStyle style,
+                                        AiPaletteMode paletteMode, bool includeBareSubstrate) {
+    const QColor bareCol = p.bareSubstrateColor.isValid() ? p.bareSubstrateColor : ImageProcessor::getBareSubstrateColor();
+    const QString hexBare = colorHex(bareCol);
+
+    if (paletteMode == AiPaletteMode::LetAiChoose) {
+        const QString bareClause = includeBareSubstrate
+            ? QStringLiteral(
+                "- Optional 5th Color — Bare FR4 Substrate Window (exposed fiberglass substrate, flat solid warm tan/olive ~%1): "
+                "You may use this 5th spot color for secondary warm highlights, recessed framing, or organic/skin mid-tones.\n\n").arg(hexBare)
+            : QStringLiteral("\n");
+        const QString colorCountStr = includeBareSubstrate ? QStringLiteral("5") : QStringLiteral("4");
+        const QString flatColorList = includeBareSubstrate
+            ? QStringLiteral("dark mask, light mask, chosen metallic finish, silkscreen, and bare FR4 substrate window (%1)").arg(hexBare)
+            : QStringLiteral("dark mask, light mask, chosen metallic finish, silkscreen");
+
+        const QString catalog = QStringLiteral(
+            "Allowed Manufacturable PCB Color Combinations (Pick EXACTLY ONE Solder Mask + ONE Surface Finish that best fits the uploaded artwork):\n"
+            "- Solder Mask options (choose 1; each provides 2 tones: deep dark base + lighter copper-backed mid-tone, paired with white silkscreen #FFFFFF — EXCEPT White mask uses jet black silkscreen #111111):\n"
+            "  * Red (deep dark maroon + bright scarlet red, white silkscreen #FFFFFF)\n"
+            "  * Blue (deep dark navy blue + cobalt blue, white silkscreen #FFFFFF)\n"
+            "  * Black (pitch matte black + dark charcoal gray, white silkscreen #FFFFFF)\n"
+            "  * Green (deep dark forest green + emerald PCB green, white silkscreen #FFFFFF)\n"
+            "  * Purple (deep dark plum + royal violet purple, white silkscreen #FFFFFF)\n"
+            "  * Yellow (deep dark ochre + amber yellow, white silkscreen #FFFFFF)\n"
+            "  * White (cool light-gray substrate + pure white, jet black silkscreen #111111)\n"
+            "- Surface Finish metallic spot color options (choose 1):\n"
+            "  * ENIG Gold (flat solid warm gold ~#E6B84C)\n"
+            "  * HASL Silver (flat solid cool tin-silver ~#C8D0D8)\n"
+            "  * OSP Rose Gold (flat solid rose-gold copper ~#F0AA93)\n"
+            "%1"
+            "Before or alongside the image, briefly state which Solder Mask + Surface Finish combination you chose.\n\n").arg(bareClause);
+
+        if (style == AiPromptStyle::FlatFourColor) {
+            return QStringLiteral(
+                "A full-bleed, edge-to-edge flat 2D graphic art illustration in a bold %1-color screenprint and vector poster aesthetic, "
+                "transforming the uploaded source image into a crisp high-contrast PCB artwork style. "
+                "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
+                "%2"
+                "Strict Rendering Rules:\n"
+                "- Use STRICTLY ONLY the %1 flat solid spot colors from your chosen PCB combination (%3).\n"
+                "- Pure flat unblended color blocks with razor-sharp hard edges, like clean vector art or flat spot-color silkscreen printing.\n"
+                "- Strictly zero gradients, zero soft shading, zero metallic gloss reflections, zero 3D lighting, and zero photographic textures.\n"
+                "- Keep the exact subject, pose, composition, and recognizable facial expression from the uploaded image, simplified into bold clean cel-style graphic shapes only.\n"
+                "- Do NOT add any extra text, watermarks, borders, or circuit traces unless already part of the original image."
+            ).arg(colorCountStr, catalog, flatColorList);
+        }
+
+        const QString bareZoneC = includeBareSubstrate
+            ? QStringLiteral(
+                "Zone C — Bare FR4 Substrate Window (%1):\n"
+                "- You may additionally use flat solid %1 with clean hard edges for exposed fiberglass substrate accents (kept separate from Zone B metal).\n\n").arg(hexBare)
+            : QString();
+
+        return QStringLiteral(
+            "A full-bleed, edge-to-edge 2D graphic illustration transforming the uploaded source image into a halftone-ready PCB artwork style. "
+            "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
+            "%1"
+            "Dual-Zone Color Architecture (CRITICAL — Follow Strictly using your chosen PCB combination):\n"
+            "Zone A — Continuous Tonal Gradient Region (Solder Mask to Silkscreen ONLY, for halftone dot rendering):\n"
+            "- Use ONLY a clean, smooth monochrome-like tonal ramp transitioning between your chosen deep dark mask tone, lighter mid-tone mask, and silkscreen highlight.\n"
+            "- Preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, and background so halftone screening can reproduce rich tonal depth.\n"
+            "- Maintain razor-sharp, crisp, clean contour line art and clear region boundaries throughout.\n\n"
+            "Zone B — Strictly Isolated Metallic Spot-Color Region (Your chosen ENIG Gold / HASL Silver / OSP Rose Gold):\n"
+            "- Reserve the chosen metallic spot color EXCLUSIVELY for designated metallic elements (e.g., hair/accessories, trim, emblems, weapons, or key focal metallic accents).\n"
+            "- CRITICAL ISOLATION RULE: Every metallic area in Zone B MUST be rendered as 100% pure flat solid spot color with razor-sharp hard edges — "
+            "STRICTLY ZERO gradients, ZERO soft anti-aliased blending, ZERO glow/halo, and ZERO mixing with Zone A colors.\n\n"
+            "%2"
+            "Subject & Fidelity:\n"
+            "- Faithfully preserve the subject, pose, composition, and crisp facial features of the uploaded image.\n"
+            "- No photographic noise, no 3D glossy reflections, no rainbow hues outside the chosen PCB palette, and no watermarks or frames."
+        ).arg(catalog, bareZoneC);
+    }
+
     const QString hexDark = colorHex(p.darkMask);
     const QString hexLight = colorHex(p.lightMask);
     const QString hexMetal = colorHex(p.metalColor);
@@ -86,24 +276,35 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
     const QString silkName = silkEnglishName(p.isWhiteMask);
 
     if (style == AiPromptStyle::FlatFourColor) {
+        const QString colorCountStr = includeBareSubstrate ? QStringLiteral("5") : QStringLiteral("4");
+        const QString bareLine = includeBareSubstrate
+            ? QStringLiteral("\n5. Flat solid bare FR4 substrate window (%1): For exposed fiberglass substrate accents, secondary warm mid-tones, or crisp structural cutouts.").arg(hexBare)
+            : QString();
+
         return QStringLiteral(
-            "A full-bleed, edge-to-edge flat 2D graphic art illustration in a bold 4-color screenprint and vector poster aesthetic, "
+            "A full-bleed, edge-to-edge flat 2D graphic art illustration in a bold %10-color screenprint and vector poster aesthetic, "
             "transforming the uploaded source image into a crisp high-contrast PCB artwork style. "
             "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
-            "Color Palette (Strictly 4 Flat Solid Spot Colors Only):\n"
+            "Color Palette (Strictly %10 Flat Solid Spot Colors Only):\n"
             "1. %1 (%2): For the dark background base, deep shadows, recessed silhouettes, and crisp dark line art.\n"
             "2. %3 (%4): For mid-tone illuminated surfaces, primary garments/objects, and secondary graphic accents.\n"
             "3. %5 (%6 — %7): For featured metallic highlights, hair/trim accents, jewelry, key focal details, and delicate decorative line accents.\n"
-            "4. %8 (%9): For skin/brightest highlights, high-contrast focal lighting, sky gaps, and crisp silkscreen accents.\n\n"
+            "4. %8 (%9): For skin/brightest highlights, high-contrast focal lighting, sky gaps, and crisp silkscreen accents.%11\n\n"
             "Strict Rendering Rules:\n"
             "- Pure flat unblended color blocks with razor-sharp hard edges, like clean vector art or flat spot-color silkscreen printing.\n"
             "- Strictly zero gradients, zero soft shading, zero metallic gloss reflections, zero 3D lighting, and zero photographic textures.\n"
             "- Keep the exact subject, pose, composition, and recognizable facial expression from the uploaded image, simplified into bold clean cel-style graphic shapes only.\n"
             "- Do NOT add any extra text, watermarks, borders, or circuit traces unless already part of the original image."
-        ).arg(darkName, hexDark, lightName, hexLight, metalName, hexMetal, metalTag, silkName, hexSilk);
+        ).arg(darkName, hexDark, lightName, hexLight, metalName, hexMetal, metalTag, silkName, hexSilk, colorCountStr, bareLine);
     }
 
-    // 实验版：轮廓清晰 + 阻焊-丝印之间保留平滑渐变（兼容网点灰度调节）+ 金属区独立纯平专色标注
+    // 实验版：轮廓清晰 + 阻焊-丝印之间保留平滑渐变（兼容网点灰度调节）+ 金属区独立纯平专色标注（+ 可选基材开窗）
+    const QString bareZoneC = includeBareSubstrate
+        ? QStringLiteral(
+            "Zone C — Optional Bare FR4 Substrate Window (%1):\n"
+            "- You may additionally use flat solid %1 with clean hard edges for exposed fiberglass substrate accents (strictly separated from Zone B metal).\n\n").arg(hexBare)
+        : QString();
+
     return QStringLiteral(
         "A full-bleed, edge-to-edge 2D graphic illustration transforming the uploaded source image into a halftone-ready PCB artwork style. "
         "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
@@ -120,10 +321,11 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
         "- CRITICAL ISOLATION RULE: Every metallic area in Zone B MUST be rendered as 100% pure flat solid %8 with razor-sharp hard edges — "
         "STRICTLY ZERO gradients, ZERO soft anti-aliased blending, ZERO glow/halo, and ZERO mixing between %8 and Zone A colors.\n"
         "- Treat Zone B as an independent flat spot-color mask layer cleanly separated from the shaded Zone A regions.\n\n"
+        "%10"
         "Subject & Fidelity:\n"
         "- Faithfully preserve the subject, pose, composition, and crisp facial features of the uploaded image.\n"
         "- No photographic noise, no 3D glossy reflections, no rainbow hues outside the specified palette, and no watermarks or frames."
-    ).arg(darkName, hexDark, lightName, hexLight, silkName, hexSilk, metalTag, hexMetal, metalName);
+    ).arg(darkName, hexDark, lightName, hexLight, silkName, hexSilk, metalTag, hexMetal, metalName, bareZoneC);
 }
 
 QString AiPreprocessDialog::platformUrl(AiPlatform platform, const QString& promptForUrl) {
@@ -156,16 +358,21 @@ QString AiPreprocessDialog::platformDisplayName(AiPlatform platform) {
 class AiPreprocessConfigDialog : public QDialog {
     Q_OBJECT
 public:
-    AiPreprocessConfigDialog(const AiPreprocessBoardPalette& palette,
+    AiPreprocessConfigDialog(const AiPreprocessBoardPalette& projectPalette,
                              const QImage& initImage,
                              AiPlatform initPlatform,
                              AiPromptStyle initStyle,
+                             AiPaletteMode initPaletteMode,
+                             bool initIncludeBare,
                              QWidget* parent = nullptr)
-        : QDialog(parent), m_palette(palette), m_sourceImage(initImage) {
+        : QDialog(parent),
+          m_projectPalette(projectPalette),
+          m_palette(AiPreprocessDialog::detectPaletteFromImage(initImage, projectPalette)),
+          m_sourceImage(initImage) {
         setWindowTitle(AppLang::tr("AI 自动预处理 — 提示词配置与注意事项",
                                    "AI Auto-Preprocess — Prompt & Risk Notice"));
-        resize(780, 720);
-        setMinimumSize(640, 560);
+        resize(800, 760);
+        setMinimumSize(660, 600);
 
         QVBoxLayout* root = new QVBoxLayout(this);
         root->setSpacing(10);
@@ -195,30 +402,120 @@ public:
         wl->addWidget(warnBody);
         root->addWidget(warnBox);
 
-        // 2. 当前板子配色色卡
-        QGroupBox* palGroup = new QGroupBox(AppLang::tr("当前工程配色（将自动写入提示词）",
-                                                        "Current Board Palette (Auto-injected into Prompt)"), this);
-        QHBoxLayout* palLayout = new QHBoxLayout(palGroup);
-        auto addSwatch = [&](const QString& label, const QColor& col) {
-            QWidget* chip = new QWidget(palGroup);
-            QHBoxLayout* cl = new QHBoxLayout(chip);
-            cl->setContentsMargins(4, 2, 4, 2);
-            cl->setSpacing(6);
-            QLabel* box = new QLabel(chip);
-            box->setFixedSize(18, 18);
-            box->setStyleSheet(QStringLiteral("background: %1; border: 1px solid #64748b; border-radius: 3px;").arg(colorHex(col)));
-            QLabel* txt = new QLabel(QStringLiteral("%1 (%2)").arg(label, colorHex(col)), chip);
-            txt->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
-            cl->addWidget(box);
-            cl->addWidget(txt);
-            palLayout->addWidget(chip);
+        // 2. PCB 配色策略（两个选项：自动检测/手动修改 vs 交由 AI 挑选）
+        QGroupBox* palGroup = new QGroupBox(AppLang::tr("PCB 配色方案", "PCB Color Palette"), this);
+        QVBoxLayout* palOuter = new QVBoxLayout(palGroup);
+        palOuter->setSpacing(6);
+
+        QHBoxLayout* palModeRow = new QHBoxLayout;
+        m_radioPalSpecified = new QRadioButton(AppLang::tr("指定配色（已按原图自动检测，可手动修改）",
+                                                           "Specify Palette (Auto-detected from image, editable)"), palGroup);
+        m_radioPalAiPick = new QRadioButton(AppLang::tr("让 AI 自动挑选最合适的 PCB 配色",
+                                                        "Let AI Pick Best PCB Palette"), palGroup);
+        palModeRow->addWidget(m_radioPalSpecified);
+        palModeRow->addWidget(m_radioPalAiPick);
+        palModeRow->addStretch();
+        if (initPaletteMode == AiPaletteMode::LetAiChoose) m_radioPalAiPick->setChecked(true);
+        else m_radioPalSpecified->setChecked(true);
+        palOuter->addLayout(palModeRow);
+
+        m_palManualBox = new QWidget(palGroup);
+        QVBoxLayout* manualLay = new QVBoxLayout(m_palManualBox);
+        manualLay->setContentsMargins(0, 2, 0, 0);
+        manualLay->setSpacing(6);
+
+        QHBoxLayout* comboRow = new QHBoxLayout;
+        comboRow->setSpacing(8);
+        comboRow->addWidget(new QLabel(AppLang::tr("阻焊色:", "Solder Mask:"), m_palManualBox));
+        m_comboMask = new QComboBox(m_palManualBox);
+        const QStringList maskKeys = {
+            QStringLiteral("红色"), QStringLiteral("蓝色"), QStringLiteral("黑色"),
+            QStringLiteral("绿色"), QStringLiteral("白色"), QStringLiteral("黄色"), QStringLiteral("紫色")
         };
-        addSwatch(AppLang::tr("深阻焊", "Dark Mask"), palette.darkMask);
-        addSwatch(AppLang::tr("浅阻焊", "Light Mask"), palette.lightMask);
-        addSwatch(finishShortTag(palette.finishTypeName), palette.metalColor);
-        addSwatch(AppLang::tr("丝印", "Silkscreen"), palette.silkColor);
-        palLayout->addStretch();
+        const QStringList maskLabels = {
+            AppLang::tr("红色", "Red"), AppLang::tr("蓝色", "Blue"), AppLang::tr("黑色", "Black"),
+            AppLang::tr("绿色", "Green"), AppLang::tr("白色", "White"), AppLang::tr("黄色", "Yellow"),
+            AppLang::tr("紫色", "Purple")
+        };
+        for (int i = 0; i < maskKeys.size(); ++i) m_comboMask->addItem(maskLabels[i], maskKeys[i]);
+
+        comboRow->addWidget(m_comboMask);
+        comboRow->addWidget(new QLabel(AppLang::tr("表面工艺:", "Finish:"), m_palManualBox));
+        m_comboFinish = new QComboBox(m_palManualBox);
+        const QStringList finishKeys = {
+            QStringLiteral("沉金 (金黄色)"), QStringLiteral("喷锡 (银色)"), QStringLiteral("OSP (玫瑰金)")
+        };
+        const QStringList finishLabels = {
+            AppLang::tr("沉金 (金黄色)", "ENIG Gold"),
+            AppLang::tr("喷锡 (银色)", "HASL Silver"),
+            AppLang::tr("OSP (玫瑰金)", "OSP Rose Gold")
+        };
+        for (int i = 0; i < finishKeys.size(); ++i) m_comboFinish->addItem(finishLabels[i], finishKeys[i]);
+        comboRow->addWidget(m_comboFinish);
+
+        QPushButton* btnAutoDetect = new QPushButton(AppLang::tr("重新自动检测", "Auto-Detect"), m_palManualBox);
+        comboRow->addWidget(btnAutoDetect);
+        comboRow->addStretch();
+        manualLay->addLayout(comboRow);
+
+        QHBoxLayout* swatchRow = new QHBoxLayout;
+        swatchRow->setSpacing(10);
+        auto makeSwatch = [&](QLabel*& boxOut, QLabel*& txtOut) {
+            QWidget* chip = new QWidget(m_palManualBox);
+            QHBoxLayout* cl = new QHBoxLayout(chip);
+            cl->setContentsMargins(2, 2, 2, 2);
+            cl->setSpacing(5);
+            boxOut = new QLabel(chip);
+            boxOut->setFixedSize(16, 16);
+            txtOut = new QLabel(chip);
+            txtOut->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
+            cl->addWidget(boxOut);
+            cl->addWidget(txtOut);
+            swatchRow->addWidget(chip);
+        };
+        makeSwatch(m_swDarkBox, m_swDarkTxt);
+        makeSwatch(m_swLightBox, m_swLightTxt);
+        makeSwatch(m_swMetalBox, m_swMetalTxt);
+        makeSwatch(m_swSilkBox, m_swSilkTxt);
+        makeSwatch(m_swBareBox, m_swBareTxt);
+        swatchRow->addStretch();
+        manualLay->addLayout(swatchRow);
+        palOuter->addWidget(m_palManualBox);
+
+        m_chkBareSubstrate = new QCheckBox(
+            AppLang::tr("增加「裸露基材开窗」作为第 5 色（写入提示词）",
+                        "Include 'Bare FR4 Substrate Window' as 5th color in prompt"), palGroup);
+        m_chkBareSubstrate->setChecked(initIncludeBare);
+        palOuter->addWidget(m_chkBareSubstrate);
         root->addWidget(palGroup);
+
+        auto syncPaletteCombosAndSwatches = [this]() {
+            if (m_comboMask) {
+                QSignalBlocker b(m_comboMask);
+                const int idx = m_comboMask->findData(m_palette.maskColorName);
+                if (idx >= 0) m_comboMask->setCurrentIndex(idx);
+            }
+            if (m_comboFinish) {
+                QSignalBlocker b(m_comboFinish);
+                const int idx = m_comboFinish->findData(m_palette.finishTypeName);
+                if (idx >= 0) m_comboFinish->setCurrentIndex(idx);
+            }
+            auto setSw = [](QLabel* box, QLabel* txt, const QString& label, const QColor& col) {
+                if (!box || !txt) return;
+                const QString hx = colorHex(col);
+                box->setStyleSheet(QStringLiteral("background: %1; border: 1px solid #64748b; border-radius: 3px;").arg(hx));
+                txt->setText(QStringLiteral("%1 (%2)").arg(label, hx));
+            };
+            setSw(m_swDarkBox, m_swDarkTxt, AppLang::tr("深阻焊", "Dark Mask"), m_palette.darkMask);
+            setSw(m_swLightBox, m_swLightTxt, AppLang::tr("浅阻焊", "Light Mask"), m_palette.lightMask);
+            setSw(m_swMetalBox, m_swMetalTxt, finishShortTag(m_palette.finishTypeName), m_palette.metalColor);
+            setSw(m_swSilkBox, m_swSilkTxt, AppLang::tr("丝印", "Silkscreen"), m_palette.silkColor);
+            const QColor bareCol = m_palette.bareSubstrateColor.isValid() ? m_palette.bareSubstrateColor : ImageProcessor::getBareSubstrateColor();
+            setSw(m_swBareBox, m_swBareTxt, AppLang::tr("基材开窗", "Bare FR4"), bareCol);
+            const bool showBare = m_chkBareSubstrate && m_chkBareSubstrate->isChecked();
+            if (m_swBareBox && m_swBareBox->parentWidget()) m_swBareBox->parentWidget()->setVisible(showBare);
+        };
+        syncPaletteCombosAndSwatches();
 
         // 2.5 原图预览与切换
         QGroupBox* imgGroup = new QGroupBox(AppLang::tr("待处理的原图（供一键复制粘贴到浏览器）",
@@ -244,7 +541,7 @@ public:
                                                "No source image selected. Choose one on the right or upload manually in your browser."));
             }
         };
-        connect(btnPickImg, &QPushButton::clicked, this, [this, refreshImgPreview]() {
+        connect(btnPickImg, &QPushButton::clicked, this, [this, refreshImgPreview, syncPaletteCombosAndSwatches]() {
             const QString path = QFileDialog::getOpenFileName(
                 this, AppLang::tr("选择要交给 AI 预处理的图片", "Select Image for AI Preprocessing"),
                 QString(), QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*.*)"));
@@ -252,7 +549,13 @@ public:
             QImage loaded(path);
             if (!loaded.isNull()) {
                 m_sourceImage = loaded;
+                m_palette = AiPreprocessDialog::detectPaletteFromImage(m_sourceImage, m_projectPalette);
+                syncPaletteCombosAndSwatches();
                 refreshImgPreview();
+                if (m_promptEdit) {
+                    m_promptEdit->setPlainText(AiPreprocessDialog::buildPrompt(
+                        m_palette, selectedStyle(), selectedPaletteMode(), includeBareSubstrate()));
+                }
             }
         });
         refreshImgPreview();
@@ -299,11 +602,34 @@ public:
         m_promptEdit->setMinimumHeight(165);
         root->addWidget(m_promptEdit, 1);
 
-        auto refreshPrompt = [this]() {
-            m_promptEdit->setPlainText(AiPreprocessDialog::buildPrompt(m_palette, selectedStyle()));
+        auto refreshPrompt = [this, syncPaletteCombosAndSwatches]() {
+            if (m_palManualBox) {
+                m_palManualBox->setEnabled(selectedPaletteMode() == AiPaletteMode::Specified);
+            }
+            syncPaletteCombosAndSwatches();
+            m_promptEdit->setPlainText(AiPreprocessDialog::buildPrompt(
+                m_palette, selectedStyle(), selectedPaletteMode(), includeBareSubstrate()));
         };
         connect(m_radioFlat, &QRadioButton::toggled, this, [refreshPrompt](bool on) { if (on) refreshPrompt(); });
         connect(m_radioHalftone, &QRadioButton::toggled, this, [refreshPrompt](bool on) { if (on) refreshPrompt(); });
+        connect(m_radioPalSpecified, &QRadioButton::toggled, this, [refreshPrompt](bool on) { if (on) refreshPrompt(); });
+        connect(m_radioPalAiPick, &QRadioButton::toggled, this, [refreshPrompt](bool on) { if (on) refreshPrompt(); });
+        connect(m_chkBareSubstrate, &QCheckBox::toggled, this, [refreshPrompt](bool) { refreshPrompt(); });
+        auto onManualPaletteChanged = [this, syncPaletteCombosAndSwatches, refreshPrompt](int) {
+            if (!m_comboMask || !m_comboFinish) return;
+            m_palette = AiPreprocessDialog::paletteFromKeys(
+                m_comboMask->currentData().toString(),
+                m_comboFinish->currentData().toString());
+            syncPaletteCombosAndSwatches();
+            refreshPrompt();
+        };
+        connect(m_comboMask, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onManualPaletteChanged);
+        connect(m_comboFinish, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onManualPaletteChanged);
+        connect(btnAutoDetect, &QPushButton::clicked, this, [this, syncPaletteCombosAndSwatches, refreshPrompt]() {
+            m_palette = AiPreprocessDialog::detectPaletteFromImage(m_sourceImage, m_projectPalette);
+            syncPaletteCombosAndSwatches();
+            refreshPrompt();
+        });
         refreshPrompt();
 
         // 6. 底部按钮
@@ -338,6 +664,16 @@ public:
             : AiPromptStyle::FlatFourColor;
     }
 
+    AiPaletteMode selectedPaletteMode() const {
+        return (m_radioPalAiPick && m_radioPalAiPick->isChecked())
+            ? AiPaletteMode::LetAiChoose
+            : AiPaletteMode::Specified;
+    }
+
+    AiPreprocessBoardPalette selectedPalette() const { return m_palette; }
+
+    bool includeBareSubstrate() const { return m_chkBareSubstrate && m_chkBareSubstrate->isChecked(); }
+
     QString promptText() const {
         return m_promptEdit ? m_promptEdit->toPlainText().trimmed() : QString();
     }
@@ -345,8 +681,25 @@ public:
     QImage sourceImage() const { return m_sourceImage; }
 
 private:
+    AiPreprocessBoardPalette m_projectPalette;
     AiPreprocessBoardPalette m_palette;
     QImage m_sourceImage;
+    QWidget* m_palManualBox = nullptr;
+    QRadioButton* m_radioPalSpecified = nullptr;
+    QRadioButton* m_radioPalAiPick = nullptr;
+    QComboBox* m_comboMask = nullptr;
+    QComboBox* m_comboFinish = nullptr;
+    QLabel* m_swDarkBox = nullptr;
+    QLabel* m_swDarkTxt = nullptr;
+    QLabel* m_swLightBox = nullptr;
+    QLabel* m_swLightTxt = nullptr;
+    QLabel* m_swMetalBox = nullptr;
+    QLabel* m_swMetalTxt = nullptr;
+    QLabel* m_swSilkBox = nullptr;
+    QLabel* m_swSilkTxt = nullptr;
+    QLabel* m_swBareBox = nullptr;
+    QLabel* m_swBareTxt = nullptr;
+    QCheckBox* m_chkBareSubstrate = nullptr;
     QLabel* m_imgThumb = nullptr;
     QLabel* m_imgInfo = nullptr;
     QRadioButton* m_radioDoubao = nullptr;
@@ -427,11 +780,15 @@ bool AiPreprocessDialog::openWithBoardPalette(const AiPreprocessBoardPalette& pa
                                               QWidget* modalParent) {
     m_palette = palette;
     const QImage initImg = !sourceImage.isNull() ? sourceImage : m_sourceImage;
-    AiPreprocessConfigDialog cfg(palette, initImg, m_platform, m_style, modalParent ? modalParent : parentWidget());
+    AiPreprocessConfigDialog cfg(palette, initImg, m_platform, m_style, m_paletteMode, m_includeBareSubstrate,
+                                 modalParent ? modalParent : parentWidget());
     if (cfg.exec() != QDialog::Accepted) return false;
 
     m_platform = cfg.selectedPlatform();
     m_style = cfg.selectedStyle();
+    m_paletteMode = cfg.selectedPaletteMode();
+    m_includeBareSubstrate = cfg.includeBareSubstrate();
+    m_palette = cfg.selectedPalette();
     m_currentPrompt = cfg.promptText();
     m_sourceImage = cfg.sourceImage();
 
