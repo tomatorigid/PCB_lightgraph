@@ -38,14 +38,14 @@ QString colorHex(const QColor& c) {
 }
 
 QString maskEnglishName(const QString& zhName) {
-    if (zhName.contains(QStringLiteral("红"))) return QStringLiteral("scarlet red");
-    if (zhName.contains(QStringLiteral("蓝"))) return QStringLiteral("cobalt blue");
-    if (zhName.contains(QStringLiteral("黑"))) return QStringLiteral("matte charcoal black");
-    if (zhName.contains(QStringLiteral("绿"))) return QStringLiteral("emerald PCB green");
+    if (zhName.contains(QStringLiteral("红"))) return QStringLiteral("bright vivid scarlet red");
+    if (zhName.contains(QStringLiteral("蓝"))) return QStringLiteral("vivid cobalt blue");
+    if (zhName.contains(QStringLiteral("黑"))) return QStringLiteral("matte charcoal gray");
+    if (zhName.contains(QStringLiteral("绿"))) return QStringLiteral("vivid emerald green");
     if (zhName.contains(QStringLiteral("白"))) return QStringLiteral("pure porcelain white");
-    if (zhName.contains(QStringLiteral("黄"))) return QStringLiteral("amber yellow");
-    if (zhName.contains(QStringLiteral("紫"))) return QStringLiteral("royal violet purple");
-    return QStringLiteral("solder-mask color");
+    if (zhName.contains(QStringLiteral("黄"))) return QStringLiteral("vivid amber yellow");
+    if (zhName.contains(QStringLiteral("紫"))) return QStringLiteral("vivid royal violet purple");
+    return QStringLiteral("vivid mid-tone color");
 }
 
 QString darkMaskEnglishName(const QString& zhName) {
@@ -53,18 +53,18 @@ QString darkMaskEnglishName(const QString& zhName) {
     if (zhName.contains(QStringLiteral("蓝"))) return QStringLiteral("deep dark navy blue");
     if (zhName.contains(QStringLiteral("黑"))) return QStringLiteral("deep pitch black");
     if (zhName.contains(QStringLiteral("绿"))) return QStringLiteral("deep dark forest green");
-    if (zhName.contains(QStringLiteral("白"))) return QStringLiteral("cool light-gray substrate white");
+    if (zhName.contains(QStringLiteral("白"))) return QStringLiteral("cool light-gray");
     if (zhName.contains(QStringLiteral("黄"))) return QStringLiteral("deep dark ochre brown");
     if (zhName.contains(QStringLiteral("紫"))) return QStringLiteral("deep dark plum purple");
-    return QStringLiteral("deep dark solder-mask tone");
+    return QStringLiteral("deep dark base tone");
 }
 
 QString finishEnglishName(const QString& finishName) {
     if (finishName.contains(QStringLiteral("喷锡")) || finishName.contains(QStringLiteral("HASL"), Qt::CaseInsensitive))
-        return QStringLiteral("flat solid cool HASL tin-silver");
+        return QStringLiteral("flat solid cool silver-gray");
     if (finishName.contains(QStringLiteral("OSP")) || finishName.contains(QStringLiteral("玫瑰金")))
-        return QStringLiteral("flat solid OSP rose-gold copper");
-    return QStringLiteral("flat solid warm ENIG gold");
+        return QStringLiteral("flat solid warm rose-gold");
+    return QStringLiteral("flat solid warm gold");
 }
 
 QString finishShortTag(const QString& finishName) {
@@ -76,8 +76,8 @@ QString finishShortTag(const QString& finishName) {
 }
 
 QString silkEnglishName(bool isWhiteMask) {
-    return isWhiteMask ? QStringLiteral("pure opaque jet black silkscreen")
-                       : QStringLiteral("pure opaque white silkscreen");
+    return isWhiteMask ? QStringLiteral("pure opaque jet black")
+                       : QStringLiteral("pure opaque white");
 }
 
 } // namespace
@@ -202,72 +202,74 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
     const QColor bareCol = p.bareSubstrateColor.isValid() ? p.bareSubstrateColor : ImageProcessor::getBareSubstrateColor();
     const QString hexBare = colorHex(bareCol);
 
+    // 注意：提示词中刻意避免出现 "PCB" / "circuit" / "solder mask" / "FR4" 等电子硬件词汇，
+    // 防止生图模型在画面背景中自行脑补电路走线花纹，全程使用纯粹的平面插画/丝网海报视觉术语。
     if (paletteMode == AiPaletteMode::LetAiChoose) {
         const QString bareClause = includeBareSubstrate
             ? QStringLiteral(
-                "- Optional 5th Color — Bare FR4 Substrate Window (exposed fiberglass substrate, flat solid warm tan/olive ~%1): "
-                "You may use this 5th spot color for secondary warm highlights, recessed framing, or organic/skin mid-tones.\n\n").arg(hexBare)
+                "- Optional 5th Spot Color — Flat solid warm sand-ochre (~%1): "
+                "You may use this 5th color for warm mid-tone skin, wood, or sunlit organic accents.\n\n").arg(hexBare)
             : QStringLiteral("\n");
         const QString colorCountStr = includeBareSubstrate ? QStringLiteral("5") : QStringLiteral("4");
         const QString flatColorList = includeBareSubstrate
-            ? QStringLiteral("dark mask, light mask, chosen metallic finish, silkscreen, and bare FR4 substrate window (%1)").arg(hexBare)
-            : QStringLiteral("dark mask, light mask, chosen metallic finish, silkscreen");
+            ? QStringLiteral("deep dark base, vivid mid-tone, chosen accent color, highlight color, and warm sand-ochre (%1)").arg(hexBare)
+            : QStringLiteral("deep dark base, vivid mid-tone, chosen accent color, and highlight color");
 
         const QString catalog = QStringLiteral(
-            "Allowed Manufacturable PCB Color Combinations (Pick EXACTLY ONE Solder Mask + ONE Surface Finish that best fits the uploaded artwork):\n"
-            "- Solder Mask options (choose 1; each provides 2 tones: deep dark base + lighter copper-backed mid-tone, paired with white silkscreen #FFFFFF — EXCEPT White mask uses jet black silkscreen #111111):\n"
-            "  * Red (deep dark maroon + bright scarlet red, white silkscreen #FFFFFF)\n"
-            "  * Blue (deep dark navy blue + cobalt blue, white silkscreen #FFFFFF)\n"
-            "  * Black (pitch matte black + dark charcoal gray, white silkscreen #FFFFFF)\n"
-            "  * Green (deep dark forest green + emerald PCB green, white silkscreen #FFFFFF)\n"
-            "  * Purple (deep dark plum + royal violet purple, white silkscreen #FFFFFF)\n"
-            "  * Yellow (deep dark ochre + amber yellow, white silkscreen #FFFFFF)\n"
-            "  * White (cool light-gray substrate + pure white, jet black silkscreen #111111)\n"
-            "- Surface Finish metallic spot color options (choose 1):\n"
-            "  * ENIG Gold (flat solid warm gold ~#E6B84C)\n"
-            "  * HASL Silver (flat solid cool tin-silver ~#C8D0D8)\n"
-            "  * OSP Rose Gold (flat solid rose-gold copper ~#F0AA93)\n"
+            "Allowed Spot-Color Poster Palettes (Pick EXACTLY ONE Base Theme + ONE Accent Color that best matches the uploaded artwork):\n"
+            "- Base Theme options (choose 1; each has a deep dark tone + vivid mid-tone + pure white #FFFFFF highlight — EXCEPT White theme uses pure jet black #111111 for line art and shadows):\n"
+            "  * Red theme (deep dark maroon + bright vivid scarlet red + pure opaque white #FFFFFF)\n"
+            "  * Blue theme (deep dark navy blue + vivid cobalt blue + pure opaque white #FFFFFF)\n"
+            "  * Black theme (deep pitch black + matte charcoal gray + pure opaque white #FFFFFF)\n"
+            "  * Green theme (deep dark forest green + vivid emerald green + pure opaque white #FFFFFF)\n"
+            "  * Purple theme (deep dark plum + vivid royal violet + pure opaque white #FFFFFF)\n"
+            "  * Yellow theme (deep dark ochre + vivid amber yellow + pure opaque white #FFFFFF)\n"
+            "  * White theme (cool light-gray + pure white + pure opaque jet black #111111)\n"
+            "- Accent Spot Color options (choose 1):\n"
+            "  * Flat solid warm gold (~#E6B84C)\n"
+            "  * Flat solid cool silver-gray (~#C8D0D8)\n"
+            "  * Flat solid warm rose-gold (~#F0AA93)\n"
             "%1"
-            "Before or alongside the image, briefly state which Solder Mask + Surface Finish combination you chose.\n\n").arg(bareClause);
+            "Before or alongside the image, briefly state which Base Theme + Accent Color you chose.\n\n").arg(bareClause);
 
         if (style == AiPromptStyle::FlatFourColor) {
             return QStringLiteral(
                 "A full-bleed, edge-to-edge flat 2D graphic art illustration in a bold %1-color screenprint and vector poster aesthetic, "
-                "transforming the uploaded source image into a crisp high-contrast PCB artwork style. "
-                "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
+                "transforming the uploaded source image into a crisp high-contrast flat poster style. "
+                "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero outlines around the canvas, zero margins, and zero ornamental borders.\n\n"
                 "%2"
                 "Strict Rendering Rules:\n"
-                "- Use STRICTLY ONLY the %1 flat solid spot colors from your chosen PCB combination (%3).\n"
-                "- Pure flat unblended color blocks with razor-sharp hard edges, like clean vector art or flat spot-color silkscreen printing.\n"
-                "- Strictly zero gradients, zero soft shading, zero metallic gloss reflections, zero 3D lighting, and zero photographic textures.\n"
-                "- Keep the exact subject, pose, composition, and recognizable facial expression from the uploaded image, simplified into bold clean cel-style graphic shapes only.\n"
-                "- Do NOT add any extra text, watermarks, borders, or circuit traces unless already part of the original image."
+                "- Use STRICTLY ONLY the %1 flat solid spot colors from your chosen palette (%3).\n"
+                "- Pure flat unblended color blocks with razor-sharp hard edges, like clean vector art or flat spot-color screenprinting.\n"
+                "- Strictly zero gradients, zero soft shading, zero glossy reflections, zero 3D lighting, and zero photographic textures.\n"
+                "- Purely organic natural elements and clean anime cel-style graphic shapes only.\n"
+                "- Faithfully keep the exact subject, pose, composition, and background elements from the uploaded image without inventing any extra geometric or mechanical patterns."
             ).arg(colorCountStr, catalog, flatColorList);
         }
 
         const QString bareZoneC = includeBareSubstrate
             ? QStringLiteral(
-                "Zone C — Bare FR4 Substrate Window (%1):\n"
-                "- You may additionally use flat solid %1 with clean hard edges for exposed fiberglass substrate accents (kept separate from Zone B metal).\n\n").arg(hexBare)
+                "Zone C — Optional Flat Warm Sand-Ochre (%1):\n"
+                "- You may additionally use flat solid %1 with clean hard edges for warm secondary accents (kept strictly separate from Zone B).\n\n").arg(hexBare)
             : QString();
 
         return QStringLiteral(
-            "A full-bleed, edge-to-edge 2D graphic illustration transforming the uploaded source image into a halftone-ready PCB artwork style. "
+            "A full-bleed, edge-to-edge 2D graphic art illustration transforming the uploaded source image into a crisp cel-shaded and monochrome-tonal poster style. "
             "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
             "%1"
-            "Dual-Zone Color Architecture (CRITICAL — Follow Strictly using your chosen PCB combination):\n"
-            "Zone A — Continuous Tonal Gradient Region (Solder Mask to Silkscreen ONLY, for halftone dot rendering):\n"
-            "- Use ONLY a clean, smooth monochrome-like tonal ramp transitioning between your chosen deep dark mask tone, lighter mid-tone mask, and silkscreen highlight.\n"
-            "- Preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, and background so halftone screening can reproduce rich tonal depth.\n"
-            "- Maintain razor-sharp, crisp, clean contour line art and clear region boundaries throughout.\n\n"
-            "Zone B — Strictly Isolated Metallic Spot-Color Region (Your chosen ENIG Gold / HASL Silver / OSP Rose Gold):\n"
-            "- Reserve the chosen metallic spot color EXCLUSIVELY for designated metallic elements (e.g., hair/accessories, trim, emblems, weapons, or key focal metallic accents).\n"
-            "- CRITICAL ISOLATION RULE: Every metallic area in Zone B MUST be rendered as 100% pure flat solid spot color with razor-sharp hard edges — "
-            "STRICTLY ZERO gradients, ZERO soft anti-aliased blending, ZERO glow/halo, and ZERO mixing with Zone A colors.\n\n"
+            "Dual-Zone Color Architecture (CRITICAL — Follow Strictly using your chosen palette):\n"
+            "Zone A — Continuous Monochromatic Tonal Shading Region:\n"
+            "- Use ONLY a clean, smooth tonal ramp transitioning between your chosen deep dark base, vivid mid-tone, and highlight color.\n"
+            "- Preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, sky, and background.\n"
+            "- Maintain razor-sharp, crisp, clean dark contour line art and clear graphic shapes throughout.\n\n"
+            "Zone B — Strictly Isolated Flat Accent Color Region (Your chosen warm gold / cool silver-gray / rose-gold):\n"
+            "- Reserve the chosen accent color EXCLUSIVELY for key focal accents (e.g., hair highlights, ornaments, trims, blades, or featured details).\n"
+            "- CRITICAL ISOLATION RULE: Every area in Zone B MUST be rendered as 100% pure flat solid spot color with razor-sharp hard edges — "
+            "STRICTLY ZERO gradients, ZERO soft blending, ZERO glow/halo, and ZERO mixing with Zone A colors.\n\n"
             "%2"
             "Subject & Fidelity:\n"
-            "- Faithfully preserve the subject, pose, composition, and crisp facial features of the uploaded image.\n"
-            "- No photographic noise, no 3D glossy reflections, no rainbow hues outside the chosen PCB palette, and no watermarks or frames."
+            "- Purely organic natural elements and clean anime cel-style graphic shapes only.\n"
+            "- Faithfully preserve the exact subject, pose, composition, and original scenery of the uploaded image without adding any extra mechanical, sci-fi, or geometric background lines."
         ).arg(catalog, bareZoneC);
     }
 
@@ -279,60 +281,59 @@ QString AiPreprocessDialog::buildPrompt(const AiPreprocessBoardPalette& p, AiPro
     const QString darkName = darkMaskEnglishName(p.maskColorName);
     const QString lightName = maskEnglishName(p.maskColorName);
     const QString metalName = finishEnglishName(p.finishTypeName);
-    const QString metalTag = finishShortTag(p.finishTypeName);
     const QString silkName = silkEnglishName(p.isWhiteMask);
 
     if (style == AiPromptStyle::FlatFourColor) {
         const QString colorCountStr = includeBareSubstrate ? QStringLiteral("5") : QStringLiteral("4");
         const QString bareLine = includeBareSubstrate
-            ? QStringLiteral("\n5. Flat solid bare FR4 substrate window (%1): For exposed fiberglass substrate accents, secondary warm mid-tones, or crisp structural cutouts.").arg(hexBare)
+            ? QStringLiteral("\n5. Flat solid warm sand-ochre (%1): For warm mid-tone accents, secondary organic highlights, and balanced tonal contrast.").arg(hexBare)
             : QString();
 
         return QStringLiteral(
-            "A full-bleed, edge-to-edge flat 2D graphic art illustration in a bold %10-color screenprint and vector poster aesthetic, "
-            "transforming the uploaded source image into a crisp high-contrast PCB artwork style. "
+            "A full-bleed, edge-to-edge flat 2D graphic art illustration in a bold %9-color screenprint and vector poster aesthetic, "
+            "transforming the uploaded source image into a crisp high-contrast flat graphic style. "
             "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
-            "Color Palette (Strictly %10 Flat Solid Spot Colors Only):\n"
+            "Color Palette (Strictly %9 Flat Solid Spot Colors Only):\n"
             "1. %1 (%2): For the dark background base, deep shadows, recessed silhouettes, and crisp dark line art.\n"
-            "2. %3 (%4): For mid-tone illuminated surfaces, primary garments/objects, and secondary graphic accents.\n"
-            "3. %5 (%6 — %7): For featured metallic highlights, hair/trim accents, jewelry, key focal details, and delicate decorative line accents.\n"
-            "4. %8 (%9): For skin/brightest highlights, high-contrast focal lighting, sky gaps, and crisp silkscreen accents.%11\n\n"
+            "2. %3 (%4): For mid-tone illuminated surfaces, primary garments/objects, and vivid graphic accents.\n"
+            "3. %5 (%6): For featured warm/cool accent areas such as hair, ornaments, trims, key focal details, and delicate decorative accents.\n"
+            "4. %7 (%8): For skin, brightest highlights, bright sky gaps, and crisp high-contrast focal lighting.%10\n\n"
             "Strict Rendering Rules:\n"
-            "- Pure flat unblended color blocks with razor-sharp hard edges, like clean vector art or flat spot-color silkscreen printing.\n"
-            "- Strictly zero gradients, zero soft shading, zero metallic gloss reflections, zero 3D lighting, and zero photographic textures.\n"
-            "- Keep the exact subject, pose, composition, and recognizable facial expression from the uploaded image, simplified into bold clean cel-style graphic shapes only.\n"
-            "- Do NOT add any extra text, watermarks, borders, or circuit traces unless already part of the original image."
-        ).arg(darkName, hexDark, lightName, hexLight, metalName, hexMetal, metalTag, silkName, hexSilk, colorCountStr, bareLine);
+            "- Pure flat unblended color blocks with razor-sharp hard edges, like clean vector art or flat spot-color screenprinting.\n"
+            "- Strictly zero gradients, zero soft shading, zero glossy reflections, zero 3D lighting, and zero photographic textures.\n"
+            "- Purely organic natural elements and clean anime cel-style graphic shapes only.\n"
+            "- Faithfully keep the exact subject, pose, composition, and original background elements from the uploaded image without inventing any extra geometric or mechanical patterns."
+        ).arg(darkName, hexDark, lightName, hexLight, metalName, hexMetal, silkName, hexSilk, colorCountStr, bareLine);
     }
 
-    // 实验版：轮廓清晰 + 阻焊-丝印之间保留平滑渐变（兼容网点灰度调节）+ 金属区独立纯平专色标注（+ 可选基材开窗）
+    // 实验版：轮廓清晰 + 阻焊-丝印之间保留平滑单色渐变（兼容网点灰度调节）+ 金属区独立纯平专色标注（全程无 PCB/电路词）
     const QString bareZoneC = includeBareSubstrate
         ? QStringLiteral(
-            "Zone C — Optional Bare FR4 Substrate Window (%1):\n"
-            "- You may additionally use flat solid %1 with clean hard edges for exposed fiberglass substrate accents (strictly separated from Zone B metal).\n\n").arg(hexBare)
+            "Zone C — Optional Flat Warm Sand-Ochre (%1):\n"
+            "- You may additionally use flat solid %1 with clean hard edges for warm secondary organic accents (kept strictly separate from Zone B).\n\n").arg(hexBare)
         : QString();
 
     return QStringLiteral(
-        "A full-bleed, edge-to-edge 2D graphic illustration transforming the uploaded source image into a halftone-ready PCB artwork style. "
+        "A full-bleed, edge-to-edge 2D graphic art illustration transforming the uploaded source image into a crisp cel-shaded and monochrome-tonal poster style. "
         "Completely borderless and edge-to-edge, filling the entire canvas with zero frames, zero margins, and zero ornamental borders.\n\n"
         "Dual-Zone Color Architecture (CRITICAL — Follow Strictly):\n"
-        "Zone A — Continuous Tonal Gradient Region (Solder Mask to Silkscreen ONLY, for halftone dot rendering):\n"
-        "- Use ONLY a clean, smooth monochrome-like tonal ramp transitioning between:\n"
+        "Zone A — Continuous Monochromatic Tonal Shading Region:\n"
+        "- Use ONLY a clean, smooth tonal ramp transitioning between:\n"
         "  * Deep shadow tone: %1 (%2)\n"
         "  * Mid-tone base: %3 (%4)\n"
         "  * Bright highlight tone: %5 (%6)\n"
-        "- Within Zone A, preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, and background so halftone screening can reproduce rich tonal depth.\n"
-        "- Maintain razor-sharp, crisp, clean contour line art and clear region boundaries throughout.\n\n"
-        "Zone B — Strictly Isolated Metallic Spot-Color Region (%7: %8):\n"
-        "- Reserve %9 (%8) EXCLUSIVELY for designated metallic elements (e.g., hair/accessories, trim, emblems, weapons, or key focal metallic accents).\n"
-        "- CRITICAL ISOLATION RULE: Every metallic area in Zone B MUST be rendered as 100% pure flat solid %8 with razor-sharp hard edges — "
+        "- Within Zone A, preserve smooth, well-structured light-to-dark shading gradients across skin, clothing, sky, and background.\n"
+        "- Maintain razor-sharp, crisp, clean contour line art and clear graphic region boundaries throughout.\n\n"
+        "Zone B — Strictly Isolated Flat Accent Color Region (%7: %8):\n"
+        "- Reserve %7 (%8) EXCLUSIVELY for designated focal accent elements (e.g., hair, ornaments, trims, blades, or key focal details).\n"
+        "- CRITICAL ISOLATION RULE: Every area in Zone B MUST be rendered as 100% pure flat solid %8 with razor-sharp hard edges — "
         "STRICTLY ZERO gradients, ZERO soft anti-aliased blending, ZERO glow/halo, and ZERO mixing between %8 and Zone A colors.\n"
-        "- Treat Zone B as an independent flat spot-color mask layer cleanly separated from the shaded Zone A regions.\n\n"
-        "%10"
+        "- Treat Zone B as an independent flat spot-color layer cleanly separated from the shaded Zone A regions.\n\n"
+        "%9"
         "Subject & Fidelity:\n"
-        "- Faithfully preserve the subject, pose, composition, and crisp facial features of the uploaded image.\n"
-        "- No photographic noise, no 3D glossy reflections, no rainbow hues outside the specified palette, and no watermarks or frames."
-    ).arg(darkName, hexDark, lightName, hexLight, silkName, hexSilk, metalTag, hexMetal, metalName, bareZoneC);
+        "- Purely organic natural elements and clean anime cel-style graphic shapes only.\n"
+        "- Faithfully preserve the exact subject, pose, composition, and original scenery of the uploaded image without adding any extra mechanical, sci-fi, or geometric background lines."
+    ).arg(darkName, hexDark, lightName, hexLight, silkName, hexSilk, metalName, hexMetal, bareZoneC);
 }
 
 QString AiPreprocessDialog::platformUrl(AiPlatform platform, const QString& promptForUrl) {
