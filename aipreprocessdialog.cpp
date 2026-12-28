@@ -8,17 +8,24 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QImageReader>
+#include <QKeySequence>
 #include <QLabel>
+#include <QMimeData>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QShortcut>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 
 // ============================================================================
@@ -762,15 +769,26 @@ AiPreprocessDialog::AiPreprocessDialog(QWidget* parent)
     root->addWidget(m_promptView, 1);
 
     QHBoxLayout* bottomRow = new QHBoxLayout;
+    bottomRow->setSpacing(8);
     m_statusLabel = new QLabel(this);
     m_statusLabel->setStyleSheet(QStringLiteral("color: #9aa4b2; font-size: 12px;"));
+
+    m_btnPasteImage = new QPushButton(this);
+    m_btnPasteImage->setProperty("accent", true);
+    connect(m_btnPasteImage, &QPushButton::clicked, this, &AiPreprocessDialog::pasteImageFromClipboard);
+
     m_btnImportFile = new QPushButton(this);
-    m_btnImportFile->setProperty("accent", true);
     connect(m_btnImportFile, &QPushButton::clicked, this, &AiPreprocessDialog::pickAndImportDownloadedImage);
 
     bottomRow->addWidget(m_statusLabel, 1);
+    bottomRow->addWidget(m_btnPasteImage);
     bottomRow->addWidget(m_btnImportFile);
     root->addLayout(bottomRow);
+
+    // 窗口内直接按 Ctrl+V 即可把浏览器里复制的 AI 生成图一键粘贴导入
+    auto* pasteShortcut = new QShortcut(QKeySequence::Paste, this);
+    pasteShortcut->setContext(Qt::WindowShortcut);
+    connect(pasteShortcut, &QShortcut::activated, this, &AiPreprocessDialog::pasteImageFromClipboard);
 
     retranslateUi();
 }
@@ -855,6 +873,61 @@ void AiPreprocessDialog::copySourceImageToClipboard() {
     }
 }
 
+void AiPreprocessDialog::pasteImageFromClipboard() {
+    const QClipboard* cb = QApplication::clipboard();
+    const QMimeData* mime = cb ? cb->mimeData() : nullptr;
+
+    QString importPath;
+    if (mime && mime->hasUrls()) {
+        for (const QUrl& u : mime->urls()) {
+            if (!u.isLocalFile()) continue;
+            const QString localPath = u.toLocalFile();
+            if (QFileInfo::exists(localPath) && !QImageReader::imageFormat(localPath).isEmpty()) {
+                importPath = localPath;
+                break;
+            }
+        }
+    }
+
+    if (importPath.isEmpty()) {
+        QImage pasted;
+        if (mime && mime->hasImage()) {
+            pasted = qvariant_cast<QImage>(mime->imageData());
+        }
+        if (pasted.isNull() && cb) {
+            pasted = cb->image();
+        }
+        if (pasted.isNull()) {
+            if (m_statusLabel) {
+                m_statusLabel->setText(AppLang::tr(
+                    "剪贴板中当前不是图片：请先在浏览器右键「复制图片」，再回到本窗口按 Ctrl+V 或点「③ 粘贴图片导入」。",
+                    "No image in clipboard: right-click 'Copy Image' in your browser first, then press Ctrl+V here."));
+            }
+            return;
+        }
+        const QString tempDir = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+                                    .filePath(QStringLiteral("pcblg_ai_paste"));
+        QDir().mkpath(tempDir);
+        const QString savePath = QDir(tempDir).filePath(
+            QStringLiteral("ai_paste_%1.png").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
+        if (!pasted.save(savePath, "PNG")) {
+            if (m_statusLabel) {
+                m_statusLabel->setText(AppLang::tr("保存粘贴的图片失败，请改用「选择下载的图片...」。",
+                                                   "Failed to save pasted image. Try 'Select Downloaded Image...'."));
+            }
+            return;
+        }
+        importPath = savePath;
+    }
+
+    emit importDownloadedImageRequested(importPath);
+    if (windowModality() != Qt::NonModal) {
+        accept();
+    } else {
+        hide();
+    }
+}
+
 void AiPreprocessDialog::pickAndImportDownloadedImage() {
     const QString dlDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     const QString path = QFileDialog::getOpenFileName(
@@ -864,7 +937,11 @@ void AiPreprocessDialog::pickAndImportDownloadedImage() {
         QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*.*)"));
     if (path.isEmpty()) return;
     emit importDownloadedImageRequested(path);
-    accept();
+    if (windowModality() != Qt::NonModal) {
+        accept();
+    } else {
+        hide();
+    }
 }
 
 void AiPreprocessDialog::retranslateUi() {
@@ -872,17 +949,18 @@ void AiPreprocessDialog::retranslateUi() {
     if (m_btnOpenBrowser) m_btnOpenBrowser->setText(AppLang::tr("在系统浏览器打开", "Open in Browser"));
     if (m_btnCopyPrompt) m_btnCopyPrompt->setText(AppLang::tr("① 复制提示词", "1. Copy Prompt"));
     if (m_btnCopyImage) m_btnCopyImage->setText(AppLang::tr("② 复制原图", "2. Copy Image"));
-    if (m_btnImportFile) m_btnImportFile->setText(AppLang::tr("③ 导入下载的图片...", "3. Import Downloaded Image..."));
+    if (m_btnPasteImage) m_btnPasteImage->setText(AppLang::tr("③ 粘贴图片导入 (Ctrl+V)", "3. Paste Image (Ctrl+V)"));
+    if (m_btnImportFile) m_btnImportFile->setText(AppLang::tr("选择下载的图片...", "Select File..."));
     if (m_guideLabel) {
         m_guideLabel->setText(AppLang::tr(
             "已通过系统默认浏览器打开 AI 页面：\n"
             "① 提示词已自动复制到剪贴板，切到浏览器按 Ctrl+V 粘贴提示词；\n"
             "② 点「② 复制原图」再切到浏览器按 Ctrl+V 粘贴原图（或手动上传）；\n"
-            "③ AI 生成完成后下载图片，再点右下角「③ 导入下载的图片...」载入 PCB_lightgraph。",
+            "③ AI 生成完成后，右键「复制图片」回到本窗口直接按 Ctrl+V（或点「③ 粘贴图片导入」/「选择下载的图片...」）即可导回 PCB_lightgraph。",
             "AI page opened in your system browser:\n"
             "1. Prompt is copied — switch to browser and press Ctrl+V;\n"
             "2. Click '2. Copy Image' and press Ctrl+V in browser (or upload manually);\n"
-            "3. Download the generated image, then click '3. Import Downloaded Image...' below."));
+            "3. Right-click 'Copy Image' on the AI result, then press Ctrl+V here (or click '3. Paste Image' / 'Select File...')."));
     }
 }
 

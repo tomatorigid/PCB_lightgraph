@@ -69,6 +69,7 @@ private:
     void openCurrentPlatformInSystemBrowser();
     void copyPromptToClipboard();
     void copySourceImageToClipboard();
+    void pasteImageFromClipboard();
     void pickAndImportDownloadedImage();
 
     AiPreprocessBoardPalette m_palette;
@@ -86,6 +87,7 @@ private:
     QPushButton* m_btnCopyPrompt = nullptr;
     QPushButton* m_btnCopyImage = nullptr;
     QPushButton* m_btnOpenBrowser = nullptr;
+    QPushButton* m_btnPasteImage = nullptr;
     QPushButton* m_btnImportFile = nullptr;
 };
 
